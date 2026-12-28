@@ -4,9 +4,11 @@ Flask dashboard for Algo Trader v1.
 Reads bot_state.json, bot.log, and signals.db only — does not trade.
 No JS backtick template literals.
 """
+import errno
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -4294,46 +4296,303 @@ def logs():
 
 
 # ── Bot control ──────────────────────────────────────────────────────────────
+# M21 PR-e (H-1 / F-7; review: Issue #3 comment 6733991637, finding 4).
+# The dashboard controls the bot ONLY through systemd (algo-trader.service).
+# It never launches main.py, never signals or kills a process itself, and
+# reports success only after systemd shows the requested state.
+#   * start / restart: refused (409) unless ALLOW_BOT_START exists, the unit is
+#     loaded and it is established that no main.py of this checkout runs outside
+#     the unit (an incomplete process inspection refuses too). systemd
+#     re-checks the Gate A-0 guard (ConditionPathExists in the gate-a0 drop-in)
+#     at the moment it starts the bot; the outcome is read back from systemd
+#     (ConditionResult, ActiveState, MainPID) after a settle delay.
+#   * settings routes: save, then `systemctl try-restart` only if the unit is
+#     running; a settings change never starts a stopped bot.
+#   * stop: `systemctl stop`; a main.py running outside the unit is reported,
+#     never killed (that is an operations matter, e.g. the kill switch).
+#   * one operation at a time (409 while another is in progress). The lock is
+#     per process: correct because the dashboard unit runs this file as one
+#     threaded process (no reloader, no WSGI workers; tested).
+_BOT_UNIT = 'algo-trader.service'
+_BOT_START_ALLOW_FILE = Path('/var/lib/algo-trader/ALLOW_BOT_START')
+_BOT_MAIN = str(BASE_DIR / 'main.py')
+_BOT_START_REFUSED = 'bot start refused: ALLOW_BOT_START absent (Gate A-0 containment)'
+_PROC_ROOT = '/proc'
+_SYSTEMCTL_TIMEOUT_SEC = 90
+_BOT_SETTLE_SEC = 3
+_BOT_UNIT_PROPS = ('LoadState', 'ActiveState', 'SubState', 'MainPID', 'ConditionResult',
+                   'UnitFileState')
+_bot_op_lock = threading.Lock()
+_bot_log = logging.getLogger('dashboard.bot_control')
 
-def _run_bot():
-    venv_python = BASE_DIR / 'venv' / 'bin' / 'python3'
-    main_py     = BASE_DIR / 'main.py'
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(
-        [str(venv_python), str(main_py)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+
+def _bot_start_allowed() -> bool:
+    return _BOT_START_ALLOW_FILE.exists()
+
+
+def _systemctl(*args):
+    """(returncode, stdout) of `systemctl <args>`; returncode None when it could
+    not run or timed out, i.e. the outcome is unknown."""
+    try:
+        r = subprocess.run(['systemctl', *args], capture_output=True, text=True,
+                           timeout=_SYSTEMCTL_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return None, 'timed out'
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, type(e).__name__
+    return r.returncode, (r.stdout or '')
+
+
+def _bot_unit_state() -> dict:
+    """The bot unit's properties as systemd reports them; {} if unreadable."""
+    rc, out = _systemctl('show', _BOT_UNIT, *('--property=%s' % p for p in _BOT_UNIT_PROPS))
+    if rc != 0:
+        return {}
+    st = {}
+    for line in out.splitlines():
+        k, _, v = line.partition('=')
+        if k in _BOT_UNIT_PROPS:
+            st[k] = v.strip()
+    return st if 'ActiveState' in st and 'LoadState' in st else {}
+
+
+_PROC_RETRIES = 3
+_PROC_RETRY_SEC = 0.05
+_PF_KTHREAD = 0x00200000
+_NOT_A_PATH = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG, errno.EINVAL)
+_MENTIONS_MAIN = re.compile(r'\bmain\.py\b|\b(?:import|from)\s+main\b')
+
+
+class _BotScanUnclear(OSError):
+    """A process that could be this checkout's bot; /proc does not settle it."""
+
+
+def _file_id(path):
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
+def _proc_runs_bot(base: str, main_id) -> bool:
+    """Does the process at /proc/<pid> run this checkout's main.py? Compares files
+    (device, inode), not spellings, so main.py, ./main.py, sub/../main.py, a symlink
+    and the absolute path are the same thing. Raises OSError if it cannot tell."""
+    with open(os.path.join(base, 'cmdline'), 'rb') as f:
+        argv = [os.fsdecode(a) for a in f.read().split(b'\0') if a]
+    if not argv:                         # zombie, kernel thread, or argv not readable now
+        with open(os.path.join(base, 'stat')) as f:
+            fields = f.read().rpartition(')')[2].split()
+        if fields[0] in ('Z', 'X', 'x') or int(fields[6]) & _PF_KTHREAD:
+            return False
+        raise _BotScanUnclear('no command line')
+    # Only a Python interpreter can be the bot. A wrapper (sh, timeout, sudo) has its own
+    # Python child in the list; pgrep / vim / tail on main.py are not the bot.
+    exe = os.path.basename(os.readlink(os.path.join(base, 'exe')))
+    if not exe.startswith(('python', 'pypy')):
+        return False
+    cwd = os.path.join(base, 'cwd')
+    vague = False
+    for prev, arg in zip([''] + argv[1:], argv[1:]):
+        module = (re.fullmatch(r'-[A-Za-z]*mmain', arg) is not None
+                  or (arg == 'main' and re.fullmatch(r'-[A-Za-z]*m', prev) is not None))
+        path = 'main.py' if module else arg
+        if module or not arg.startswith('-'):
+            # cwd and root are the process's own (kernel links), wherever it was started
+            full = (os.path.join(base, 'root') + path if path.startswith('/')
+                    else os.path.join(cwd, path))
+            try:
+                if _file_id(full) == main_id:
+                    return True
+                continue
+            except OSError as e:
+                if e.errno not in _NOT_A_PATH or os.path.basename(path) == 'main.py':
+                    raise                # a main.py we cannot resolve (e.g. chdir since)
+        if _MENTIONS_MAIN.search(arg):
+            vague = vague or str(BASE_DIR) in arg or _file_id(cwd) == _file_id(BASE_DIR)
+    if vague:
+        raise _BotScanUnclear('mentions main.py in a form that cannot be resolved')
+    return False
+
+
+def _proc_in_bot_unit(base: str) -> bool:
+    with open(os.path.join(base, 'cgroup')) as f:
+        paths = [line.rstrip('\n').split(':', 2)[-1].split('/') for line in f]
+    return any(_BOT_UNIT in p and 'user.slice' not in p for p in paths)
+
+
+def _bot_processes_outside_unit() -> dict:
+    """{'stray': pids, 'unverified': pids, 'error': str|None}. Reads /proc only; nothing
+    is signalled. 'stray' = this checkout's main.py not owned by the bot unit. A process
+    that exited while being inspected is skipped; one that still exists but cannot be
+    inspected (after retries) is 'unverified'. 'error' = the process list itself, or
+    main.py, could not be read. Only an empty result in all three means "none"."""
+    res = {'stray': [], 'unverified': [], 'error': None}
+    try:
+        main_id = _file_id(_BOT_MAIN)
+        pids = [d for d in os.listdir(_PROC_ROOT) if d.isdigit()]
+    except OSError as e:
+        res['error'] = 'process list unreadable (%s)' % type(e).__name__
+        return res
+    if '1' not in pids or str(os.getpid()) not in pids:
+        res['error'] = 'process list incomplete'
+    for d in pids:
+        base = os.path.join(_PROC_ROOT, d)
+        for attempt in range(_PROC_RETRIES):
+            try:
+                if _proc_runs_bot(base, main_id) and not _proc_in_bot_unit(base):
+                    res['stray'].append(int(d))
+                break
+            except (OSError, ValueError, IndexError):
+                try:
+                    os.stat(base)
+                except (FileNotFoundError, ProcessLookupError):
+                    break                                        # it exited
+                except OSError:
+                    pass
+            if attempt + 1 < _PROC_RETRIES:
+                time.sleep(_PROC_RETRY_SEC)
+        else:
+            res['unverified'].append(int(d))
+    res['stray'].sort()
+    res['unverified'].sort()
+    return res
+
+
+def _bot_outside_unit_problem():
+    """None when no main.py of this checkout runs outside the unit and that was
+    established; otherwise the fields describing what was found or not verified."""
+    scan = _bot_processes_outside_unit()
+    if not (scan['stray'] or scan['unverified'] or scan['error']):
+        return None
+    if scan['stray']:
+        why = 'main.py is running outside systemd (pid %s)' % ', '.join(map(str, scan['stray']))
+    else:
+        why = ('cannot rule out a main.py running outside systemd: %s'
+               % (scan['error'] or 'could not inspect pid %s'
+                  % ', '.join(map(str, scan['unverified']))))
+    return {'why': why, 'stray_pids': scan['stray'], 'unverified_pids': scan['unverified'],
+            'scan_error': scan['error']}
+
+
+def _bot_readback(op: str, want_active: bool):
+    """(http_status, payload) from what systemd reports after `op`."""
+    time.sleep(_BOT_SETTLE_SEC)
+    st = _bot_unit_state()
+    if not st:
+        return 500, {'ok': False, 'error': 'systemd state unreadable after %s; outcome unknown' % op}
+    if want_active:
+        if st.get('ConditionResult') == 'no':
+            return 409, {'ok': False, 'state': st,
+                         'error': 'refused by the systemd Gate A-0 guard: ALLOW_BOT_START '
+                                  'was absent when systemd evaluated the start'}
+        if st.get('ActiveState') != 'active' or st.get('MainPID', '0') in ('', '0'):
+            return 500, {'ok': False, 'state': st,
+                         'error': '%s: bot not running afterwards (%s/%s)'
+                                  % (op, st.get('ActiveState'), st.get('SubState'))}
+        return 200, {'ok': True, 'state': st}
+    if st.get('ActiveState') not in ('inactive', 'failed'):
+        return 500, {'ok': False, 'state': st,
+                     'error': '%s: bot still %s' % (op, st.get('ActiveState'))}
+    return 200, {'ok': True, 'state': st}
+
+
+def _bot_operation(fn):
+    if not _bot_op_lock.acquire(blocking=False):
+        return 409, {'ok': False, 'error': 'another bot operation is in progress'}
+    try:
+        return fn()
+    finally:
+        _bot_op_lock.release()
+
+
+def _bot_start_or_restart(verb: str):
+    """verb: 'start', 'restart' or 'try-restart'."""
+    if not _bot_start_allowed():
+        _bot_log.warning('[bot_control] %s: %s', verb, _BOT_START_REFUSED)
+        return 409, {'ok': False, 'error': _BOT_START_REFUSED}
+    st = _bot_unit_state()
+    if not st:
+        return 500, {'ok': False, 'error': 'systemd state unreadable; nothing done'}
+    if st.get('LoadState') != 'loaded':
+        return 409, {'ok': False, 'state': st,
+                     'error': '%s not loaded (LoadState=%s); nothing done'
+                              % (_BOT_UNIT, st.get('LoadState'))}
+    problem = _bot_outside_unit_problem()
+    if problem:
+        why = problem.pop('why')
+        return 409, {'ok': False, **problem,
+                     'error': '%s; nothing done. Resolve it through operations, not the '
+                              'dashboard' % why}
+    rc, out = _systemctl(verb, _BOT_UNIT)
+    if rc is None:
+        return 504, {'ok': False,
+                     'error': 'systemctl %s %s: %s; outcome unknown, check the unit status'
+                              % (verb, _BOT_UNIT, out)}
+    if rc != 0:
+        return 500, {'ok': False, 'error': 'systemctl %s %s failed (exit %d)' % (verb, _BOT_UNIT, rc)}
+    return _bot_readback(verb, want_active=True)
+
+
+def _bot_stop():
+    rc, out = _systemctl('stop', _BOT_UNIT)
+    if rc is None:
+        return 504, {'ok': False,
+                     'error': 'systemctl stop %s: %s; outcome unknown, check the unit status'
+                              % (_BOT_UNIT, out)}
+    if rc != 0:
+        return 500, {'ok': False, 'error': 'systemctl stop %s failed (exit %d)' % (_BOT_UNIT, rc)}
+    code, res = _bot_readback('stop', want_active=False)
+    problem = _bot_outside_unit_problem()
+    if problem:
+        why = problem.pop('why')
+        return 409, {'ok': False, 'unit_stopped': res['ok'], **problem,
+                     'error': '%s; the dashboard does not kill processes. Use the kill '
+                              'switch and operations' % why}
+    return code, res
+
+
+def _bot_after_settings_change():
+    """Settings were saved. Restart only a running bot, through systemd."""
+    def _do():
+        st = _bot_unit_state()
+        if not st:
+            return 500, {'ok': False, 'bot_restart': 'unknown',
+                         'error': 'systemd state unreadable; bot not restarted'}
+        if st.get('ActiveState') != 'active':
+            return 200, {'ok': True, 'bot_restart': 'not_running'}
+        code, res = _bot_start_or_restart('try-restart')
+        res = dict(res)
+        res['bot_restart'] = ('restarted' if res['ok'] else 'refused' if code == 409
+                              else 'unknown' if code == 504 else 'failed')
+        return code, res
+    code, res = _bot_operation(_do)
+    res = dict(res)
+    res.setdefault('bot_restart', 'busy')
+    res['saved'] = True
+    return code, res
 
 
 @app.route('/api/start', methods=['POST'])
 @require_auth
 @csrf_required
 def start():
-    _run_bot()
-    return jsonify({'ok': True})
+    code, res = _bot_operation(lambda: _bot_start_or_restart('start'))
+    return jsonify(res), code
 
 
 @app.route('/api/stop', methods=['POST'])
 @require_auth
 @csrf_required
 def stop():
-    subprocess.run(['pkill', '-f', 'main.py'], capture_output=True)
-    return jsonify({'ok': True})
+    code, res = _bot_operation(_bot_stop)
+    return jsonify(res), code
 
 
 @app.route('/api/restart', methods=['POST'])
 @require_auth
 @csrf_required
 def restart():
-    def _do():
-        time.sleep(1)
-        subprocess.run(['pkill', '-f', 'main.py'], capture_output=True)
-        time.sleep(1)
-        _run_bot()
-    threading.Thread(target=_do, daemon=True).start()
-    return jsonify({'ok': True})
+    code, res = _bot_operation(lambda: _bot_start_or_restart('restart'))
+    return jsonify(res), code
 
 
 # ── Telegram ─────────────────────────────────────────────────────────────────
@@ -4373,15 +4632,8 @@ def telegram_save():
             updates['TELEGRAM_CHAT_ID'] = data['chat_id'].strip()
         _write_env(updates)
         load_dotenv(BASE_DIR / '.env', override=True)
-
-        def _restart():
-            time.sleep(1)
-            subprocess.run(['pkill', '-f', 'main.py'], capture_output=True)
-            time.sleep(1)
-            _run_bot()
-        threading.Thread(target=_restart, daemon=True).start()
-
-        return jsonify({'ok': True})
+        code, res = _bot_after_settings_change()
+        return jsonify(res), code
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
 
@@ -5882,15 +6134,9 @@ def strategy_save():
     errors = _save(data, updated_by='dashboard')
     if errors:
         return jsonify({'ok': False, 'errors': errors}), 400
-    # Restart bot so it picks up new thresholds
-    def _restart():
-        import time
-        time.sleep(1)
-        subprocess.run(['pkill', '-f', 'main.py'], capture_output=True)
-        time.sleep(1)
-        _run_bot()
-    threading.Thread(target=_restart, daemon=True).start()
-    return jsonify({'ok': True})
+    # Restart a running bot so it picks up new thresholds (M21 PR-e: systemd only)
+    code, res = _bot_after_settings_change()
+    return jsonify(res), code
 
 
 @app.route('/api/strategy/reset', methods=['POST'])
@@ -5901,14 +6147,8 @@ def strategy_reset():
     sys.path.insert(0, str(BASE_DIR))
     from bot.strategy import reset as _reset
     _reset()
-    def _restart():
-        import time
-        time.sleep(1)
-        subprocess.run(['pkill', '-f', 'main.py'], capture_output=True)
-        time.sleep(1)
-        _run_bot()
-    threading.Thread(target=_restart, daemon=True).start()
-    return jsonify({'ok': True})
+    code, res = _bot_after_settings_change()
+    return jsonify(res), code
 
 
 # ── .env helpers ─────────────────────────────────────────────────────────────
