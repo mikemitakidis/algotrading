@@ -215,6 +215,20 @@ never places an order. Order-placing steps are run by the operator.
 - M15.4 health;
 - the universe size.
 
+`python3 -I paper_p0_timezone.py` (root; sha256 in §9; run by the same bundle launcher) collects the evidence for
+acceptance test A1, the gateway's time zone:
+- **Host:** `timedatectl`, `/etc/localtime`, `/etc/timezone`, clock synchronisation.
+- **Start configuration:** `TZ` and `-Duser.timezone` in the unit, its environment files, the start script and the IBC
+  scripts it calls, the IBC config, and the `*.vmoptions` files.
+- **Running gateway:** the same two settings in the process's command line and environment, and its settings directory.
+- **Gateway settings:** `TimeZone` in the `jts.ini` in use, and in any other copy.
+
+It prints only valid IANA zone names, yes/no answers, counts, dates and known directory names. It never attaches to the
+JVM. Missing, unreadable, unrecognised or conflicting evidence is an attention item, and so is a zone in which PR #37's
+reader could not cover the UTC day during US trading hours. **It does not choose a zone:** `IBKR_GATEWAY_TZ` needs its
+own approval, and phase P2 confirms the zone against the real gateway API. If the gateway is stopped, the zone in use is
+not established, and the script must be repeated once the gateway runs.
+
 **Look for:**
 - `TradingMode=paper`;
 - the API port;
@@ -442,6 +456,7 @@ task; the blockers map onto existing ones.
 
 ```
 16d44c737283d457181c5ad057c133d495910fee4fae5a104ef0f196bb176127  paper_p0_readonly.sh
+7c2f44468d9fa1aaf28f31ec33dcd7c348f7dc4035210dde82330c56ad47b7b1  paper_p0_timezone.py
 ```
 
 Revision 2: every required read that fails is an attention item, exit 3. These include `signals.db` and its

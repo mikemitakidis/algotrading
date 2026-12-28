@@ -10454,6 +10454,9 @@ class G10_Hygiene(unittest.TestCase):
             "docs/runbooks/a2/a2_alpaca_keys.sh",
             "docs/runbooks/a2/a2_dashboard_password.sh",
             "docs/runbooks/paper/paper_p0_readonly.sh",
+            # P0 gateway time-zone evidence (acceptance test A1) and its tests.
+            "docs/runbooks/paper/paper_p0_timezone.py",
+            "test_m21_paper_p0_timezone.py",
             "docs/NEXT_WORK_REGISTER.md",
             # M18 recovery-scope artifacts (this branch reconstructs
             # M18 from transcripts; these document/support that effort).

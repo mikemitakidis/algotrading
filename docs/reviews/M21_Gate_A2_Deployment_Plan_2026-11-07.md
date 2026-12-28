@@ -130,16 +130,18 @@ Download and verify the files with the same lines, then run the script directly:
 
 ### A-2.0 Precheck (read-only; any time)
 
-Run the three read-only checks with the **read-only bundle launcher** below. It runs them in this order:
+Run the four read-only checks with the **read-only bundle launcher** below. It runs them in this order:
 1. **VPS-C (`a2_containment.sh 015d2ce…`).** If it does not return 0, the bundle **stops** with
-   `READ-ONLY CHECKS: STOP`, exit 3, and the precheck and P0 are not run.
+   `READ-ONLY CHECKS: STOP`, exit 3, and nothing else is run.
 2. **The precheck (`a2_precheck.sh`).**
 3. **The IBKR P0 inventory (`paper_p0_readonly.sh`).**
+4. **The gateway time-zone evidence (`paper_p0_timezone.py`)**, added on 29 Dec 2026 for acceptance test A1 (PR #41).
+   It is a separate file, so the three scripts reviewed at `b168829` are byte-identical.
 
-The bundle prints `READ-ONLY CHECKS: OK` (exit 0) **only** when all three return 0. Any other result prints
+The bundle prints `READ-ONLY CHECKS: OK` (exit 0) **only** when all four return 0. Any other result prints
 `READ-ONLY CHECKS: ATTENTION`, which is not a pass, with exit 3. A download or checksum failure gives exit 1 and runs
 nothing. Checksums are checked with `--strict`, so a malformed line fails too. The outer subshell returns the same
-exit code (`readonly_launcher_exit=`). The exact launcher, with `C` and the three checksums filled in, is posted in
+exit code (`readonly_launcher_exit=`). The exact launcher, with `C` and the four checksums filled in, is posted in
 Issue #3 with this revision:
 
 ```bash
@@ -147,17 +149,18 @@ Issue #3 with this revision:
 [ "$(id -u)" = 0 ] || { echo "STOP: not root"; exit 1; }
 C=<commit posted in Issue #3>; D=$(mktemp -d /root/gate_a2_ro.XXXXXX); trap 'rm -rf "$D"' EXIT; cd "$D"
 B=https://raw.githubusercontent.com/mikemitakidis/algotrading/$C/docs/runbooks
-for f in a2/a2_containment.sh a2/a2_precheck.sh paper/paper_p0_readonly.sh; do curl -fsSL -o "${f##*/}" "$B/$f" || { echo "STOP: download of $f failed"; exit 1; }; done
+for f in a2/a2_containment.sh a2/a2_precheck.sh paper/paper_p0_readonly.sh paper/paper_p0_timezone.py; do curl -fsSL -o "${f##*/}" "$B/$f" || { echo "STOP: download of $f failed"; exit 1; }; done
 sha256sum --strict -c - <<'SUMS' || { echo "STOP: CHECKSUM MISMATCH. Run nothing."; exit 1; }
-<the a2_containment.sh, a2_precheck.sh and paper_p0_readonly.sh lines from section 9>
+<the a2_containment.sh, a2_precheck.sh, paper_p0_readonly.sh and paper_p0_timezone.py lines from section 9>
 SUMS
 v=0; bash a2_containment.sh 015d2cea927b9b4db3ee65604e0b4ebb58211e61 < /dev/null || v=$?
 echo "vpsc_exit=$v"
-[ "$v" = 0 ] || { echo "READ-ONLY CHECKS: STOP. Containment (VPS-C) did not pass; the precheck and P0 were NOT run."; exit 3; }
+[ "$v" = 0 ] || { echo "READ-ONLY CHECKS: STOP. Containment (VPS-C) did not pass; the precheck, P0 and the time-zone check were NOT run."; exit 3; }
 p=0; bash a2_precheck.sh < /dev/null || p=$?; echo "precheck_exit=$p"
 q=0; bash paper_p0_readonly.sh < /dev/null || q=$?; echo "p0_exit=$q"
-if [ "$p" = 0 ] && [ "$q" = 0 ]; then echo "READ-ONLY CHECKS: OK (nothing was changed)"; exit 0; fi
-echo "READ-ONLY CHECKS: ATTENTION (precheck exit $p, P0 exit $q). Not a pass: review every item above. Nothing was changed."; exit 3
+t=0; /opt/algo-trader/venv/bin/python3 -I paper_p0_timezone.py < /dev/null || t=$?; echo "timezone_exit=$t"
+if [ "$p" = 0 ] && [ "$q" = 0 ] && [ "$t" = 0 ]; then echo "READ-ONLY CHECKS: OK (nothing was changed)"; exit 0; fi
+echo "READ-ONLY CHECKS: ATTENTION (precheck exit $p, P0 exit $q, time zone exit $t). Not a pass: review every item above. Nothing was changed."; exit 3
 A2RO
 rc=$?; echo "readonly_launcher_exit=$rc"; exit "$rc" )
 ```
@@ -438,10 +441,11 @@ bde3dbf3a28fcfe577bc8d92e0fd0dfd6c8f0ed084a4ad8f08e78a318eed4fbf  a2_precheck.sh
 ab78a574209ad64d5e6da338410f40f7a752a74a12ad2574be16e0831ee22b62  a2_dashboard_password.sh
 ```
 
-The read-only bundle also uses `paper_p0_readonly.sh`:
+The read-only bundle also uses `paper_p0_readonly.sh` and `paper_p0_timezone.py`:
 
 ```
 16d44c737283d457181c5ad057c133d495910fee4fae5a104ef0f196bb176127  paper_p0_readonly.sh
+7c2f44468d9fa1aaf28f31ec33dcd7c348f7dc4035210dde82330c56ad47b7b1  paper_p0_timezone.py
 ```
 
 ## 10. Decisions for the operator

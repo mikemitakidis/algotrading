@@ -4287,6 +4287,9 @@ class G10_Hygiene(unittest.TestCase):
             "docs/runbooks/a2/a2_alpaca_keys.sh",
             "docs/runbooks/a2/a2_dashboard_password.sh",
             "docs/runbooks/paper/paper_p0_readonly.sh",
+            # P0 gateway time-zone evidence (acceptance test A1) and its tests.
+            "docs/runbooks/paper/paper_p0_timezone.py",
+            "test_m21_paper_p0_timezone.py",
             # pre-M19 docs/test-infra cleanup: repo-wide duplicate-class
             # hygiene guard + testing notes (operator-approved bump).
             "test_hygiene_suite.py",
