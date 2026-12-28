@@ -4,9 +4,11 @@ Flask dashboard for Algo Trader v1.
 Reads bot_state.json, bot.log, and signals.db only — does not trade.
 No JS backtick template literals.
 """
+import errno
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -4299,7 +4301,8 @@ def logs():
 # It never launches main.py, never signals or kills a process itself, and
 # reports success only after systemd shows the requested state.
 #   * start / restart: refused (409) unless ALLOW_BOT_START exists, the unit is
-#     loaded and no main.py of this checkout runs outside the unit. systemd
+#     loaded and it is established that no main.py of this checkout runs outside
+#     the unit (an incomplete process inspection refuses too). systemd
 #     re-checks the Gate A-0 guard (ConditionPathExists in the gate-a0 drop-in)
 #     at the moment it starts the bot; the outcome is read back from systemd
 #     (ConditionResult, ActiveState, MainPID) after a settle delay.
@@ -4307,7 +4310,9 @@ def logs():
 #     running; a settings change never starts a stopped bot.
 #   * stop: `systemctl stop`; a main.py running outside the unit is reported,
 #     never killed (that is an operations matter, e.g. the kill switch).
-#   * one operation at a time (409 while another is in progress).
+#   * one operation at a time (409 while another is in progress). The lock is
+#     per process: correct because the dashboard unit runs this file as one
+#     threaded process (no reloader, no WSGI workers; tested).
 _BOT_UNIT = 'algo-trader.service'
 _BOT_START_ALLOW_FILE = Path('/var/lib/algo-trader/ALLOW_BOT_START')
 _BOT_MAIN = str(BASE_DIR / 'main.py')
@@ -4351,31 +4356,121 @@ def _bot_unit_state() -> dict:
     return st if 'ActiveState' in st and 'LoadState' in st else {}
 
 
-def _bot_processes_outside_unit() -> list:
-    """PIDs of this checkout's main.py that the bot unit does not own. Reads
-    /proc only; nothing is signalled."""
-    stray = []
+_PROC_RETRIES = 3
+_PROC_RETRY_SEC = 0.05
+_PF_KTHREAD = 0x00200000
+_NOT_A_PATH = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG, errno.EINVAL)
+_MENTIONS_MAIN = re.compile(r'\bmain\.py\b|\b(?:import|from)\s+main\b')
+
+
+class _BotScanUnclear(OSError):
+    """A process that could be this checkout's bot; /proc does not settle it."""
+
+
+def _file_id(path):
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
+def _proc_runs_bot(base: str, main_id) -> bool:
+    """Does the process at /proc/<pid> run this checkout's main.py? Compares files
+    (device, inode), not spellings, so main.py, ./main.py, sub/../main.py, a symlink
+    and the absolute path are the same thing. Raises OSError if it cannot tell."""
+    with open(os.path.join(base, 'cmdline'), 'rb') as f:
+        argv = [os.fsdecode(a) for a in f.read().split(b'\0') if a]
+    if not argv:                         # zombie, kernel thread, or argv not readable now
+        with open(os.path.join(base, 'stat')) as f:
+            fields = f.read().rpartition(')')[2].split()
+        if fields[0] in ('Z', 'X', 'x') or int(fields[6]) & _PF_KTHREAD:
+            return False
+        raise _BotScanUnclear('no command line')
+    # Only a Python interpreter can be the bot. A wrapper (sh, timeout, sudo) has its own
+    # Python child in the list; pgrep / vim / tail on main.py are not the bot.
+    exe = os.path.basename(os.readlink(os.path.join(base, 'exe')))
+    if not exe.startswith(('python', 'pypy')):
+        return False
+    cwd = os.path.join(base, 'cwd')
+    vague = False
+    for prev, arg in zip([''] + argv[1:], argv[1:]):
+        module = (re.fullmatch(r'-[A-Za-z]*mmain', arg) is not None
+                  or (arg == 'main' and re.fullmatch(r'-[A-Za-z]*m', prev) is not None))
+        path = 'main.py' if module else arg
+        if module or not arg.startswith('-'):
+            # cwd and root are the process's own (kernel links), wherever it was started
+            full = (os.path.join(base, 'root') + path if path.startswith('/')
+                    else os.path.join(cwd, path))
+            try:
+                if _file_id(full) == main_id:
+                    return True
+                continue
+            except OSError as e:
+                if e.errno not in _NOT_A_PATH or os.path.basename(path) == 'main.py':
+                    raise                # a main.py we cannot resolve (e.g. chdir since)
+        if _MENTIONS_MAIN.search(arg):
+            vague = vague or str(BASE_DIR) in arg or _file_id(cwd) == _file_id(BASE_DIR)
+    if vague:
+        raise _BotScanUnclear('mentions main.py in a form that cannot be resolved')
+    return False
+
+
+def _proc_in_bot_unit(base: str) -> bool:
+    with open(os.path.join(base, 'cgroup')) as f:
+        paths = [line.rstrip('\n').split(':', 2)[-1].split('/') for line in f]
+    return any(_BOT_UNIT in p and 'user.slice' not in p for p in paths)
+
+
+def _bot_processes_outside_unit() -> dict:
+    """{'stray': pids, 'unverified': pids, 'error': str|None}. Reads /proc only; nothing
+    is signalled. 'stray' = this checkout's main.py not owned by the bot unit. A process
+    that exited while being inspected is skipped; one that still exists but cannot be
+    inspected (after retries) is 'unverified'. 'error' = the process list itself, or
+    main.py, could not be read. Only an empty result in all three means "none"."""
+    res = {'stray': [], 'unverified': [], 'error': None}
     try:
+        main_id = _file_id(_BOT_MAIN)
         pids = [d for d in os.listdir(_PROC_ROOT) if d.isdigit()]
-    except OSError:
-        return []
+    except OSError as e:
+        res['error'] = 'process list unreadable (%s)' % type(e).__name__
+        return res
+    if '1' not in pids or str(os.getpid()) not in pids:
+        res['error'] = 'process list incomplete'
     for d in pids:
         base = os.path.join(_PROC_ROOT, d)
-        try:
-            with open(os.path.join(base, 'cmdline'), 'rb') as f:
-                argv = [a.decode(errors='replace') for a in f.read().split(b'\0') if a]
-            ours = _BOT_MAIN in argv or (
-                'main.py' in argv
-                and os.path.realpath(os.path.join(base, 'cwd')) == str(BASE_DIR))
-            if not ours:
-                continue
-            with open(os.path.join(base, 'cgroup')) as f:
-                cgroup = f.read()
-        except OSError:
-            continue
-        if '/' + _BOT_UNIT not in cgroup:
-            stray.append(int(d))
-    return sorted(stray)
+        for attempt in range(_PROC_RETRIES):
+            try:
+                if _proc_runs_bot(base, main_id) and not _proc_in_bot_unit(base):
+                    res['stray'].append(int(d))
+                break
+            except (OSError, ValueError, IndexError):
+                try:
+                    os.stat(base)
+                except (FileNotFoundError, ProcessLookupError):
+                    break                                        # it exited
+                except OSError:
+                    pass
+            if attempt + 1 < _PROC_RETRIES:
+                time.sleep(_PROC_RETRY_SEC)
+        else:
+            res['unverified'].append(int(d))
+    res['stray'].sort()
+    res['unverified'].sort()
+    return res
+
+
+def _bot_outside_unit_problem():
+    """None when no main.py of this checkout runs outside the unit and that was
+    established; otherwise the fields describing what was found or not verified."""
+    scan = _bot_processes_outside_unit()
+    if not (scan['stray'] or scan['unverified'] or scan['error']):
+        return None
+    if scan['stray']:
+        why = 'main.py is running outside systemd (pid %s)' % ', '.join(map(str, scan['stray']))
+    else:
+        why = ('cannot rule out a main.py running outside systemd: %s'
+               % (scan['error'] or 'could not inspect pid %s'
+                  % ', '.join(map(str, scan['unverified']))))
+    return {'why': why, 'stray_pids': scan['stray'], 'unverified_pids': scan['unverified'],
+            'scan_error': scan['error']}
 
 
 def _bot_readback(op: str, want_active: bool):
@@ -4421,11 +4516,12 @@ def _bot_start_or_restart(verb: str):
         return 409, {'ok': False, 'state': st,
                      'error': '%s not loaded (LoadState=%s); nothing done'
                               % (_BOT_UNIT, st.get('LoadState'))}
-    stray = _bot_processes_outside_unit()
-    if stray:
-        return 409, {'ok': False, 'stray_pids': stray,
-                     'error': 'main.py is running outside systemd; nothing done. Resolve it '
-                              'through operations, not the dashboard'}
+    problem = _bot_outside_unit_problem()
+    if problem:
+        why = problem.pop('why')
+        return 409, {'ok': False, **problem,
+                     'error': '%s; nothing done. Resolve it through operations, not the '
+                              'dashboard' % why}
     rc, out = _systemctl(verb, _BOT_UNIT)
     if rc is None:
         return 504, {'ok': False,
@@ -4445,11 +4541,12 @@ def _bot_stop():
     if rc != 0:
         return 500, {'ok': False, 'error': 'systemctl stop %s failed (exit %d)' % (_BOT_UNIT, rc)}
     code, res = _bot_readback('stop', want_active=False)
-    stray = _bot_processes_outside_unit()
-    if stray:
-        return 409, {'ok': False, 'unit_stopped': res['ok'], 'stray_pids': stray,
-                     'error': 'main.py is still running outside systemd; the dashboard does '
-                              'not kill processes. Use the kill switch and operations'}
+    problem = _bot_outside_unit_problem()
+    if problem:
+        why = problem.pop('why')
+        return 409, {'ok': False, 'unit_stopped': res['ok'], **problem,
+                     'error': '%s; the dashboard does not kill processes. Use the kill '
+                              'switch and operations' % why}
     return code, res
 
 

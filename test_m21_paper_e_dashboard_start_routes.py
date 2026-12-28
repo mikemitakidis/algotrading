@@ -10,17 +10,23 @@ Covered: the five former launchers plus /api/stop; refusal without ALLOW_BOT_STA
 Gate A-0 guard evaluated by systemd at start time (allow-file removed after the
 dashboard's own check); start/restart/stop failures, timeouts and crashes after start;
 unit not loaded / masked / disabled; a main.py outside the unit (reported, never
-killed); concurrent operations; settings saved but a stopped bot never started; state
+killed) however its path was spelled, including against real processes; an incomplete
+process inspection (refused, never read as "none"); a process that exits during the
+inspection; the one-process dashboard the operation lock relies on; concurrent operations; settings saved but a stopped bot never started; state
 unreadable; auth and CSRF unchanged; source checks (no Popen, no pkill, no kill).
 """
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
+import re
+import shutil
 import subprocess as real_subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -126,6 +132,7 @@ class _Base(unittest.TestCase):
                 (self.app, "_BOT_START_ALLOW_FILE", self.allow),
                 (self.app, "_PROC_ROOT", str(self.proc)),
                 (self.app, "_BOT_SETTLE_SEC", 0),
+                (self.app, "_PROC_RETRY_SEC", 0),
                 (self.app.os, "kill", lambda *a: self.kills.append(a)),
                 (self.app.os, "killpg", lambda *a: self.kills.append(a))):
             p = mock.patch.object(target, attr, new)
@@ -136,14 +143,24 @@ class _Base(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         self.h = {"X-CSRF-Token": r.get_json()["csrf_token"]}
 
+        self.process(1, ["/sbin/init"], "0::/init.scope\n", exe="/usr/lib/systemd/systemd")
+        self.process(os.getpid(), ["python3", "dashboard/app.py"], "0::/x\n",
+                     cwd=str(self.app.BASE_DIR))
+
     # a fake /proc entry
-    def process(self, pid, argv, cgroup, cwd=None):
+    def process(self, pid, argv, cgroup="0::/user.slice\n", cwd="/", exe="/usr/bin/python3.12",
+                state="S", flags=0):
         d = self.proc / str(pid)
         d.mkdir()
-        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
         (d / "cgroup").write_text(cgroup)
+        (d / "stat").write_text("%s (a) b) %s 1 1 1 0 -1 %d 0 0\n" % (pid, state, flags))
+        os.symlink("/", d / "root")
         if cwd:
             os.symlink(cwd, d / "cwd")
+        if exe:
+            os.symlink(exe, d / "exe")
+        return d
 
     def running(self):
         self.allow.touch()
@@ -306,7 +323,9 @@ class Operations(_Base):
     def test_stop_failure_and_timeout(self):
         self.running()
         self.sd.rc["stop"] = 1
-        self.assertEqual(self.post("/api/stop")[0], 500)
+        code, res = self.post("/api/stop")
+        self.assertEqual(code, 500)
+        self.assertIn("failed (exit 1)", res["error"])
         del self.sd.rc["stop"]
         self.sd.timeout.add("stop")
         code, res = self.post("/api/stop")
@@ -357,36 +376,309 @@ class Races(_Base):
 
 
 # ─── processes outside systemd: reported, never killed ─────────────────────
+NONE = {"stray": [], "unverified": [], "error": None}
+
+
 class OutsideSystemd(_Base):
     def setUp(self):
         super().setUp()
         self.allow.touch()
-        main = str(self.app.BASE_DIR / "main.py")
-        self.process(101, ["/opt/venv/bin/python3", main], "0::/system.slice/algo-trader.service\n")
-        self.process(202, ["/usr/bin/python3", "other/main.py"], "0::/user.slice\n")   # unrelated
-        self.process(303, ["python3", "main.py"], "0::/user.slice\n", cwd="/")         # elsewhere
+        self.main = str(self.app.BASE_DIR / "main.py")
+        self.repo = str(self.app.BASE_DIR)
+        self.other = Path(self.tmp.name) / "other"
+        self.other.mkdir()
+        (self.other / "main.py").write_text("")
+        self.process(101, ["/opt/venv/bin/python3", self.main],
+                     "0::/system.slice/algo-trader.service\n")
+        self.process(202, ["/usr/bin/python3", "other/main.py"], cwd=self.tmp.name)   # unrelated
+        self.process(303, ["python3", "main.py"], cwd=str(self.other))                # unrelated
+
+    def scan(self):
+        return self.app._bot_processes_outside_unit()
 
     def test_scan_finds_only_this_checkouts_main_outside_the_unit(self):
-        self.assertEqual(self.app._bot_processes_outside_unit(), [])
-        self.process(404, ["/usr/bin/python3", str(self.app.BASE_DIR / "main.py")], "0::/user.slice\n")
-        self.process(505, ["python3", "main.py"], "0::/user.slice\n", cwd=str(self.app.BASE_DIR))
-        self.assertEqual(self.app._bot_processes_outside_unit(), [404, 505])
+        self.assertEqual(self.scan(), NONE)
+        self.process(505, ["python3", "main.py"], cwd=self.repo)
+        self.process(404, ["/usr/bin/python3", self.main])
+        self.assertEqual(self.scan(), dict(NONE, stray=[404, 505]))
+
+    def test_equivalent_paths(self):
+        up = Path(self.repo).parent
+        link = Path(self.tmp.name) / "link"
+        link.symlink_to(self.repo)
+        alias = Path(self.tmp.name) / "alias.py"
+        alias.symlink_to(self.main)
+        cases = [(["python", "./main.py"], self.repo),
+                 (["python", "-u", ".//main.py", "--x"], self.repo),
+                 (["python", "dashboard/../main.py"], self.repo),
+                 (["python", "../main.py"], self.repo + "/dashboard"),
+                 (["python", "%s/main.py" % Path(self.repo).name], str(up)),
+                 (["python", self.repo + "/./main.py"], "/"),
+                 (["python", str(link / "main.py")], "/"),
+                 (["python", "main.py"], str(link)),
+                 (["python", str(alias)], "/"),
+                 (["python", "-m", "main"], self.repo),
+                 (["python", "-um", "main"], self.repo),
+                 (["python", "-mmain"], self.repo),
+                 (["python", "-m", "pdb", "./main.py"], self.repo)]
+        for i, (argv, cwd) in enumerate(cases):
+            pid = 1000 + i
+            d = self.process(pid, argv, cwd=cwd)
+            self.assertEqual(self.scan(), dict(NONE, stray=[pid]), argv)
+            shutil.rmtree(d)
+
+    def test_not_the_bot(self):
+        # The dashboard's own /api/status runs `pgrep -f main.py` from this checkout.
+        self.process(11, ["pgrep", "-f", "main.py"], cwd=self.repo, exe="/usr/bin/pgrep")
+        self.process(12, ["vim", self.main], exe="/usr/bin/vim.basic")
+        self.process(13, ["sh", "-c", "python main.py"], cwd=self.repo, exe="/usr/bin/dash")
+        self.process(14, ["python3", "tools/x.py", "main"], cwd=self.repo)
+        self.process(15, ["python3", "-c", "import domain; domain.run()"], cwd=self.repo)
+        self.assertEqual(self.scan(), NONE)
+
+    def test_unit_ownership_is_exact(self):
+        for i, (cg, owned) in enumerate((
+                ("0::/system.slice/algo-trader.service\n", True),
+                ("0::/system.slice/algo-trader.service/sub\n", True),
+                ("12:pids:/x\n1:name=systemd:/system.slice/algo-trader.service\n", True),
+                ("0::/system.slice/algo-trader.service-copy\n", False),
+                ("0::/system.slice/algo-trader-dashboard.service\n", False),
+                ("0::/user.slice/user-0.slice/user@0.service/app.slice/algo-trader.service\n", False),
+                ("", False))):
+            d = self.process(2000 + i, ["python", "./main.py"], cg, cwd=self.repo)
+            self.assertEqual(self.scan()["stray"], [] if owned else [2000 + i], cg)
+            shutil.rmtree(d)
 
     def test_start_refused_while_one_runs(self):
-        self.process(404, ["python3", str(self.app.BASE_DIR / "main.py")], "0::/user.slice\n")
-        code, res = self.post("/api/start")
-        self.assertEqual(code, 409)
-        self.assertEqual(res["stray_pids"], [404])
+        self.process(404, ["python", "./main.py"], cwd=self.repo)
+        for path in ("/api/start", "/api/restart"):
+            code, res = self.post(path)
+            self.assertEqual(code, 409)
+            self.assertEqual(res["stray_pids"], [404])
+            self.assertIn("running outside systemd", res["error"])
         self.assertEqual(self.sd.verbs(), [])
 
     def test_stop_reports_it_and_does_not_kill(self):
         self.running()
-        self.process(404, ["python3", str(self.app.BASE_DIR / "main.py")], "0::/user.slice\n")
+        self.process(404, ["python3", "./main.py"], cwd=self.repo)
         code, res = self.post("/api/stop")
         self.assertEqual(code, 409)
         self.assertEqual((res["unit_stopped"], res["stray_pids"]), (True, [404]))
         self.assertIn("does not kill", res["error"])
         self.assertEqual(self.sd.verbs(), ["stop"])
+
+
+# ─── an inspection that is not complete never reads as "no bot" ────────────
+class IncompleteInspection(_Base):
+    def setUp(self):
+        super().setUp()
+        self.allow.touch()
+        self.repo = str(self.app.BASE_DIR)
+
+    def refused(self, **fields):
+        """start, restart, stop and a settings save all report it; none claims success."""
+        for path in ("/api/start", "/api/restart"):
+            code, res = self.post(path)
+            self.assertEqual((code, res["ok"]), (409, False), path)
+            self.assertIn("cannot rule out", res["error"])
+            for k, v in fields.items():
+                self.assertEqual(res[k], v)
+        self.assertEqual(self.sd.verbs(), [])
+        self.running()
+        with mock.patch("bot.strategy.save", return_value=[]):
+            code, res = self.post("/api/strategy/save", {"x": 1})
+        self.assertEqual((code, res["ok"], res["saved"], res["bot_restart"]),
+                         (409, False, True, "refused"))
+        self.assertEqual(self.sd.verbs(), [])
+        code, res = self.post("/api/stop")
+        self.assertEqual((code, res["ok"], res["unit_stopped"]), (409, False, True))
+        self.assertIn("cannot rule out", res["error"])
+
+    def test_process_list_unreadable(self):
+        with mock.patch.object(self.app, "_PROC_ROOT", str(self.proc / "absent")):
+            self.refused(scan_error="process list unreadable (FileNotFoundError)")
+
+    def test_process_list_incomplete(self):
+        for pid in (1, os.getpid()):                       # e.g. hidepid, or not a real /proc
+            with self.subTest(pid=pid):
+                away = self.proc.parent / ("away%d" % pid)
+                (self.proc / str(pid)).rename(away)
+                self.assertEqual(self.app._bot_processes_outside_unit()["error"],
+                                 "process list incomplete")
+                self.assertEqual(self.post("/api/start")[0], 409)
+                away.rename(self.proc / str(pid))
+        self.assertEqual(self.sd.verbs(), [])
+
+    def test_own_main_py_unreadable(self):
+        with mock.patch.object(self.app, "_BOT_MAIN", str(self.proc / "gone.py")):
+            self.assertIsNotNone(self.app._bot_processes_outside_unit()["error"])
+            self.assertEqual(self.post("/api/start")[0], 409)
+
+    @contextlib.contextmanager
+    def deny(self, *suffixes):
+        """Every read of a path ending in one of suffixes fails; yields the list of attempts."""
+        hits = []
+
+        def wrap(real):
+            def f(path, *a, **k):
+                if str(path).endswith(suffixes):
+                    hits.append(path)
+                    raise PermissionError(13, "denied")
+                return real(path, *a, **k)
+            return f
+        with mock.patch.object(self.app.os, "stat", wrap(os.stat)), \
+                mock.patch.object(self.app.os, "readlink", wrap(os.readlink)), \
+                mock.patch.object(self.app, "open", wrap(open), create=True):
+            yield hits
+
+    def test_each_unreadable_part(self):
+        self.process(404, ["python", "./main.py"], cwd=self.repo)
+        for part in ("cmdline", "exe", "cwd/./main.py", "cgroup"):
+            with self.subTest(part=part), self.deny("/404/" + part) as hits:
+                self.assertEqual(self.app._bot_processes_outside_unit(),
+                                 dict(NONE, unverified=[404]))
+                self.assertEqual(len(hits), self.app._PROC_RETRIES)
+
+    def test_a_script_that_cannot_be_checked_is_unverified(self):
+        # any script name could be a link to main.py; "denied" is not "somewhere else"
+        self.process(404, ["python", "run.py"], cwd=self.repo)
+        self.assertEqual(self.app._bot_processes_outside_unit(), NONE)
+        with self.deny("/404/cwd/run.py"):
+            self.assertEqual(self.app._bot_processes_outside_unit(), dict(NONE, unverified=[404]))
+
+    def test_a_process_whose_existence_cannot_be_checked_is_unverified(self):
+        self.process(404, ["python", "./main.py"], cwd=self.repo)
+        with self.deny("/404/cmdline", "/404"):
+            self.assertEqual(self.app._bot_processes_outside_unit(), dict(NONE, unverified=[404]))
+
+    def test_unreadable_process_refuses_every_operation(self):
+        self.process(404, ["python", "./main.py"], cwd=self.repo)
+        with self.deny("/404/cmdline"):
+            self.refused(unverified_pids=[404], stray_pids=[])
+
+    def test_unresolvable_main_py(self):
+        # The process changed directory after it was started, so ./main.py no longer resolves.
+        self.process(404, ["python", "./main.py"], cwd=str(self.proc))
+        self.process(405, ["python", "-m", "main"], cwd=str(self.proc))
+        self.process(406, ["python", "-c", "import main; main.main()"], cwd=self.repo)
+        self.process(407, ["python", "x.py", "--run=%s/main.py" % self.repo])
+        self.assertEqual(self.app._bot_processes_outside_unit(),
+                         {"stray": [], "unverified": [404, 405, 406, 407], "error": None})
+
+    def test_empty_command_line(self):
+        self.process(20, [], exe=None, flags=0x00200000)               # kernel thread
+        self.process(21, [], exe=None, state="Z")                      # zombie
+        self.assertEqual(self.app._bot_processes_outside_unit(), NONE)
+        self.process(22, [], cwd=self.repo)                            # a live process
+        self.assertEqual(self.app._bot_processes_outside_unit()["unverified"], [22])
+
+    def test_a_found_process_is_reported_with_the_unverified_ones(self):
+        self.process(404, ["python", "./main.py"], cwd=self.repo)
+        self.process(405, [])
+        code, res = self.post("/api/start")
+        self.assertEqual((code, res["stray_pids"], res["unverified_pids"]), (409, [404], [405]))
+        self.assertIn("running outside systemd (pid 404)", res["error"])
+
+    def exits_on(self, name):
+        """The process disappears at the moment its <name> is read."""
+        d = self.process(404, ["python", "./main.py"], cwd=self.repo)
+        real_open, real_readlink = open, os.readlink
+
+        def gone(path):
+            if str(path) == str(d / name):
+                shutil.rmtree(d)
+                raise (ProcessLookupError(3, "no such process") if name == "cmdline"
+                       else FileNotFoundError(2, "gone"))
+
+        def opener(path, *a, **k):
+            gone(path)
+            return real_open(path, *a, **k)
+
+        def readlink(path, *a, **k):
+            gone(path)
+            return real_readlink(path, *a, **k)
+        return (mock.patch.object(self.app, "open", opener, create=True),
+                mock.patch.object(self.app.os, "readlink", readlink))
+
+    def test_a_process_that_exits_during_the_inspection_is_not_a_problem(self):
+        for name in ("cmdline", "exe", "cgroup"):
+            with self.subTest(name=name):
+                p, q = self.exits_on(name)
+                with p, q:
+                    self.assertEqual(self.app._bot_processes_outside_unit(), NONE)
+        p, q = self.exits_on("cmdline")
+        with p, q:
+            self.assertEqual(self.post("/api/start")[0], 200)
+
+    def test_a_momentary_failure_is_retried(self):
+        self.process(404, ["python", "./main.py"], cwd=self.repo)
+        fails = [1, 1]
+
+        def opener(path, *a, **k):
+            if str(path).endswith("/404/cmdline") and fails:
+                fails.pop()
+                raise PermissionError(13, "busy")
+            return open(path, *a, **k)
+        with mock.patch.object(self.app, "open", opener, create=True):
+            self.assertEqual(self.app._bot_processes_outside_unit(), dict(NONE, stray=[404]))
+
+
+# ─── the real /proc and real processes (a harmless sleeping main.py) ───────
+@unittest.skipUnless(sys.platform.startswith("linux") and os.path.isdir("/proc/self"), "needs /proc")
+class RealProcesses(unittest.TestCase):
+    def test_every_spelling_is_found_and_an_exit_is_not(self):
+        from dashboard import app as dashapp
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t).resolve() / "checkout"
+            (base / "sub").mkdir(parents=True)
+            (base / "main.py").write_text("import time\ntime.sleep(60)\n")
+            link = Path(t).resolve() / "link"
+            link.symlink_to(base)
+            py = sys.executable
+            cases = [([py, "main.py"], base), ([py, "./main.py"], base),
+                     ([py, "sub/../main.py"], base), ([py, "../main.py"], base / "sub"),
+                     ([py, "checkout/main.py"], base.parent), ([py, str(base / "main.py")], "/"),
+                     ([py, str(link / "main.py")], "/"), ([py, "-m", "main"], base)]
+            with mock.patch.object(dashapp, "BASE_DIR", base), \
+                    mock.patch.object(dashapp, "_BOT_MAIN", str(base / "main.py")):
+                for argv, cwd in cases:
+                    p = real_subprocess.Popen(argv, cwd=str(cwd))
+                    try:
+                        end = time.monotonic() + 10
+                        while (p.pid not in dashapp._bot_processes_outside_unit()["stray"]
+                               and time.monotonic() < end):
+                            time.sleep(0.02)                 # fork -> exec
+                        self.assertIn(p.pid, dashapp._bot_processes_outside_unit()["stray"], argv)
+                    finally:
+                        p.kill()
+                    os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)     # exited, still a zombie
+                    scan = dashapp._bot_processes_outside_unit()
+                    self.assertNotIn(p.pid, scan["stray"] + scan["unverified"], argv)
+                    p.wait()
+
+
+# ─── the operation lock and how the dashboard is run ───────────────────────
+class WorkerModel(unittest.TestCase):
+    """_bot_op_lock is a threading.Lock: enough only while one process serves the dashboard."""
+
+    def test_unit_runs_app_py_directly(self):
+        unit = (REPO / "infra" / "systemd" / "algo-trader-dashboard.service").read_text()
+        self.assertEqual(re.findall(r"^ExecStart\S*=.*$", unit, re.M),
+                         ["ExecStart=/opt/algo-trader/venv/bin/python3 /opt/algo-trader/dashboard/app.py"])
+
+    def test_one_process_and_no_reloader(self):
+        tree = ast.parse((REPO / "dashboard" / "app.py").read_text())
+        runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute) and n.func.attr == "run"
+                and getattr(n.func.value, "id", "") == "app"]
+        self.assertEqual(len(runs), 1)
+        kw = {k.arg: k.value for k in runs[0].keywords}
+        self.assertEqual(sorted(kw), ["debug", "host", "port"])     # no processes=, use_reloader=
+        self.assertIs(kw["debug"].value, False)
+
+    def test_no_wsgi_server_dependency(self):
+        for f in REPO.glob("requirements*.txt"):
+            self.assertNotRegex(f.read_text().lower(), r"(?m)^\s*(gunicorn|uwsgi|waitress|gevent|hypercorn|uvicorn)")
 
 
 # ─── source ─────────────────────────────────────────────────────────────────
