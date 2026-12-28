@@ -3725,7 +3725,7 @@ _PROTECTED_APPROVED_SHA256 = {
     # (GET-only, auth-required) and adds one nav link. No other change.
     # M21 PR-e (H-1/F-7): bot control only through systemd and Gate A-0's
     # ALLOW_BOT_START; no route launches, kills or signals a process (re-pinned).
-    "dashboard/app.py": "f937b720d5fa1f0223d92a60ab7c0cce16cac94c247baffa9714cab39418c237",
+    "dashboard/app.py": "c1dab756f648f9baf2deafb667f7da2771c21c9cbe98a3d5477c74bd72b4e6df",
     # M21 PR-a (BLK-1/BLK-4): paper entries aggregate the cross-scope gates over
     # their own paper account; ibkr_paper authorised by its own time-boxed D0
     # lane, ibkr_live by family AND lane. Exact transition proven in

@@ -92,15 +92,16 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
     ),
     "dashboard/app.py": ApprovedChange(
         from_blob="1bd8712c660348d0471ac8a56759c5880e868908",
-        to_blob="1c511c131c0259a437e396129a559bd56b17f780",
-        commit="94bafc67c54179cbda565119d8438d73037dd214",
+        to_blob="44f890223538e4b74c40f3e09db7aff1eadac309",
+        commit="e01ec2694a85c866c1582f280868e24021d4cfbb",
         approval="M21.1extra-D3b: one nav link + registration of the read-only, "
                  "GET-only, auth-required paper-metrics blueprint (reviewed "
                  "patch a4986d2, commit 7f65141, blob 564fc81); then M21 PR-e "
-                 "(H-1/F-7) [923ef3b + 94bafc6]: bot control only through systemd "
+                 "(H-1/F-7) [923ef3b + 94bafc6 + e01ec26]: bot control only through systemd "
                  "(start/restart need ALLOW_BOT_START, read-back before success; "
                  "settings try-restart a running bot only; stop via systemctl; no "
-                 "pkill, Popen or signals). sha256 pinned in test_m17. PR-e: operator "
+                 "pkill, Popen or signals; external-bot inspection compares "
+                 "files and fails closed). sha256 pinned in test_m17. PR-e: operator "
                  "GO 2026-11-08 for offline development and draft PRs only — PENDING "
                  "independent review and protected-transition approval",
     ),
