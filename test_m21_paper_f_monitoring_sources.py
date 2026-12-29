@@ -208,6 +208,7 @@ class LegAwareCheck(unittest.TestCase):
             self.expect(check([row()], o), ALARM, "%s order is not the recorded one" % leg)
         self.expect(check([row(tp_perm_id=None)], order("9", "SELL", "LMT"), SL), OK)          # the id was never recorded
         self.expect(check([row()], order("2", ref=None), SL), OK)                              # the recorded id alone identifies it
+        self.expect(check([row(flatten_perm_id="7")], order("7", "SELL", "MKT", ref=None)), OK)
 
     def test_one_order_of_two_trades(self):
         for a, b in ((row(), row(ref=REF + "b")), (row(ref=REF + "b"), row())):
