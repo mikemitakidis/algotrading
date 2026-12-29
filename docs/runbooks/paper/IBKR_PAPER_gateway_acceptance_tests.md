@@ -66,5 +66,23 @@ step under the P4 approval:
 5. **To stop:** disable both timers, stop both services, remove **both** files (`install_paper_units.sh --uninstall` does all of
    it). To stop trading but keep watching, remove only `ALLOW_PAPER_LOOP` and disable only the loop timer.
 
+## Daily operation: backups, disk, logs, summary (A14)
+Offline evidence: `test_m21_paper_g_operations.py`. On the VPS each line needs its own approval; none touches a broker.
+
+| Id | Phase | Step | Pass |
+|---|---|---|---|
+| O1 | before the journal is created | `venv/bin/python3 -I -B tools/operations/backup.py create`, then `drill` | `BACKUP OK … verified`; `RESTORE DRILL OK` with the expected number of databases. **The bot's data is not changed** |
+| O2 | P3 | `install -m 0644 infra/logrotate/algo-paper /etc/logrotate.d/algo-paper`, then `logrotate -d /etc/logrotate.d/algo-paper` (a dry run) | no error; the seven logs are listed |
+| O3 | P4 | the daily service, installed with the other units and enabled **after** the monitor: `systemctl enable --now algo-paper-daily.timer` | next day: a new backup, `logs/daily/<date>.txt`, and `backup_age` OK in the monitor |
+
+- **Schedule:** 22:20 UTC every day. **Kept:** the newest 14 backups and the last one of each of 8 weeks.
+- **The monitor now also reports** `disk_space` (warning under 5 GiB, critical under 2) and `backup_age` (warning after 26 hours, critical after 50).
+  Until the first backup exists `backup_age` is UNKNOWN, so O1 must pass before P4.
+- **Not covered:** `.env` and the IBC settings are never backed up. The backups lie on the same server, so they do not help if the server is lost.
+  A copy elsewhere needs its own decision.
+- **Putting a backup back:** stop the loop, the monitor and the dashboard; `backup.py restore --to <new folder>`; move the present database aside; copy the
+  restored one in; run `loop_journal_setup.py check`. The program itself never writes into `data/`.
+- **"Clean day" in the summary is information only.** The preregistered evidence rule decides which days count.
+
 ## Recording results
 Post each phase's redacted output on Issue #3, with the commit and the exact commands. Never post account ids, credentials or the VPS address.

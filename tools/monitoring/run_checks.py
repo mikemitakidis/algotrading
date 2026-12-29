@@ -16,6 +16,8 @@ Inputs (all read-only):
     nothing connects to the broker and the broker half of the duplicate check is
     reported as UNKNOWN / CRITICAL / NOT_EVALUATED.
 
+  * with ``--host-checks``: free disk space and the age of the newest finished backup.
+
 Writes ONLY the alarm database (``--alarms-db``) and the log (``--log``); LogSink only,
 no messaging. Never places, changes or cancels an order.
 
@@ -96,11 +98,12 @@ def split_duplicates(result):
 def collect(*, journal_db: str, now: datetime, interval: timedelta,
             market_open: Optional[bool], gateway_health: Optional[Dict[str, Any]],
             observations: Optional[Dict[str, Dict[str, str]]],
-            read_broker: Optional[Callable[[], Any]] = None):
+            read_broker: Optional[Callable[[], Any]] = None, host: Optional[Dict[str, Any]] = None):
     """The check results for one run. ``observations=None``: use the states the loop saved
     with its newest scan; if they cannot be used, data freshness is UNKNOWN with the
     reason while the market is not verifiably closed. ``read_broker=None``: the broker's
-    orders are not read (NOT_EVALUATED)."""
+    orders are not read (NOT_EVALUATED). ``host``: free_bytes and newest_backup_utc for the
+    disk and backup checks; None = they are not part of this run."""
     from bot.monitoring.broker_orders import BrokerOrdersUnavailable, check_broker_orders
     from bot.monitoring.data_states import read_states
     from bot.monitoring.checks import CheckResult, CRITICAL, UNKNOWN
@@ -144,7 +147,27 @@ def collect(*, journal_db: str, now: datetime, interval: timedelta,
         results = [CheckResult(r.check, r.status, r.severity, data_why)
                    if r.check == "data_freshness" and r.status == UNKNOWN else r for r in results]
     results.append(check_risk_data_blocks(journal["cycles"], market_open=market_open))
+    if host is not None:
+        from bot.monitoring.host import check_backup, check_disk
+        results += [check_disk(host.get("free_bytes")), check_backup(host.get("newest_backup_utc"), now)]
     return results + extra
+
+
+def read_host(backups_dir: str) -> Dict[str, Any]:
+    """Free space where the databases lie, and the newest finished backup's own time stamp."""
+    import shutil
+    from tools.operations.backup import complete
+    from tools.operations.daily import newest_backup_time
+    out: Dict[str, Any] = {"free_bytes": None, "newest_backup_utc": None}
+    try:
+        out["free_bytes"] = shutil.disk_usage(str(REPO)).free
+    except OSError as e:
+        log.warning("disk space unavailable: %s", type(e).__name__)
+    try:
+        out["newest_backup_utc"] = newest_backup_time(complete(Path(backups_dir)))
+    except OSError as e:
+        log.warning("backup folder unavailable: %s", type(e).__name__)
+    return out
 
 
 def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
@@ -158,6 +181,8 @@ def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
     ap.add_argument("--observations", default=None)
     ap.add_argument("--broker-orders", action="store_true",
                     help="also read the paper account's working orders (read-only connection)")
+    ap.add_argument("--host-checks", action="store_true", help="also check disk space and backup age")
+    ap.add_argument("--backups-dir", default="/var/lib/algo-trader/backups")
     ap.add_argument("--interval-minutes", type=int, default=15)
     args = ap.parse_args(argv)
 
@@ -193,7 +218,8 @@ def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
                           interval=timedelta(minutes=args.interval_minutes),
                           market_open=market_open_now(t, market_state),
                           gateway_health=gh, observations=observations,
-                          read_broker=read_broker if args.broker_orders else None)
+                          read_broker=read_broker if args.broker_orders else None,
+                          host=read_host(args.backups_dir) if args.host_checks else None)
         mon = Monitor(args.alarms_db, sinks=(LogSink(),), clock=lambda: t)
         transitions = mon.evaluate(results)
         open_alarms = mon.open_alarms()

@@ -39,7 +39,8 @@ _test_isolation.install()
 
 SYSTEMD = REPO / "infra" / "systemd"
 UNITS = ("algo-paper-loop.service", "algo-paper-loop.timer",
-         "algo-paper-monitor.service", "algo-paper-monitor.timer")
+         "algo-paper-monitor.service", "algo-paper-monitor.timer",
+         "algo-paper-daily.service", "algo-paper-daily.timer")
 INSTALL = SYSTEMD / "install_paper_units.sh"
 
 
@@ -76,9 +77,18 @@ class UnitFiles(unittest.TestCase):
         s = u["Service"]
         self.assertEqual(s["Type"], "oneshot")
         self.assertEqual(s["ExecStart"], "/opt/algo-trader/venv/bin/python3 -I -B "
-                                         "/opt/algo-trader/tools/monitoring/run_checks.py --broker-orders")
+                                         "/opt/algo-trader/tools/monitoring/run_checks.py --broker-orders "
+                                         "--host-checks")
         self.assertEqual(s["SuccessExitStatus"], "1")
         self.assertFalse(u.has_section("Install"))
+
+    def test_daily_service(self):
+        """A14: backs up and reports only; shares the monitor's allow-file; gets no credentials."""
+        u, t = unit("algo-paper-daily.service"), unit("algo-paper-daily.timer")
+        self.assertEqual(u["Unit"]["ConditionPathExists"], "/var/lib/algo-trader/ALLOW_PAPER_MONITOR")
+        self.assertEqual(u["Service"]["ExecStart"], "/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/operations/daily.py")
+        self.assertFalse(u.has_option("Service", "EnvironmentFile") or u.has_option("Service", "SuccessExitStatus") or u.has_section("Install"))
+        self.assertEqual((t["Timer"]["OnCalendar"], t["Timer"]["Unit"], t["Timer"]["Persistent"]), ("*-*-* 22:20:00 UTC", "algo-paper-daily.service", "false"))
 
     def test_timers(self):
         lt, mt = unit("algo-paper-loop.timer"), unit("algo-paper-monitor.timer")
@@ -165,7 +175,8 @@ if os.path.exists(os.path.join(S, "busctl_error")):
     sys.stderr.write("Failed to get property\n"); sys.exit(1)
 path = sys.argv[4]
 units = {"/org/freedesktop/systemd1/unit/algo_2dpaper_2dloop_2eservice": "algo-paper-loop.service",
-         "/org/freedesktop/systemd1/unit/algo_2dpaper_2dmonitor_2eservice": "algo-paper-monitor.service"}
+         "/org/freedesktop/systemd1/unit/algo_2dpaper_2dmonitor_2eservice": "algo-paper-monitor.service",
+         "/org/freedesktop/systemd1/unit/algo_2dpaper_2ddaily_2eservice": "algo-paper-daily.service"}
 u = units[path]
 d = os.path.join(S, "etc")
 files = [os.path.join(d, u)] + sorted(
@@ -257,7 +268,7 @@ class InstallScript(unittest.TestCase):
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.installed(), {n: (SYSTEMD / n).read_text() for n in UNITS})
-        for svc in ("algo-paper-loop.service", "algo-paper-monitor.service"):
+        for svc in ("algo-paper-loop.service", "algo-paper-monitor.service", "algo-paper-daily.service"):
             line = [l for l in r.stdout.splitlines() if l.strip().startswith(svc)][0]
             for want in ("load=loaded", "drop_ins=none", "need_reload=no", "file_state=static",
                          "active=inactive", "guard=effective", "guard_now=false", "verify=ok"):
@@ -407,6 +418,7 @@ class InstallScript(unittest.TestCase):
         calls = self.log()
         self.assertIn("systemctl disable --now algo-paper-loop.timer", calls)
         self.assertIn("systemctl disable --now algo-paper-monitor.timer", calls)
+        self.assertIn("systemctl disable --now algo-paper-daily.timer", calls)
 
 
 # ─── 3. monitoring runner ──────────────────────────────────────────────────
