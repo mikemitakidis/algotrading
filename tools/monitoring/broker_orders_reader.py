@@ -7,15 +7,21 @@ Used by the monitoring runner only, on its own connection. Any doubt raises
   * the list counts only when IB finished it: ``reqAllOpenOrders`` returns at
     openOrderEnd, and a timeout raises;
   * every order must carry the fields that identify it (permId, side, type, symbol,
-    quantity, account).
+    quantity, account) and a filled quantity between zero and its size.
 It places, changes and cancels nothing. Not yet run against the real gateway: that is
-acceptance test B6.
+acceptance tests B6a (this file run directly: the reader alone, no journal needed) and B6b
+(``run_checks.py --broker-orders``: the comparison with the loop journal).
 """
 from __future__ import annotations
 
 import math
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
+
+if str(Path(__file__).resolve().parents[2]) not in sys.path:          # run directly with -I
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bot.monitoring.broker_orders import BrokerOrdersReading, BrokerOrdersUnavailable
 from bot.paper_loop_d2.broker_port import OrderView
@@ -79,6 +85,16 @@ class BrokerOrdersReader:
                          con_id=_text(getattr(c, "conId", None)), account=self.account,
                          order_type=kind)
 
+    @staticmethod
+    def _filled(tr: Any, qty: float) -> float:
+        try:
+            done = float(tr.orderStatus.filled)
+        except (AttributeError, TypeError, ValueError):
+            done = float("nan")
+        if not 0 <= done <= qty:                             # NaN fails this too
+            raise BrokerOrdersUnavailable("order_fields_incomplete")
+        return done
+
     def read(self) -> BrokerOrdersReading:
         try:
             return self._read()
@@ -106,12 +122,38 @@ class BrokerOrdersReader:
             if ib.isConnected() is not True:
                 raise BrokerOrdersUnavailable("connection_lost")
             views = tuple(self._view(t) for t in trades)
+            filled = {}
+            for v, t in zip(views, trades):
+                filled[v.perm_id] = max(filled.get(v.perm_id, 0.0), self._filled(t, v.qty))
         finally:
             try:
                 ib.disconnect()
             except Exception:
                 pass
-        return BrokerOrdersReading(self.account, self._clock().isoformat(), views)
+        return BrokerOrdersReading(self.account, self._clock().isoformat(), views, filled)
+
+
+def main(read: Optional[Callable[[], BrokerOrdersReading]] = None) -> int:
+    """B6a: prove the read-only connection by itself. Prints a count, never an order or
+    account. Exit 0 = read completely; 1 = unavailable (with the fixed reason)."""
+    import logging
+    logging.disable(logging.CRITICAL)                        # ib_insync's messages name the account
+    if read is None:
+        from bot.paper_loop_d2.ibkr_adapter import EXPECTED_PAPER_ACCOUNT
+        read = BrokerOrdersReader(expected_account=EXPECTED_PAPER_ACCOUNT).read
+    try:
+        r = read()
+    except BrokerOrdersUnavailable as e:
+        print("BROKER READER: UNAVAILABLE (%s)" % e)
+        return 1
+    finally:
+        logging.disable(logging.NOTSET)
+    print("BROKER READER: OK, %d working order record(s). Not compared with the loop journal." % len(r.orders))
+    return 0
 
 
 __all__ = ["BrokerOrdersReader", "MONITOR_CLIENT_ID"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

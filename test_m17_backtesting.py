@@ -4504,6 +4504,7 @@ class G10_Hygiene(unittest.TestCase):
             "tools/monitoring/__init__.py",
             "tools/monitoring/run_checks.py",
             "tools/monitoring/broker_orders_reader.py",
+            "tools/paper_loop/loop_journal_setup.py",
             "test_m21_paper_d_services.py",
             # M21 PR-e: dashboard bot-start route hardening (protected transition).
             "dashboard/app.py",

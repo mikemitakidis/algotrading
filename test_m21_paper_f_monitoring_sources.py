@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import ast
 import io
+import itertools
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -38,8 +40,10 @@ from bot.monitoring.checks import ALARM, CRITICAL, OK, UNKNOWN, check_data_fresh
 from bot.monitoring.data_states import read_states  # noqa: E402
 from bot.paper_loop_d2.broker_port import OrderView, flatten_ref  # noqa: E402
 from bot.paper_loop_d2.journal import LoopJournal  # noqa: E402
+from tools.monitoring import broker_orders_reader as BR  # noqa: E402
 from tools.monitoring import run_checks as RC  # noqa: E402
 from tools.monitoring.broker_orders_reader import BrokerOrdersReader  # noqa: E402
+from tools.paper_loop import loop_journal_setup as JS  # noqa: E402
 from tools.signal_scoring.evidence import cycle_data_states  # noqa: E402
 
 ACCT = "DU0000001"
@@ -66,12 +70,12 @@ def order(perm, side="SELL", kind="LMT", ref=REF, symbol="AAA", con="111", **kw)
 ENTRY, TP, SL = order("1", "BUY", "MKT"), order("2", "SELL", "LMT"), order("3", "SELL", "STP")
 
 
-def reading(*orders, at=NOW):
-    return BrokerOrdersReading(ACCT, at.isoformat(), tuple(orders))
+def reading(*orders, at=NOW, filled=None):
+    return BrokerOrdersReading(ACCT, at.isoformat(), tuple(orders), filled or {})
 
 
-def check(rows, *orders, at=NOW, **kw):
-    return check_broker_orders(rows, reading(*orders, at=at), now=NOW, **kw)
+def check(rows, *orders, at=NOW, filled=None, **kw):
+    return check_broker_orders(rows, reading(*orders, at=at, filled=filled), now=NOW, **kw)
 
 
 # ─── the comparison ─────────────────────────────────────────────────────────
@@ -161,11 +165,98 @@ class LegAwareCheck(unittest.TestCase):
         self.assertNotIn("DU", r.detail)
 
 
+    # Review of PR #42, finding A: two different orders under one permanent id.
+    def test_contradictory_records_of_one_id_alarm_in_every_order(self):
+        for kw in (dict(symbol="BBB"), dict(con="999"), dict(side="BUY"), dict(kind="STP"), dict(qty=5.0), dict(ref=None), dict(ref="M21L:x"),
+                   dict(order_id="77"), dict(account="DU7654321"), dict(parent_id="5")):
+            other, seen = order("2", **kw), set()
+            for p in itertools.permutations((TP, other, SL)):
+                r = check([row()], *p)
+                self.expect(r, ALARM, "different orders under one permanent id (1)")
+                seen.add(r.detail)
+            self.assertEqual(len(seen), 1, "the message depends on the order of the input")
+
+    def test_a_status_change_between_two_listings_is_one_order(self):
+        for p in itertools.permutations((TP, order("2", status="PreSubmitted"), SL)):
+            self.expect(check([row()], *p), OK, "2 working order(s)")
+
+    # Finding B: the journal's leg against the broker's own evidence.
+    def test_recorded_leg_must_fit_the_brokers_side_and_type(self):
+        self.expect(check([row("SUBMITTED")], ENTRY, order("2", side="BUY", kind="MKT"), SL), ALARM, "take_profit order is on the wrong side",
+                    "take_profit order has the wrong type")
+        for legs in ((order("1", "SELL", "MKT"), TP, SL), (order("1", "BUY", "LMT"), TP, SL), (ENTRY, order("2", "BUY", "LMT"), SL),
+                     (ENTRY, order("2", "SELL", "STP"), SL), (ENTRY, order("2", "SELL", "MKT"), SL), (ENTRY, TP, order("3", "BUY", "STP")),
+                     (ENTRY, TP, order("3", "SELL", "LMT")), (ENTRY, TP, order("3", "SELL", "TRAIL")), (ENTRY, TP, order("3", "SELL", None))):
+            with self.subTest(legs=legs):
+                self.expect(check([row("SUBMITTED")], *legs), ALARM)
+                flip = [order(o.perm_id, "BUY" if o.side == "SELL" else "SELL", o.order_type) for o in legs]
+                self.expect(check([row("SUBMITTED", direction="short")], *flip), ALARM)
+        for kind in ("STP LMT", "stp"):
+            self.expect(check([row()], TP, order("3", "SELL", kind)), OK)
+
+    def test_close_order_must_fit_too(self):
+        f = flatten_ref(REF)
+        self.expect(check([row()], order("7", "BUY", "MKT", ref=f)), ALARM, "flatten order is on the wrong side")
+        self.expect(check([row()], order("7", "SELL", "LMT", ref=f)), ALARM, "wrong type")
+        self.expect(check([row(flatten_perm_id="8")], order("7", "SELL", "MKT", ref=f)), ALARM, "not the recorded one")
+        self.expect(check([row(flatten_perm_id="7")], order("7", "SELL", "MKT", ref=REF)), ALARM, "another leg's reference")
+        self.expect(check([row()], order("2", ref=f), SL), ALARM, "another leg's reference")
+        self.expect(check([row(flatten_perm_id="7")], order("7", "SELL", "MKT", ref=f)), OK)
+
+    def test_another_order_cannot_stand_in_for_a_recorded_leg(self):
+        for o, leg in ((order("9", "SELL", "LMT"), "take_profit"), (order("9", "SELL", "STP"), "stop_loss"), (order("9", "BUY", "MKT"), "entry")):
+            self.expect(check([row()], o), ALARM, "%s order is not the recorded one" % leg)
+        self.expect(check([row(tp_perm_id=None)], order("9", "SELL", "LMT"), SL), OK)          # the id was never recorded
+        self.expect(check([row()], order("2", ref=None), SL), OK)                              # the recorded id alone identifies it
+
+    def test_one_order_of_two_trades(self):
+        for a, b in ((row(), row(ref=REF + "b")), (row(ref=REF + "b"), row())):
+            self.expect(check([a, b], order("2", ref=None)), ALARM, "also belongs to another trade")
+
+    def test_quantity(self):
+        for o in (order("1", "BUY", "MKT", qty=11.0), order("2", qty=11.0), order("3", "SELL", "STP", qty=1000.0),
+                  order("7", "SELL", "MKT", ref=flatten_ref(REF), qty=11.0)):
+            self.expect(check([row()], o), ALARM, "larger than the trade")
+        self.expect(check([row()], order("7", "SELL", "MKT", ref=flatten_ref(REF), qty=4.0)), OK)          # closes what is left
+        self.expect(check([row()], TP, order("3", "SELL", "STP", qty=1.0)), UNKNOWN, "stop_loss order is smaller")
+        self.expect(check([row()], order("2", qty=6.0), SL), UNKNOWN, "take_profit order is smaller")
+        self.expect(check([row("SUBMITTED")], order("1", "BUY", "MKT", qty=6.0), TP, SL, filled={"2": 4.0, "3": 4.0}), UNKNOWN, "entry order is smaller")
+        for q in (None, 0, "x", float("nan")):
+            self.expect(check([row(qty=q)], TP, SL), UNKNOWN, "cannot be compared")
+        self.expect(check([row()], order("2", qty=None), SL), UNKNOWN, "cannot be compared")
+        self.expect(check([row()], order("2", qty=float("nan")), SL), UNKNOWN, "cannot be compared")
+
+    def test_legitimate_partial_fills(self):
+        self.expect(check([row("SUBMITTED")], ENTRY, TP, SL, filled={"1": 4.0}), OK)                       # entry filling
+        sl6 = order("3", "SELL", "STP", qty=6.0)
+        self.expect(check([row()], TP, sl6, filled={"2": 4.0}), OK)                                        # take-profit filling
+        self.expect(check([row()], order("2", qty=7.0), SL, filled={"3": 3.0}), OK)                        # stop filling
+        self.expect(check([row()], TP, sl6, filled={"2": 3.0}), UNKNOWN, "stop_loss order is smaller")     # not explained in full
+        self.expect(check([row()], TP, order("3", "SELL", "STP", qty=8.0), filled={"2": 4.0}), UNKNOWN)    # protects more than is left
+        self.expect(check([row()], sl6, filled={"2": 4.0}), UNKNOWN)                                       # the sibling is not working
+        self.expect(check([row()], TP, sl6, filled={"3": 4.0}), UNKNOWN)                                   # its own fill explains nothing
+
+    def test_a_contradiction_is_not_hidden_by_a_doubt(self):
+        self.expect(check([row()], order("2", "BUY"), order("3", "SELL", "STP", qty=1.0)), ALARM, "wrong side", "smaller than the trade")
+
+    def test_expected_types_are_those_the_bot_sends(self):
+        from bot.brokers.ibkr_broker import IBKRBroker
+        from bot.monitoring.broker_orders import LEG_TYPES
+        intent = NS(position_size=10, direction="long", target_price=11.0, stop_loss=9.0)
+        kinds = [o.orderType for o in IBKRBroker()._make_bracket(intent, ACCT)]
+        self.assertEqual(len(kinds), 3)
+        for k, leg in zip(kinds, ("entry", "take_profit", "stop_loss")):
+            self.assertIn(k, LEG_TYPES[leg])
+        self.assertIn("close = MarketOrder(", (REPO / "bot/paper_loop_d2/ibkr_adapter.py").read_text())
+        import ib_insync
+        self.assertIn(ib_insync.MarketOrder("SELL", 1).orderType, LEG_TYPES["flatten"])
+
+
 # ─── the reader ─────────────────────────────────────────────────────────────
 def trade(perm=1, **kw):
     o = dict(orderId=perm, permId=perm, action="SELL", orderType="LMT", totalQuantity=10, orderRef=REF, account=ACCT, parentId=0)
     o.update({k: v for k, v in kw.items() if k in o})
-    return NS(order=NS(**o), contract=NS(symbol=kw.get("symbol", "AAA"), conId=111), orderStatus=NS(status="Submitted", permId=perm))
+    return NS(order=NS(**o), contract=NS(symbol=kw.get("symbol", "AAA"), conId=111), orderStatus=NS(status="Submitted", permId=perm, filled=kw.get("filled", 0.0)))
 
 
 class FakeIB:
@@ -219,6 +310,8 @@ class Reader(unittest.TestCase):
         self.assertEqual([(o.perm_id, o.order_type, o.order_ref) for o in r.orders], [("1", "LMT", REF), ("2", "STP", REF)])
         self.assertEqual(ib.calls, [("connect", "127.0.0.1", 4002, 17, True, ACCT, True), ("orders", True), ("disconnect",)])
         self.assertEqual(self.read(FakeIB([])).orders, ())
+        for ts in ([trade(1, filled=4), trade(1, filled=3), trade(2)], [trade(1, filled=3), trade(2), trade(1, filled=4)]):
+            self.assertEqual(self.read(FakeIB(ts)).filled, {"1": 4.0, "2": 0.0})
 
     def test_never_connects_unless_the_gateway_is_proven_paper(self):
         for h in (None, {}, dict(HEALTH, ready_for_ibkr_trading=False), dict(HEALTH, ready_for_ibkr_trading="yes")):
@@ -245,6 +338,11 @@ class Reader(unittest.TestCase):
             t = trade(5, **kw)
             t.orderStatus.permId = 0
             self.refused("order_fields_incomplete", FakeIB([trade(1), t]))
+        for done in (None, "x", float("nan"), -1, 11):
+            self.refused("order_fields_incomplete", FakeIB([trade(1), trade(5, filled=done)]))
+        t = trade(5)
+        del t.orderStatus.filled
+        self.refused("order_fields_incomplete", FakeIB([t]))
         for acct in ("", None, "DU7654321"):
             self.refused("order_of_unknown_account", FakeIB([trade(1), trade(2, account=acct)]))
 
@@ -284,6 +382,81 @@ class Reader(unittest.TestCase):
         ids = {15, 16, 18, 11, 12}
         from tools.monitoring.broker_orders_reader import MONITOR_CLIENT_ID
         self.assertNotIn(MONITOR_CLIENT_ID, ids)
+
+
+    def test_reader_alone_without_a_journal(self):
+        """B6a: proves the connection only, prints no order, reference or account."""
+        def fails():
+            raise BrokerOrdersUnavailable("gateway_not_ready")
+        for read, rc, text in ((lambda: reading(), 0, "OK, 0 working"), (lambda: reading(TP, SL), 0, "OK, 2 working"), (fails, 1, "UNAVAILABLE (gateway_not_ready)")):
+            o = io.StringIO()
+            with redirect_stdout(o):
+                self.assertEqual(BR.main(read), rc)
+            self.assertIn(text, o.getvalue())
+            self.assertFalse("M21L" in o.getvalue() or "DU" in o.getvalue())
+
+    def test_reader_and_journal_tools_start_as_programs(self):
+        for f in ("tools/monitoring/broker_orders_reader.py", "tools/paper_loop/loop_journal_setup.py"):
+            src = "import sys, runpy; sys.argv = ['x', '--help']; runpy.run_path(%r, run_name='loaded')" % str(REPO / f)
+            r = subprocess.run([sys.executable, "-I", "-B", "-c", src], cwd="/", capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class JournalBeforeB6(unittest.TestCase):
+    """Finding C: an absent or empty journal stays UNKNOWN; the setup tool makes B6b possible."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.db = os.path.join(t.name, "j.db")
+
+    def tool(self, action):
+        o = io.StringIO()
+        with redirect_stdout(o):
+            rc = JS.main([action, "--db", self.db])
+        return rc, o.getvalue()
+
+    def broker_check(self):
+        rs = RC.collect(journal_db=self.db, now=NOW, interval=timedelta(minutes=15), market_open=True, gateway_health=None,
+                        observations=None, read_broker=lambda: reading())
+        return next((r.status, r.severity) for r in rs if r.check == "duplicate_orders_broker")
+
+    def test_sequence(self):
+        self.assertEqual(self.broker_check(), (UNKNOWN, CRITICAL))                    # no file
+        self.assertEqual(self.tool("check"), (1, "JOURNAL NOT READY: missing %s\n" % ", ".join(JS.TABLES)))
+        self.assertFalse(os.path.exists(self.db))                                     # check creates nothing
+        with sqlite3.connect(self.db) as c:                                           # the VPS: a database without the tables
+            c.execute("CREATE TABLE other (x)")
+            c.execute("INSERT INTO other VALUES (1)")
+        self.assertEqual(self.broker_check(), (UNKNOWN, CRITICAL))
+        rc, out = self.tool("create")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("loop_orders=0", out)
+        self.assertEqual(self.broker_check(), (OK, CRITICAL))
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT x FROM other").fetchall(), [(1,)])
+
+    def test_create_never_touches_an_existing_journal(self):
+        LoopJournal(self.db)
+        before = Path(self.db).read_bytes()
+        rc, out = self.tool("create")
+        self.assertEqual((rc, "REFUSED" in out), (2, True))
+        self.assertEqual(Path(self.db).read_bytes(), before)
+        self.assertEqual(self.tool("check")[0], 0)
+
+    def test_partial_or_unreadable_journal_is_not_ready(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute("CREATE TABLE loop_cycles (x)")
+        self.assertEqual(self.tool("check")[0], 1)
+        self.assertEqual(self.tool("create")[0], 2)
+        Path(self.db).write_bytes(b"not a database" * 100)
+        for a in ("check", "create"):
+            self.assertEqual(self.tool(a)[0], 2)
+
+    def test_every_table_the_journal_creates_is_listed(self):
+        LoopJournal(self.db)
+        with sqlite3.connect(self.db) as c:
+            have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        self.assertEqual(have, set(JS.TABLES))
 
 
 # ─── data states ────────────────────────────────────────────────────────────
@@ -516,6 +689,8 @@ class WithTheRealLoop(E2E._E2E):
             return True
 
         def reqAllOpenOrders(self):
+            for t in self.openTrades():
+                t.orderStatus.filled = getattr(t.orderStatus, "filled", 0.0)     # IB always sends it
             return self.openTrades()
 
         def placeOrder(self, *a):
