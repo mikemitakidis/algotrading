@@ -1,0 +1,573 @@
+"""test_m21_a2_dependency_and_gateway.py: the pandas-ta diagnostic and correction, the gateway evidence script, the
+guarded gateway start and the output capture, run for real against temporary folders and fake system commands.
+
+EVIDENCE CLASS: OFFLINE SIMULATION. No VPS, gateway, broker or network. The correction runs real pip in a throw-away
+virtualenv holding hand-made packages with the names, versions and requirements that matter.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import _test_isolation  # noqa: E402
+_test_isolation.install()
+
+RUN = Path(__file__).resolve().parent / "docs" / "runbooks"
+CHECK = RUN / "a2" / "a2_dependency_check.py"
+REMOVE = (RUN / "a2" / "a2_remove_pandas_ta.sh").read_text()
+CAPTURE = (RUN / "a2" / "capture.sh").read_text()
+EVIDENCE = RUN / "paper" / "paper_gateway_evidence.py"
+P2 = (RUN / "paper" / "paper_p2_gateway.sh").read_text()
+REF = "https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-1"
+SECRETS = ("hunter2", "s3cr3t", "myibuser", "DU1234567", "203.0.113.9", "vps-secret-host")
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def exe(p, body):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("#!/bin/bash\n" + body + "\n")
+    p.chmod(0o755)
+
+
+# ─── the dependency diagnostic and correction ───────────────────────────────
+PACKAGES = {  # name: (version, requirements, module body)
+    "numpy": ("1.26.4", [], "__version__ = '1.26.4'"), "pandas": ("2.2.3", ["numpy>=1.26.0"], "__version__ = '2.2.3'"),
+    "numba": ("0.61.2", ["numpy<2.3,>=1.24"], ""), "tqdm": ("4.67.1", [], ""),
+    "pandas-ta": ("0.4.71b0", ["numba==0.61.2", "numpy>=2.2.6", "pandas>=2.3.2", "tqdm>=4.67.1"], "import numba"),
+    "flask": ("3.1.0", [], ""), "sklearn": ("1.8.0", [], ""), "xgboost": ("2.0", [], ""), "pyarrow": ("24.0", [], ""),
+    "ib_insync": ("0.9.86", [], ""), "yfinance": ("0.2.55", ["pandas>=1.3"], ""), "alpaca": ("0.8", [], "")}
+
+
+def make_package(site, name, version, requires, body):
+    mod = name.replace("-", "_")
+    di = "%s-%s.dist-info" % (mod, version)
+    files = {mod + "/__init__.py": body + "\n", mod + "/data.py": "X = %r\n" % name,
+             di + "/METADATA": "Metadata-Version: 2.1\nName: %s\nVersion: %s\n%s" % (name, version, "".join("Requires-Dist: %s\n" % r for r in requires)),
+             di + "/INSTALLER": "pip\n", di + "/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    if name == "pandas-ta":
+        files[di + "/REQUESTED"] = ""
+    rec = ""
+    for f, t in files.items():
+        (site / f).parent.mkdir(parents=True, exist_ok=True)
+        (site / f).write_text(t)
+        rec += "%s,sha256=%s,%d\n" % (f, base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).decode().rstrip("="), len(t))
+    (site / di / "RECORD").write_text(rec + di + "/RECORD,,\n")
+
+
+class Correction(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.base = Path(cls.tmp.name).resolve() / "base"
+        app = cls.base / "app"
+        r = subprocess.run([sys.executable, "-m", "venv", str(app / "venv")], capture_output=True)
+        if r.returncode:
+            cls.tmp.cleanup()
+            raise unittest.SkipTest("this Python cannot create a virtualenv with pip")
+        site = next((app / "venv/lib").glob("python3*/site-packages"))
+        for n, (v, req, body) in PACKAGES.items():
+            make_package(site, n, v, req, body)
+        cls.site = site.relative_to(cls.base)
+        (app / "bot").mkdir()
+        (app / "bot/a.py").write_text("import pandas\n")
+        (app / "requirements.txt").write_text("pandas==2.2.3\nnumpy==1.26.4\n")
+        (app / "data").mkdir()
+        (app / "data/kill_switch.json").write_text('{"active": true}')
+        for a in (["init", "-q"], ["add", "bot", "requirements.txt"]):
+            subprocess.run(["git", "-C", str(app)] + a, check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        # A fresh copy at the same depth: the scripts take the app path as a constant, replaced here.
+        self.d = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        shutil.copytree(self.base / "app", self.d / "app", symlinks=True)
+        self.app, self.store, self.bin = self.d / "app", self.d / "store", self.d / "bin"
+        self.site = self.d / type(self).site
+        run = self.d / "run"
+        run.mkdir()
+        # Places outside the app become folders of this test; the process table is not this test's subject.
+        c = CHECK.read_text().replace('app="/opt/algo-trader"', "app=%r" % str(self.app))
+        for a, b in (('"/opt", (app,)', "%r, (app,)" % str(self.d / "opt")), ('"/root", ()', "%r, ()" % str(self.d / "root")),
+                     ('"/home", ()', "%r, ()" % str(self.d / "home")), ("proc=\"/proc\"", "proc=%r" % str(self.d / "proc"))):
+            self.assertIn(a, c)
+            c = c.replace(a, b)
+        (self.d / "proc").mkdir()
+        (run / "a2_dependency_check.py").write_text(c)
+        s = REMOVE.replace("APP=/opt/algo-trader", "APP=%s" % self.app).replace("STORE=/root/algo-trader-deps", "STORE=%s" % self.store)
+        (run / "remove.sh").write_text(s)
+        self.run_dir = run
+        exe(self.bin / "id", "echo 0")
+        exe(self.bin / "runuser", 'shift 3; exec "$@"')
+        exe(self.bin / "systemctl", 'case "$1" in is-enabled) echo ${UNIT_ENABLED:-disabled};; is-active) echo inactive;; show) echo MainPID=${PID:-7};; esac')
+
+    def check(self):
+        r = subprocess.run([str(self.app / "venv/bin/python3"), "-I", "-B", str(self.run_dir / "a2_dependency_check.py")], capture_output=True, text=True)
+        self.assertEqual(r.stderr, "")
+        return r.returncode, r.stdout
+
+    def remove(self, *a, **env):
+        e = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]), **dict(dict(A2_APPROVAL_REF=REF), **env))
+        r = subprocess.run(["bash", str(self.run_dir / "remove.sh"), *a], capture_output=True, text=True, env=e)
+        return r.returncode, r.stdout
+
+    def installed(self):
+        return (self.site / "pandas_ta/__init__.py").exists()
+
+    def refused(self, needle, *a, **env):
+        rc, out = self.remove(*(a or ("apply",)), **env)
+        self.assertEqual(rc, 2, out)
+        self.assertIn(needle, out)
+        self.assertIn("Nothing was changed", out)
+        self.assertTrue(self.installed())
+        return out
+
+    def test_the_vps_state_is_reported_completely(self):
+        rc, out = self.check()
+        self.assertEqual(rc, 3, out)
+        for l in ("  pandas-ta 0.4.71b0 has requirement numpy>=2.2.6, but you have numpy 1.26.4.",
+                  "  pandas-ta 0.4.71b0 has requirement pandas>=2.3.2, but you have pandas 2.2.3.",
+                  "  installed packages that need it: none", "  conflicts now: 2; after removal: 0",
+                  "  REMOVAL SUPPORTED BY THIS EVIDENCE: yes", "  installed by: pip; asked for by name: yes; from a URL or local path: no",
+                  "  its dependency numba: also needed by nothing else (would stay installed; harmless)"):
+            self.assertIn(l + "\n", out)
+        self.assertIn("exact offline rollback possible: yes", out)
+        self.assertEqual(len(re.findall("^  - ", out, re.M)), 2, out)
+
+    def test_every_kind_of_use_blocks_the_removal(self):
+        (self.d / "opt/tool").mkdir(parents=True)
+        (self.d / "root").mkdir()
+        for p, text in ((self.app / "bot/a.py", "import pandas_ta as ta\n"), (self.app / "local.py", "from pandas_ta import ema\n"),
+                        (self.d / "opt/tool/job.sh", "pip install pandas-ta\n"), (self.d / "root/nightlyjob", "#!/usr/bin/python3\nimport pandas_ta\n"),
+                        (self.d / "root/requirements-dev.txt", "pandas-ta\n"), (self.site / "yfinance/data.py", "import pandas_ta\n")):
+            with self.subTest(p=p.name):
+                old = p.read_text() if p.exists() else None
+                p.write_text(text)
+                rc, out = self.check()
+                self.assertIn("REMOVAL SUPPORTED BY THIS EVIDENCE: NO", out)
+                self.assertIn("mentions the package in 1 file(s)", out)
+                if p.name == "a.py":
+                    self.assertIn("    bot/a.py\n", out)
+                else:
+                    self.assertNotIn(p.name, out)                 # untracked names are not printed
+                self.refused("does not support")
+                p.write_text(old) if old is not None else p.unlink()
+
+    def test_saved_terminal_output_and_programs_are_not_users(self):
+        for p, t in (("root/.claude/out.txt", b"pandas-ta 0.4.71b0"), ("root/.claude/run.sh", b"grep pandas-ta"),
+                     ("root/algo-trader-runbooks/abc/a2_remove_pandas_ta.sh", b"PKG=pandas-ta"), ("root/notes.txt", b"pandas-ta"), ("root/prog", b"\0ELF pandas-ta"),
+                     ("root/longpandas_tape.py", b"import pandas_tape\n")):
+            (self.d / p).parent.mkdir(parents=True, exist_ok=True)
+            (self.d / p).write_bytes(t)
+        self.assertIn("REMOVAL SUPPORTED BY THIS EVIDENCE: yes", self.check()[1])
+
+    def test_a_package_that_needs_it_blocks_the_removal(self):
+        make_package(self.site, "helper", "1.0", ["pandas-ta"], "")
+        out = self.check()[1]
+        self.assertIn("installed packages that need it: helper (required)", out)
+        self.assertIn("after removal: 1", out)
+        self.refused("does not support")
+
+    def test_an_optional_extra_is_shown_but_does_not_block(self):
+        make_package(self.site, "helper", "1.0", ['pandas-ta; extra == "ta"'], "")
+        out = self.check()[1]
+        self.assertIn("helper (optional extra only)", out)
+        self.assertIn("REMOVAL SUPPORTED BY THIS EVIDENCE: yes", out)
+
+    def test_a_running_user_blocks_the_removal(self):
+        (self.d / "proc/42").mkdir()
+        (self.d / "proc/42/maps").write_text("7f r-xp 0 0 0 /x/site-packages/llvmlite/binding/libllvmlite.so\n")
+        out = self.check()[1]
+        self.assertIn("running processes that loaded its libraries: 1", out)
+        self.refused("does not support")
+
+    def test_another_conflict_is_reported_and_blocks(self):
+        make_package(self.site, "other", "1.0", ["tqdm>=99", "nothere"], "")
+        out = self.check()[1]
+        self.assertIn("other 1.0 requires nothere, which is not installed.", out)
+        self.assertIn("conflicts now: 4; after removal: 2", out)
+        self.assertIn("REMOVAL SUPPORTED BY THIS EVIDENCE: NO", out)
+
+    def test_an_inexact_rollback_blocks(self):
+        (self.site / "pandas_ta/data.py").unlink()
+        out = self.check()[1]
+        self.assertIn("exact offline rollback possible: NO", out)
+        self.refused("does not support")
+
+    def test_apply_removes_only_that_package_and_rollback_restores_it_exactly(self):
+        def tree():
+            return {str(p.relative_to(self.app)): (p.read_bytes(), p.stat().st_mode) for p in sorted((self.app / "venv").rglob("*"))
+                    if p.is_file() and not p.is_symlink() and p.suffix != ".pyc"}
+        (self.site / "pandas_ta/data.py").chmod(0o640)
+        before = tree()
+        rc, out = self.remove("apply")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("REMOVED pandas-ta 0.4.71b0. pip check: No broken requirements found.", out)
+        gone = set(before) - set(tree())
+        self.assertTrue(gone and all("pandas_ta" in g for g in gone), gone)
+        self.assertEqual({k: v for k, v in before.items() if k not in gone}, tree())
+        self.assertEqual(self.check()[0], 0)
+        folder = next(self.store.iterdir())
+        self.assertEqual((folder.stat().st_mode & 0o777, (folder / "package.tar").stat().st_mode & 0o777), (0o700, 0o600))
+        self.assertEqual(self.remove("apply")[0], 2)                         # a second apply refuses
+        rc, out = self.remove("rollback", str(folder))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(before, tree())
+        self.assertEqual(self.check()[0], 3)
+
+    def test_refusals_before_any_change(self):
+        self.refused("containment", UNIT_ENABLED="enabled")
+        (self.app / "data/kill_switch.json").write_text('{"active": "true"}')
+        self.refused("containment")
+        (self.app / "data/kill_switch.json").write_text('{"active": true}')
+        self.refused("usage", "remove")
+        self.refused("archive folder", "rollback", "/tmp/elsewhere")
+        rc, out = self.remove("apply", A2_APPROVAL_REF="")
+        self.assertEqual((rc, self.installed()), (2, True), out)
+        exe(self.bin / "id", "echo 1000")
+        self.refused("root")
+
+    def test_an_unexpected_side_effect_is_reported_with_the_undo_command(self):
+        # The dashboard process changes while pip runs.
+        exe(self.bin / "systemctl", 'case "$1" in is-enabled) echo disabled;; is-active) echo inactive;; show) [ -e %s ] && echo MainPID=7 || echo MainPID=8;; esac'
+            % (self.site / "pandas_ta/__init__.py"))
+        rc, out = self.remove("apply")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("the dashboard process changed", out)
+        self.assertIn("Undo with: bash a2_remove_pandas_ta.sh rollback %s/" % self.store, out)
+
+    def test_a_changed_file_of_another_package_is_detected(self):
+        exe(self.bin / "runuser", "exit 0")
+        s = self.run_dir / "remove.sh"
+        s.write_text(s.read_text().replace('packages > "$DIR/packages.after"', 'echo "#" >> %s; packages > "$DIR/packages.after"' % (self.site / "numpy/data.py")))
+        rc, out = self.remove("apply")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("a file of another package changed", out)
+
+    def test_a_damaged_archive_is_not_restored(self):
+        self.assertEqual(self.remove("apply")[0], 0)
+        folder = next(self.store.iterdir())
+        with open(folder / "package.tar", "ab") as f:
+            f.write(b"x")
+        rc, out = self.remove("rollback", str(folder))
+        self.assertEqual((rc, self.installed()), (2, False), out)
+        self.assertIn("damaged", out)
+
+    def test_no_download_no_service_action(self):
+        code = "\n".join(l for l in REMOVE.splitlines() if not l.lstrip().startswith("#"))
+        self.assertEqual(re.findall(r"pip [^|\n]*?\b(install|download|wheel)\b", code), [])
+        self.assertEqual(set(re.findall(r"systemctl (\S+)", code)), {"is-enabled", "is-active", "show"})
+        self.assertNotRegex(code, r"curl|wget|git ")
+
+
+# ─── gateway evidence ───────────────────────────────────────────────────────
+HOST = "+0000 vps-secret-host "
+SEP3 = ["06:43:01" + HOST + "systemd[1]: Starting apt-daily-upgrade.service - Daily apt upgrade and clean activities...",
+        "06:44:53" + HOST + "systemd[1]: Stopping ibgateway.service - Interactive Brokers Gateway hunter2...",
+        "06:44:54" + HOST + "systemd[1]: ibgateway.service: Main process exited, code=exited, status=1/FAILURE",
+        "06:44:54" + HOST + "systemd[1]: ibgateway.service: Failed with result 'exit-code'.",
+        "06:44:54" + HOST + "systemd[1]: Started ibgateway.service - Interactive Brokers Gateway (IBC headless).",
+        "06:46:27" + HOST + "systemd[1]: Stopping ibgateway.service - Interactive Brokers Gateway hunter2...",
+        "06:46:28" + HOST + "systemd[1]: ibgateway.service: Start request repeated too quickly.",
+        "06:46:30" + HOST + "sudo[9]: myibuser : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/systemctl stop ibgateway",
+        "06:46:31" + HOST + "sshd[1]: Accepted publickey for myibuser from 203.0.113.9 port 22 ssh2: s3cr3t",
+        "06:46:32" + HOST + "app[1]: password hunter2 ibgateway restart"]
+
+
+class GatewayEvidence(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.m = load(EVIDENCE)
+        self.unit = dict(ActiveState="failed", SubState="failed", Result="exit-code", ExecMainStatus="1", NRestarts="0", UnitFileState="enabled",
+                         Restart="always", RestartUSec="30s", StartLimitIntervalUSec="10min", StartLimitBurst="3", NeedDaemonReload="no")
+        self.sep3, self.sep1 = SEP3, ["06:48:58" + HOST + "systemd[1]: ibgateway.service: Failed with result 'exit-code'."]
+        for p in ("etc/needrestart/conf.d", "log/apt", "log/ibgateway", "ibc", "home/Jts/ibgateway/1030/jars", "proc/5", "tmp"):
+            (self.d / p).mkdir(parents=True)
+        (self.d / "log/apt/history.log").write_text(
+            "\nStart-Date: 2026-09-03  06:43:10\nCommandline: /usr/bin/unattended-upgrade hunter2\nUpgrade: libssl3t64:amd64 (3.0, 3.1), openssl:amd64 (3.0, 3.1)\nEnd-Date: 2026-09-03  06:46:20\n")
+        self.log("2026-08-30 23:46:00:000 IBC: Login has completed\n" + "x" * 70000 + "\n")
+        (self.d / "ibc/start_ibgateway.sh").write_text("#!/bin/bash\nTWS_MAJOR_VRSN=1030\nTWSPASSWORD=hunter2\n")
+        (self.d / "ibc/start_ibgateway.sh").chmod(0o755)
+        (self.d / "ibc/IBC.jar").write_text("")
+        (self.d / "proc/stat").write_text("cpu 1\nbtime 1767225600\n")
+        (self.d / "proc/meminfo").write_text("MemTotal: 4000000 kB\nMemAvailable: 3000000 kB\nSwapFree: 0 kB\n")
+        (self.d / "proc/5/cmdline").write_bytes(b"/usr/bin/Xvfb\0:99\0-auth\0hunter2\0")
+
+    def log(self, t):
+        (self.d / "log/ibgateway/ibgateway.log").write_text(t)
+
+    def fake(self, *a):
+        if a[0] == "systemctl":
+            return 0, "".join("%s=%s\n" % x for x in self.unit.items())
+        day = a[2][:10]
+        return 0, "".join("%sT%s\n" % (day, l) for l in (self.sep3 if day == "2026-09-03" else self.sep1))
+
+    def go(self, needrestart=True):
+        o, real = io.StringIO(), os.path.exists
+        with mock.patch.object(self.m, "run", self.fake), mock.patch.object(self.m.os, "geteuid", lambda: 0), \
+             mock.patch.object(self.m.os.path, "exists", lambda p: needrestart if p == "/usr/sbin/needrestart" else real(p)), redirect_stdout(o):
+            rc = self.m.main(*(str(self.d / x) for x in ("etc", "log", "ibc", "home", "proc", "tmp")))
+        for s in SECRETS:
+            self.assertNotIn(s, o.getvalue())
+        return rc, o.getvalue()
+
+    def test_the_september_stop(self):
+        rc, out = self.go()
+        self.assertEqual(rc, 3)
+        for l in ("    2026-09-03 06:44:53  gateway: stop requested", "    2026-09-03 06:46:28  gateway: start refused, too many starts",
+                  "    2026-09-03 06:46:30  systemctl run on the gateway through sudo", "    2026-09-03 06:46:31  login over SSH",
+                  "    2026-09-03 package runs: 06:43:10 (2 packages)", "  3 September: 10 journal line(s), 9 recognised"):
+            self.assertIn(l + "\n", out)
+        self.assertIn("automatic updates yes; start refused yes; a sudo command yes", out)
+        self.assertIn("automatic updates may restart the gateway again", out)
+
+    def test_nothing_found_is_said_plainly(self):
+        self.sep3 = SEP3[1:5]
+        (self.d / "log/apt/history.log").write_text("")
+        out = self.go()[1]
+        self.assertIn("automatic updates no; start refused no; a sudo command no", out)
+        self.sep3 = []
+        self.assertIn("journal for 3 September is empty or unreadable", self.go()[1])
+
+    def test_exclusion_from_updates(self):
+        p = self.d / "etc/needrestart/conf.d/90.conf"
+        p.write_text("# ibgateway\n$nrconf{restart} = 'a';\n")
+        out = self.go()[1]
+        self.assertIn("mode: restarts services automatically", out)
+        self.assertIn("excluded from automatic restarts: no", out)
+        p.write_text("$nrconf{override_rc}{qr(^ibgateway)} = 0;\n")
+        self.assertNotIn("may restart the gateway again", self.go()[1])
+
+    def test_repeated_login_limit(self):
+        for interval, burst, wait, endless in (("10min", "3", "30s", False), ("10s", "3", "30s", True), ("1min 30s", "3", "30s", True), ("1min 31s", "3", "30s", False),
+                                               ("0", "3", "30s", True), ("infinity", "3", "30s", False), ("10min", "0", "30s", True)):
+            self.unit.update(StartLimitIntervalUSec=interval, StartLimitBurst=burst, RestartUSec=wait)
+            with self.subTest(interval=interval, burst=burst):
+                self.assertEqual("retried without end" in self.go()[1], endless)
+        self.unit["StartLimitIntervalUSec"] = "hunter2"
+        self.assertIn("could not be worked out", self.go()[1])
+
+    def test_old_rejection_in_the_health_checks_window(self):
+        bad = "2026-07-01 10:00:00:000 IBC: Unrecognized Username or Password myibuser\n"
+        ok = "2026-07-02 10:00:00:000 IBC: Login has completed\n"
+        out = self.go()[1]
+        self.assertIn("reads: no", out)
+        self.log(bad + ok)
+        out = self.go()[1]
+        self.assertIn("set the log aside first", out)
+        self.assertNotIn("newest login result is a rejection", out)
+        self.log(ok + bad)
+        self.assertIn("newest login result is a rejection", self.go()[1])
+        self.log(bad + ok + "x" * 70000 + "\n")
+        self.assertNotIn("set the log aside first", self.go()[1])
+
+    def test_missing_parts(self):
+        shutil.rmtree(self.d / "home/Jts")
+        (self.d / "proc/5/cmdline").write_bytes(b"/usr/bin/Xvfb\0:1\0")
+        (self.d / "proc/meminfo").write_text("MemAvailable: 500000 kB\n")
+        out = self.go()[1]
+        for n in ("version named by the start script was not found", "virtual display is not running", "less than 1 GiB"):
+            self.assertIn(n, out)
+
+    def test_clean_state_exits_zero(self):
+        self.assertEqual(self.go(needrestart=False)[0], 0, self.go(needrestart=False)[1])
+
+
+# ─── the guarded start ──────────────────────────────────────────────────────
+class GatewayStart(unittest.TestCase):
+    """A fake systemctl keeps the unit's state in files; `on_start` is the gateway's behaviour."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        d = self.d
+        for p in ("app/data", "ibc", "log", "s", "bin", "var"):
+            (d / p).mkdir(parents=True)
+        (d / "app/data/kill_switch.json").write_text('{"active": true}')
+        (d / "app/.env").write_text("BROKER=ibkr_paper\nIBKR_LIVE_CONFIRMED=\n")
+        (d / "ibc/config.paper.ini").write_text("IbPassword=hunter2\nTradingMode=paper\nOverrideTwsApiPort=4002\n")
+        exe(d / "ibc/start.sh", "TRADING_MODE=paper\nIBC_INI=%s/ibc/config.paper.ini" % d)
+        (d / "log/gw.log").write_text("Unrecognized Username or Password hunter2\n")
+        self.on_start("echo active > $S/state; echo 4002 > $S/ports; echo 'Login has completed' >> $L")
+        s = P2
+        for a, b in (("APP=/opt/algo-trader", "APP=%s/app" % d), ("START=/opt/ibc/start_ibgateway.sh", "START=%s/ibc/start.sh" % d),
+                     ("LOG=/var/log/ibgateway/ibgateway.log", "LOG=%s/log/gw.log" % d), ("WAIT=300; STEP=5; STEADY=30", "WAIT=4; STEP=0.2; STEADY=1"),
+                     ("/var/lib/algo-trader/ALLOW_PAPER_LOOP", "%s/var/ALLOW_PAPER_LOOP" % d)):
+            self.assertIn(a, s)
+            s = s.replace(a, b)
+        (d / "p2.sh").write_text(s)
+        (d / "s/state").write_text("failed\n")
+        exe(d / "bin/id", "echo 0")
+        exe(d / "bin/pgrep", "exit 0")
+        exe(d / "bin/ss", "[ -e %s/s/ports ] && for p in $(cat %s/s/ports); do echo \"LISTEN 0 50 127.0.0.1:$p 0.0.0.0:*\"; done; exit 0" % (d, d))
+        exe(d / "bin/systemctl", """S=%s/s; L=%s/log/gw.log; echo "$*" >> $S/calls
+case "$*" in
+  "is-enabled algo-trader.service") cat $S/bot 2>/dev/null || echo disabled;;
+  "is-active algo-trader.service") echo inactive;;
+  "show algo-paper-loop.timer"*) echo inactive;;
+  "show ibgateway.service -p ActiveState"*) cat $S/state;;
+  "show ibgateway.service -p NRestarts"*) cat $S/n 2>/dev/null || echo 0;;
+  "start ibgateway.service") . $S/on_start;;
+  "stop ibgateway.service") [ -e $S/stuck ] || { echo inactive > $S/state; rm -f $S/ports; };;
+esac""" % (d, d))
+
+    def on_start(self, body):
+        (self.d / "s/on_start").write_text(body + "\n")
+
+    def go(self, mode="start", **env):
+        e = dict(os.environ, PATH="%s/bin:%s" % (self.d, os.environ["PATH"]), P2_APPROVAL_REF=REF, PAPER_LOGIN_TESTED="yes")
+        e.update(env)
+        r = subprocess.run(["bash", str(self.d / "p2.sh"), mode], capture_output=True, text=True, env=e, timeout=60)
+        self.assertNotIn("hunter2", r.stdout + r.stderr)
+        return r.returncode, r.stdout
+
+    def calls(self, verb):
+        p = self.d / "s/calls"
+        return [l for l in p.read_text().splitlines() if l.startswith(verb + " ")] if p.exists() else []
+
+    def test_a_good_start(self):
+        self.assertEqual(self.go("check")[0], 0)
+        self.assertEqual(self.calls("start") + self.calls("stop") + self.calls("reset-failed"), [])
+        rc, out = self.go()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("RUNNING", out)
+        self.assertEqual((len(self.calls("start")), self.calls("stop")), (1, []))
+        old = list((self.d / "log").glob("gw.log.before-*"))
+        self.assertEqual([p.read_text() for p in old], ["Unrecognized Username or Password hunter2\n"])
+        self.assertEqual(self.go("stop")[0], 0)
+
+    def test_every_bad_start_is_stopped_after_one_try(self):
+        up = "echo active > $S/state; "
+        for body, why in ((up + "echo 'IBC: Unrecognized Username or Password' >> $L; echo 4002 > $S/ports", "rejected the login"),
+                          (up + "echo '4001 4002' > $S/ports", "a LIVE port opened"), (up + "echo 7496 > $S/ports", "a LIVE port opened"),
+                          (up + "echo 1 > $S/n", "ended or restarted"), ("echo failed > $S/state", "ended or restarted"),
+                          (up, "not steadily open"), ("exit 1", "could not start")):
+            with self.subTest(why=why, body=body):
+                [p.unlink() for p in (self.d / "log").glob("*.before-*")]          # same second, same name
+                for f in ("calls", "n", "ports"):
+                    (self.d / "s" / f).unlink(missing_ok=True)
+                (self.d / "s/state").write_text("failed\n")
+                self.on_start(body)
+                rc, out = self.go()
+                self.assertEqual(rc, 3, out)
+                self.assertIn("STOPPED: ", out)
+                self.assertIn(why, out)
+                self.assertEqual((len(self.calls("start")), len(self.calls("stop"))), (1, 1))
+
+    def test_a_rejection_after_the_port_opened_is_still_caught(self):
+        self.on_start("echo active > $S/state; echo 4002 > $S/ports; (sleep 0.6; echo 'Login failed' >> $L) > /dev/null 2>&1 &")
+        rc, out = self.go()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("rejected the login", out)
+
+    def test_a_gateway_that_does_not_stop_is_state_unknown(self):
+        (self.d / "s/stuck").write_text("")
+        self.on_start("echo active > $S/state; echo 4001 > $S/ports")
+        rc, out = self.go()
+        self.assertEqual(rc, 4, out)
+        self.assertIn("STATE UNKNOWN", out)
+        self.assertEqual(self.go("stop")[0], 4)
+        self.on_start("echo active > $S/state; echo 1 > $S/n; rm -f $S/ports")          # no port is open, but it still runs
+        (self.d / "s/state").write_text("failed\n")
+        (self.d / "s/ports").unlink()
+        rc, out = self.go()
+        self.assertEqual(rc, 4, out)
+        self.assertIn("did not confirm that it stopped", out)
+
+    def test_refusals_change_nothing(self):
+        cases = ("bot is disabled", "kill switch", "paper loop", "not set to live", "TradingMode=paper", "TradingMode=paper", "TradingMode=paper",
+                 "API port", "LIVE setting", "LIVE setting", "LIVE setting", "LIVE setting", "no LIVE port", "virtual display", "no LIVE port")
+        for i, why in enumerate(cases):
+            self.setUp()
+            self.apply_case(i)
+            with self.subTest(i=i, why=why):
+                rc, out = self.go("check")
+                self.assertEqual(rc, 2, out)
+                self.assertRegex(out, "NOT MET [^\n]*" + re.escape(why))
+                rc, out = self.go()
+                self.assertEqual(rc, 2, out)
+                self.assertEqual(self.calls("start") + self.calls("stop") + self.calls("reset-failed"), [])
+                self.assertEqual(list((self.d / "log").glob("*.before-*")), [])
+
+    def apply_case(self, i):
+        d, ini = self.d, self.d / "ibc/config.paper.ini"
+        [lambda: (d / "s/bot").write_text("enabled\n"), lambda: (d / "app/data/kill_switch.json").write_text('{"active": 1}'),
+         lambda: (d / "var/ALLOW_PAPER_LOOP").write_text(""), lambda: (d / "ibc/start.sh").write_text("TRADING_MODE=live\nIBC_INI=%s\n" % ini),
+         lambda: ini.write_text("TradingMode=live\n"), lambda: ini.write_text("TradingMode=paper\nTradingMode=live\n"), lambda: ini.unlink(),
+         lambda: ini.write_text("TradingMode=paper\nOverrideTwsApiPort=4001\n"), lambda: (d / "app/.env").write_text("BROKER=ibkr_live\n"),
+         lambda: (d / "app/.env").write_text("export IBKR_LIVE_CONFIRMED='yes'\n"), lambda: (d / "app/.env").write_text("IBKR_LIVE_ACCOUNT=U1\n"),
+         lambda: (d / "app/.env").unlink(), lambda: (d / "s/ports").write_text("4001\n"), lambda: exe(d / "bin/pgrep", "exit 1"),
+         lambda: exe(d / "bin/ss", "exit 1")][i]()
+
+    def test_approval_login_and_state_are_required(self):
+        for env, why in ((dict(P2_APPROVAL_REF=""), "approval"), (dict(PAPER_LOGIN_TESTED=""), "PAPER user first")):
+            rc, out = self.go(**env)
+            self.assertEqual(rc, 2, out)
+            self.assertIn(why, out)
+        (self.d / "s/state").write_text("active\n")
+        self.assertIn("not stopped", self.go()[1])
+        self.assertEqual(self.calls("start"), [])
+
+
+class Capture(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        (self.d / "c.sh").write_text(CAPTURE.replace("STORE=/root/algo-trader-evidence", "STORE=%s/ev" % self.d))
+        exe(self.d / "bin/id", "echo 0")
+
+    def go(self, *a):
+        r = subprocess.run(["bash", str(self.d / "c.sh"), *a], capture_output=True, text=True, env=dict(os.environ, PATH="%s/bin:%s" % (self.d, os.environ["PATH"])))
+        return r.returncode, r.stdout, r.stderr
+
+    def test_complete_restricted_and_exit_code_kept(self):
+        rc, out, err = self.go("a_name", "bash", "-c", "seq 1 9000; echo hunter2 >&2; exit 3")
+        self.assertEqual((rc, err), (3, ""))
+        self.assertNotIn("hunter2", out)
+        self.assertLess(len(out), 16000)
+        f = next((self.d / "ev").iterdir())
+        self.assertEqual((f / "output.txt").read_text().split(), [str(i) for i in range(1, 9001)])
+        self.assertEqual(((f / "exit_code").read_text(), (f / "errors.txt").read_text()), ("3\n", "hunter2\n"))
+        self.assertEqual({p.stat().st_mode & 0o777 for p in f.iterdir()} | {f.stat().st_mode & 0o777}, {0o600, 0o700})
+        self.assertIn("exit=3 lines=9000", out)
+        parts = re.findall(r"sed -n '(\d+),(\d+)p'", out)                       # the parts cover every line once
+        self.assertEqual([int(a) for a, _ in parts], list(range(1, 9001, 120)))
+        self.assertGreaterEqual(int(parts[-1][1]), 9000)
+        self.assertEqual(subprocess.run(["sha256sum", "-c", "--status", "SHA256SUMS"], cwd=f).returncode, 0)
+
+    def test_short_output_is_shown_in_full(self):
+        rc, out, _ = self.go("x", "echo", "hello")
+        self.assertEqual((rc, out.splitlines()[0]), (0, "hello"))
+
+    def test_bad_use_runs_nothing(self):
+        for a in ((), ("../x", "touch", str(self.d / "ran")), ("A b", "touch", str(self.d / "ran")), ("x",)):
+            self.assertEqual(self.go(*a)[0], 70)
+        self.assertFalse((self.d / "ran").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
