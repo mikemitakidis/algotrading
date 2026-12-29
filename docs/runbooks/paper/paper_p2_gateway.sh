@@ -13,6 +13,7 @@ set -uo pipefail
 APP=/opt/algo-trader
 UNIT=ibgateway.service
 START=/opt/ibc/start_ibgateway.sh
+HERE=$(cd "$(dirname "$0")" && pwd)
 LOG=/var/log/ibgateway/ibgateway.log
 WAIT=300; STEP=5; STEADY=30
 MODE=${1:-}
@@ -40,6 +41,9 @@ preconditions() {           # prints each result; returns 1 if any is not met
   need "$(! grep -qiE '^[[:space:]]*(export[[:space:]]+)?(BROKER=["'\'']?ibkr_live|IBKR_LIVE_CONFIRMED=["'\'']?yes|IBKR_LIVE_ACCOUNT=["'\'']?[^"'\''[:space:]])' "$APP/.env" && [ -r "$APP/.env" ] && echo ok)" "no LIVE setting in .env"
   need "$(ss -ltnH > /dev/null 2>&1 && ! live_port && echo ok)" "no LIVE port (4001, 7496) is open"
   need "$(pgrep -x Xvfb > /dev/null 2>&1 || grep -q Xvfb "$START" 2>/dev/null; [ $? = 0 ] && echo ok)" "a virtual display is available"
+  # These two have their own approvals (C0 and C1) and their own scripts, kept next to this one.
+  need "$(python3 -I -B "$HERE/paper_gateway_install_check.py" > /dev/null 2>&1 < /dev/null && echo ok)" "the gateway program and everything it needs is installed (C0)"
+  need "$(bash "$HERE/gateway_update_exclusion.sh" check > /dev/null 2>&1 < /dev/null && echo ok)" "automatic updates will not restart the gateway (C1)"
   return "$bad"
 }
 

@@ -1,15 +1,34 @@
 # Dependency conflict and gateway recovery: diagnostics, correction and procedure
 
-**Date:** 29 December 2026. **Builds on:** PR #34 (`76179fa`), whose approved files are unchanged.
-**Nothing here has been run on the VPS.** Three separate approvals are requested, in this order:
+**Date:** 29 December 2026, revised after approval A. **Builds on:** PR #34 (`76179fa`), whose approved files are unchanged.
+The reviewed diagnostic files (`a2_dependency_check.py`, `paper_gateway_evidence.py`, `capture.sh`) are also unchanged.
 
-| # | What | Changes the VPS? | Needed by |
+| Step | What | Changes the VPS? | Status |
 |---|---|---|---|
-| **A** | Read-only diagnostic: dependency evidence and gateway evidence | No. It writes its own output to `/root/algo-trader-evidence` (mode 0700) | now |
-| **B** | Remove `pandas-ta`, only if A says so | Yes: one unused Python package | before A-2.2 (6 Jan) |
-| **C** | Controlled start of the paper gateway | Yes: one service | Thu 7 Jan; the date is lost after Fri 8 Jan |
+| **A** | Read-only diagnostic | no | **COMPLETE**, run once on 29 December at 23:06 UTC. Not to be repeated |
+| **B** | Remove `pandas-ta` | one unused Python package | revised, ready for independent verification |
+| **C0** | Is the gateway program where IBC looks for it? | no, read-only | ready for review |
+| **C1** | Automatic updates must not restart the gateway or the paper loop | one small configuration file | ready for review |
+| **C** | Controlled start of the paper gateway | one service | **BLOCKED** until C0 is READY and C1 is in place; the start script now enforces both |
 
-A does **not** repeat the 29 December bundle.
+Every step needs its own approval. Target for C: Thursday 7 January; the date is lost after Friday 8 January.
+
+## 0. What approval A showed
+Evidence: dependency `3ca7e5e27dd1e4f1`, gateway `a0c2a895d5f04bfb` (hash prefixes). Exit codes 3, 3 and 3; no error output.
+
+| Question | Answer |
+|---|---|
+| Conflicts | two, both from `pandas-ta`; none after its removal |
+| Use of `pandas-ta` | none found in 7,582 files, and no running process has loaded it; no other package needs it |
+| Exact rollback | possible: 371 files |
+| 3 September | an update run from 06:44:13 to 06:46:40. The gateway was restarted at 06:44:53, 06:45:13 and 06:45:25; the fourth start, at 06:46:28, was refused: "too many starts" |
+| Limit in force | 3 starts in 5 minutes. **This explains why it stayed off** |
+| 1 September | the same pattern: one restart, 11 seconds after an update run began |
+| Server restart, memory, `sudo` command | none seen |
+| Exclusion from automatic restarts | **none**, so it can happen again |
+| Gateway program 1037 | not in `~/Jts/ibgateway/1037`. **The check was too narrow:** IBC also accepts `~/Jts/1037`. A login completed on 3 September at 06:45:46, so the program worked then |
+
+**What is not proven:** the journal does not name who asked for each stop. The timing, the limit and the missing exclusion fit automatic updates and nothing else that was seen.
 
 ## 1. The dependency conflict
 **What is established offline:**
@@ -29,46 +48,53 @@ systemd and cron; whether a running process has loaded it; and whether an exact 
 
 ## 2. The correction (approval B)
 `docs/runbooks/a2/a2_remove_pandas_ta.sh apply`
-1. Refuses unless Gate A-0 holds, the installed version is exactly 0.4.71b0, and the diagnostic, run again at that moment, says yes.
-2. Archives the package's exact files, with checksums, in `/root/algo-trader-deps/<time>/`.
-3. Runs `pip uninstall` for that one package. Nothing is installed or downloaded.
-4. Proves the result: only that package left the list; every other file in the virtualenv has the same hash and mode; `pip check` is
-   clean; pandas, NumPy and the bot's libraries import as `nobody`; the dashboard process was not touched.
+1. Refuses unless Gate A-0 holds, the installed version is exactly 0.4.71b0, the bot's libraries import **before** the change, and the diagnostic,
+   run again at that moment, says yes.
+2. Archives the package's exact files and folders, with checksums, in `/root/algo-trader-deps/<time>/`.
+3. **Restores the archive to a trial folder and compares it:** content, mode, owner and time. The removal starts only if they are identical.
+4. Runs `pip uninstall` for that one package. Nothing is installed, upgraded or downloaded. No other package is removed.
+5. Proves the result: only that package left the list; every other file and folder of the virtualenv is unchanged; `pip check` is clean; pandas, NumPy
+   and the bot's libraries import as `nobody`; the dashboard process was not touched; Gate A-0 still holds.
 
-**Rollback:** `a2_remove_pandas_ta.sh rollback <folder>` restores the files from the local archive, without the Internet or pip, and
-proves that every file matches. Exit codes: 0 done, 2 nothing changed, 3 changed but not verified (it prints the rollback command).
+**Rollback:** `a2_remove_pandas_ta.sh rollback <folder>` restores from the local archive, without the Internet or pip, and proves that every file and folder matches.
+Exit codes: 0 done, 2 nothing changed, 3 changed but not verified, or interrupted (it prints the exact undo command).
+
+**Corrected since `b5245d0`, found in my own review:**
+- A rollback would have restored the files but recreated the package's 24 folders readable by root only. Folders are now archived and compared.
+- A library problem that already existed would have looked like damage from the removal. The import test now also runs first.
+- An interrupted connection during the change is reported with the undo command. The saved lists are protected by checksums too.
 
 ## 3. Why the gateway stopped
 Recorded in the November reports: a failure on 1 September at 06:48 UTC; stop and restart requests on 3 September at 06:44:53, 06:45:12
 and 06:45:25; then a stop at **06:46:27 with no start**. Every unexplained restart of any service fell between 06:14 and 06:48 UTC.
 
-**Leading hypothesis (not proven):** Ubuntu's automatic updates run in that window, and on Ubuntu 24.04 they restart the affected services
-by default ([Ubuntu's explanation](https://discourse.ubuntu.com/t/needrestart-changes-in-ubuntu-24-04-service-restarts/44671)). Several
-packages in one run would restart the gateway several times until systemd's start limit refused the last one.
-**Why it matters now:** the same thing would stop the gateway during the 10-day run.
+**The diagnostic supports the automatic-updates explanation** (section 0). Ubuntu 24.04 restarts affected services by default during automatic updates
+([Ubuntu's explanation](https://discourse.ubuntu.com/t/needrestart-changes-in-ubuntu-24-04-service-restarts/44671)).
 
-`docs/runbooks/paper/paper_gateway_evidence.py` tests this against the journal, the package history and the unit's real limits. It also checks
-two things that affect a restart:
-- **Endless rejected logins.** The unit restarts itself after 30 s. If systemd's limit window is its usual 10 s, three starts never fall inside
-  it, so a wrong password would be retried without end, and repeated failures can lock the IBKR account.
-- **A stale login error.** `bot/gateway_health.py` searches the last 64 KB of the log for a rejected login and ignores dates. An old rejection would
-  make a healthy gateway report `service_active_login_error`, and every reader would refuse it.
+**Exclusion (approval C1):** `docs/runbooks/paper/gateway_update_exclusion.sh check | apply | remove`
+- It writes one file, `/etc/needrestart/conf.d/90-algo-trader.conf`. **Security updates continue.** Only the automatic restart of `ibgateway`,
+  `algo-paper-loop` and `algo-paper-monitor` stops. The loop matters too: an update could otherwise kill it in the middle of an order.
+- A syntax error in that folder would break `needrestart`, so the rule is loaded and tested first. It must change those three services and nothing else.
+- Tested with the real `needrestart` 3.6 on Ubuntu 24.04.
+- **Consequence:** after an update the gateway keeps the old libraries until its next start. Restart it once a week, outside US hours.
+
+**Two risks of a start:**
+- **Repeated rejected logins.** With 3 starts in 5 minutes and a 30 s pause, the limit helps only if each attempt ends within about 70 seconds. The guarded start does
+  not rely on it: it stops the gateway at the first rejection.
+- **A stale login error.** Not present now: the log holds one completed login and no rejection. The start still sets the old log aside.
 
 ## 4. Controlled recovery (approval C)
-**Before:** the operator signs in once with the **paper** user, on the web or in TWS, and signs out. A's result is reviewed.
+**First, approval C0 (read-only):** `docs/runbooks/paper/paper_gateway_install_check.py` follows IBC's own rules: both accepted places, program files, the options
+file for that place, Java, IBC, paper settings, log folder and display. If the program is in neither place, it searches the usual top folders. It ends with
+`GATEWAY INSTALLATION: READY` or a list of what is missing. **No reinstallation is proposed before this result.**
+
+**Before the start:** C0 READY; C1 in place; the manual sign-in with the PAPER user (**done on 29 December**).
 **Then:** `docs/runbooks/paper/paper_p2_gateway.sh check` (read-only), and with the approval `… start`:
 - It refuses unless the bot is off, the kill switch is on, the paper loop is not armed, the IBC settings say paper and port 4002, `.env` has no LIVE
-  setting and no LIVE port is open.
+  setting, no LIVE port is open, **and C0 and C1 both pass at that moment**.
 - It sets the old log aside (moved, not deleted), starts the service **once** and watches it for up to five minutes.
 - It **stops the gateway again** at the first rejected login, restart, LIVE port or timeout, and proves that it stopped.
 - It makes no API connection and places no order. Undo: `… stop`.
-
-**One configuration change to approve with C, if A confirms that updates can restart the gateway.** Security updates continue; only the
-automatic restart of these services stops:
-```bash
-echo '$nrconf{override_rc}{qr(^(ibgateway|algo-paper-(loop|monitor))\.service$)} = 0;' > /etc/needrestart/conf.d/90-algo-trader.conf
-```
-Undo: delete that file. Weekly, restart the gateway by hand outside US hours if an update asked for it.
 
 **Acceptance in two parts, because the readers are not on the VPS yet:**
 
@@ -97,10 +123,10 @@ brokers allowed", while `bot/broker_allocation.py` treats it as "none". The othe
 output in parts below the limit that cut the 29 December result. Error text stays on the server; only its line count is shown.
 
 ## 7. Offline evidence
-- `test_m21_a2_dependency_and_gateway.py`: 30 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
+- `test_m21_a2_dependency_and_gateway.py`: 52 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
   file byte for byte. The gateway scripts run against fake system commands with planted secrets, none of which may appear in the output.
 - **Full rehearsal with the real packages** in a clean namespace (Python 3.12.3, the pinned requirements, `pandas-ta` 0.4.71b0, the deployed
-  source at `/opt/algo-trader`; only `systemctl` was faked): diagnostic `yes`; 189 files archived and removed; `pip check` clean; rollback
-  identical to the start. It also refused correctly while working copies that name the package were visible.
+  source at `/opt/algo-trader`; only `systemctl` was faked): **371 files, the same number as on the VPS**, and 24 folders archived; `pip check` clean; after the
+  rollback all 10,759 files and folders are identical in content, mode, owner and time.
 - Mutation results and the full-suite result are in the PR.
-- **Not provable offline:** the real cause of the stop, the real unit limits, the paper login, and real systemd behaviour.
+- **Not provable offline:** where the gateway is installed, the gateway's own login with the stored credentials, and real systemd behaviour.

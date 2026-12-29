@@ -13,9 +13,11 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -103,7 +105,9 @@ class Correction(unittest.TestCase):
         self.d = Path(tempfile.mkdtemp(dir=self.tmp.name))
         self.addCleanup(shutil.rmtree, self.d, True)
         shutil.copytree(self.base / "app", self.d / "app", symlinks=True)
-        self.app, self.store, self.bin = self.d / "app", self.d / "store", self.d / "bin"
+        # The archive lies inside the scanned home folder, as on the VPS.
+        self.app, self.store, self.bin = self.d / "app", self.d / "root/algo-trader-deps", self.d / "bin"
+        (self.d / "root").mkdir()
         self.site = self.d / type(self).site
         run = self.d / "run"
         run.mkdir()
@@ -129,8 +133,75 @@ class Correction(unittest.TestCase):
 
     def remove(self, *a, **env):
         e = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]), **dict(dict(A2_APPROVAL_REF=REF), **env))
-        r = subprocess.run(["bash", str(self.run_dir / "remove.sh"), *a], capture_output=True, text=True, env=e)
+        # Under nohup SIGHUP is ignored and a shell cannot trap it: give the script the default signals, as over SSH.
+        r = subprocess.run(["bash", str(self.run_dir / "remove.sh"), *a], capture_output=True, text=True, env=e,
+                           preexec_fn=lambda: [signal.signal(x, signal.SIG_DFL) for x in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)])
         return r.returncode, r.stdout
+
+    def compile_package(self):
+        """Bytecode listed in RECORD, as pip installs it (371 files on the VPS)."""
+        subprocess.run([str(self.app / "venv/bin/python3"), "-I", "-m", "compileall", "-q", str(self.site / "pandas_ta")], check=True)
+        rec = next(self.site.glob("pandas_ta-*.dist-info")) / "RECORD"
+        rec.write_text(rec.read_text() + "".join("%s,,\n" % p.relative_to(self.site) for p in sorted((self.site / "pandas_ta").rglob("*.pyc"))))
+
+    def test_libraries_that_already_fail_stop_it_before_any_change(self):
+        (self.site / "xgboost/__init__.py").write_text("raise ImportError\n")
+        self.refused("already fail to import")
+        self.assertFalse(self.store.exists())
+
+    def test_a_trial_restore_that_differs_stops_it_before_any_change(self):
+        exe(self.bin / "tar", 'case "$*" in *-xpf*) /usr/bin/tar "$@"; echo x >> "$2/lib/%s/site-packages/pandas_ta/data.py";; *) exec /usr/bin/tar "$@";; esac'
+            % self.site.parent.name)
+        self.refused("trial restore did not reproduce")
+
+    def tar_that(self, when, action):
+        """The real tar, then `action` with $T = the folder it extracted into (when it matches)."""
+        exe(self.bin / "tar", '/usr/bin/tar "$@"; rc=$?; T=$2/lib/%s/site-packages; case "$*" in %s) %s;; esac; exit $rc' % (self.site.parent.name, when, action))
+
+    def test_a_trial_restore_with_another_mode_or_a_missing_folder_mode_stops_it(self):
+        for action in ('chmod 600 "$T/pandas_ta/data.py"', 'chmod 700 "$T/pandas_ta"', 'touch -d 2001-01-01 "$T/pandas_ta/data.py"'):
+            self.tar_that("*-xpf*", action)
+            self.refused("trial restore did not reproduce")
+            shutil.rmtree(self.store)
+
+    def test_a_rollback_that_differs_is_reported(self):
+        self.assertEqual(self.remove("apply")[0], 0)
+        folder = next(self.store.iterdir())
+        for action in ('echo x >> "$T/pandas_ta/data.py"', 'chmod 700 "$T/pandas_ta"'):
+            self.tar_that("*-xpf*", action)
+            rc, out = self.remove("rollback", str(folder))
+            self.assertEqual(rc, 3, out)
+            self.assertIn("the package's files differ from those before removal", out)
+        (self.bin / "tar").unlink()
+        self.assertEqual(self.remove("rollback", str(folder))[0], 0)
+
+    def test_a_changed_folder_of_another_package_is_detected(self):
+        s = self.run_dir / "remove.sh"
+        s.write_text(s.read_text().replace('packages > "$DIR/packages.after"', 'chmod 700 %s; packages > "$DIR/packages.after"' % (self.site / "numpy")))
+        rc, out = self.remove("apply")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("a file of another package changed", out)
+
+    def test_an_interruption_after_the_change_is_never_silent(self):
+        s = self.run_dir / "remove.sh"
+        for sig in ("INT", "TERM", "HUP"):
+            self.setUp()
+            s = self.run_dir / "remove.sh"
+            s.write_text(s.read_text().replace('packages > "$DIR/packages.after"', 'kill -%s $$; packages > "$DIR/packages.after"' % sig))
+            rc, out = self.remove("apply")
+            self.assertEqual(rc, 3, out)
+            self.assertIn("STOP: interrupted", out)
+            self.assertIn("Undo with:", out)
+
+    def test_every_record_of_the_archive_is_protected(self):
+        self.assertEqual(self.remove("apply")[0], 0)
+        folder = next(self.store.iterdir())
+        for f in ("files.txt", "own.before", "packages.before", "inventory.all.before"):
+            old = (folder / f).read_bytes()
+            (folder / f).write_bytes(old + b"x\n")
+            rc, out = self.remove("rollback", str(folder))
+            self.assertEqual((rc, self.installed(), "damaged" in out), (2, False, True), f)
+            (folder / f).write_bytes(old)
 
     def installed(self):
         return (self.site / "pandas_ta/__init__.py").exists()
@@ -157,7 +228,6 @@ class Correction(unittest.TestCase):
 
     def test_every_kind_of_use_blocks_the_removal(self):
         (self.d / "opt/tool").mkdir(parents=True)
-        (self.d / "root").mkdir()
         for p, text in ((self.app / "bot/a.py", "import pandas_ta as ta\n"), (self.app / "local.py", "from pandas_ta import ema\n"),
                         (self.d / "opt/tool/job.sh", "pip install pandas-ta\n"), (self.d / "root/nightlyjob", "#!/usr/bin/python3\nimport pandas_ta\n"),
                         (self.d / "root/requirements-dev.txt", "pandas-ta\n"), (self.site / "yfinance/data.py", "import pandas_ta\n")):
@@ -217,9 +287,12 @@ class Correction(unittest.TestCase):
 
     def test_apply_removes_only_that_package_and_rollback_restores_it_exactly(self):
         def tree():
-            return {str(p.relative_to(self.app)): (p.read_bytes(), p.stat().st_mode) for p in sorted((self.app / "venv").rglob("*"))
-                    if p.is_file() and not p.is_symlink() and p.suffix != ".pyc"}
+            return {str(p.relative_to(self.app)): (p.read_bytes() if p.is_file() else b"", oct(p.stat().st_mode), int(p.stat().st_mtime) if p.is_file() else 0)
+                    for p in sorted((self.app / "venv").rglob("*")) if not p.is_symlink() and (p.suffix != ".pyc" or "pandas_ta" in str(p))
+                    and (p.name != "__pycache__" or "pandas_ta" in str(p))}
         (self.site / "pandas_ta/data.py").chmod(0o640)
+        self.compile_package()
+        (self.site / "pandas_ta").chmod(0o751)
         before = tree()
         rc, out = self.remove("apply")
         self.assertEqual(rc, 0, out)
@@ -233,8 +306,11 @@ class Correction(unittest.TestCase):
         self.assertEqual(self.remove("apply")[0], 2)                         # a second apply refuses
         rc, out = self.remove("rollback", str(folder))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(before, tree())
+        self.assertEqual(before, tree())                                     # files, bytecode, folders, modes, times
         self.assertEqual(self.check()[0], 3)
+        self.assertIn("REMOVAL SUPPORTED BY THIS EVIDENCE: yes", self.check()[1])
+        time.sleep(1.1)                                                      # the archive folder is named by the second
+        self.assertEqual(self.remove("apply")[0], 0)                         # and it can be removed again
 
     def test_refusals_before_any_change(self):
         self.refused("containment", UNIT_ENABLED="enabled")
@@ -255,7 +331,7 @@ class Correction(unittest.TestCase):
         rc, out = self.remove("apply")
         self.assertEqual(rc, 3, out)
         self.assertIn("the dashboard process changed", out)
-        self.assertIn("Undo with: bash a2_remove_pandas_ta.sh rollback %s/" % self.store, out)
+        self.assertIn("Undo with: A2_APPROVAL_REF='%s' bash %s/a2_remove_pandas_ta.sh rollback %s/" % (REF, self.run_dir, self.store), out)
 
     def test_a_changed_file_of_another_package_is_detected(self):
         exe(self.bin / "runuser", "exit 0")
@@ -422,6 +498,8 @@ class GatewayStart(unittest.TestCase):
             self.assertIn(a, s)
             s = s.replace(a, b)
         (d / "p2.sh").write_text(s)
+        (d / "paper_gateway_install_check.py").write_text("import os, sys; sys.exit(3 if os.path.exists(%r) else 0)\n" % str(d / "s/not_installed"))
+        exe(d / "gateway_update_exclusion.sh", '[ "$1" = check ] && [ ! -e %s/s/not_excluded ]' % d)
         (d / "s/state").write_text("failed\n")
         exe(d / "bin/id", "echo 0")
         exe(d / "bin/pgrep", "exit 0")
@@ -502,7 +580,8 @@ esac""" % (d, d))
 
     def test_refusals_change_nothing(self):
         cases = ("bot is disabled", "kill switch", "paper loop", "not set to live", "TradingMode=paper", "TradingMode=paper", "TradingMode=paper",
-                 "API port", "LIVE setting", "LIVE setting", "LIVE setting", "LIVE setting", "no LIVE port", "virtual display", "no LIVE port")
+                 "API port", "LIVE setting", "LIVE setting", "LIVE setting", "LIVE setting", "no LIVE port", "virtual display", "no LIVE port",
+                 "is installed (C0)", "will not restart the gateway (C1)", "is installed (C0)", "will not restart the gateway (C1)")
         for i, why in enumerate(cases):
             self.setUp()
             self.apply_case(i)
@@ -523,7 +602,8 @@ esac""" % (d, d))
          lambda: ini.write_text("TradingMode=paper\nOverrideTwsApiPort=4001\n"), lambda: (d / "app/.env").write_text("BROKER=ibkr_live\n"),
          lambda: (d / "app/.env").write_text("export IBKR_LIVE_CONFIRMED='yes'\n"), lambda: (d / "app/.env").write_text("IBKR_LIVE_ACCOUNT=U1\n"),
          lambda: (d / "app/.env").unlink(), lambda: (d / "s/ports").write_text("4001\n"), lambda: exe(d / "bin/pgrep", "exit 1"),
-         lambda: exe(d / "bin/ss", "exit 1")][i]()
+         lambda: exe(d / "bin/ss", "exit 1"), lambda: (d / "s/not_installed").write_text(""), lambda: (d / "s/not_excluded").write_text(""),
+         lambda: (d / "paper_gateway_install_check.py").unlink(), lambda: (d / "gateway_update_exclusion.sh").unlink()][i]()
 
     def test_approval_login_and_state_are_required(self):
         for env, why in ((dict(P2_APPROVAL_REF=""), "approval"), (dict(PAPER_LOGIN_TESTED=""), "PAPER user first")):
@@ -533,6 +613,209 @@ esac""" % (d, d))
         (self.d / "s/state").write_text("active\n")
         self.assertIn("not stopped", self.go()[1])
         self.assertEqual(self.calls("start"), [])
+
+
+# ─── C0: installation, by IBC's rules ───────────────────────────────────────
+class GatewayInstallation(unittest.TestCase):
+    START = "#!/bin/bash\nTWS_MAJOR_VRSN=1037\nTRADING_MODE=paper\nIBC_INI={d}/ibc/config.paper.ini\nTWS_PATH={tws}\nTWS_SETTINGS_PATH=\nJAVA_PATH=\nTWSPASSWORD=hunter2\nXvfb :99 &\nexec /opt/ibc/scripts/displaybannerandlaunch.sh\n"
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name).resolve()
+        self.m = load(RUN / "paper" / "paper_gateway_install_check.py")
+        self.show, self.xvfb, self.home = "User=\nEnvironment=\n", "/usr/bin/Xvfb", self.d / "root"
+        for p in ("root/Jts", "ibc/scripts", "log", "java/bin"):
+            (self.d / p).mkdir(parents=True)
+        self.start("~/Jts")
+        (self.d / "ibc/IBC.jar").write_text("x")
+        (self.d / "ibc/scripts/ibcstart.sh").write_text("")
+        (self.d / "ibc/config.paper.ini").write_text("IbPassword=hunter2\nTradingMode=paper\nOverrideTwsApiPort=4002\n")
+        exe(self.d / "java/bin/java", "exit 0")
+
+    def start(self, tws, **kw):
+        t = self.START.format(d=self.d, tws=tws)
+        for a, b in kw.items():
+            t = t.replace({"java": "JAVA_PATH=", "version": "=1037", "launch": "displaybannerandlaunch"}[a], b)
+        exe(self.d / "ibc/start_ibgateway.sh", t)
+
+    def program(self, where, options="ibgateway.vmoptions", java="pref_jre.cfg"):
+        p = self.d / where
+        (p / "jars").mkdir(parents=True)
+        (p / ".install4j").mkdir()
+        (p / "jars/jts4launch-1037.jar").write_text("x")
+        (p / ".install4j/i4jruntime.jar").write_text("x")
+        (p / options).write_text("-Xmx768m\n")
+        if java:
+            (p / ".install4j" / java).write_text("%s/java\n" % self.d)
+        return p
+
+    def go(self):
+        o = io.StringIO()
+        with mock.patch.object(self.m, "run", lambda *a: self.show), mock.patch.object(self.m.os, "geteuid", lambda: 0), redirect_stdout(o):
+            rc = self.m.main(str(self.d / "ibc"), str(self.d / "log"), str(self.home), (str(self.d),), lambda n: self.xvfb)
+        for s in SECRETS + (self.d.name,):
+            self.assertNotIn(s, o.getvalue())
+        return rc, o.getvalue()
+
+    def missing(self, *what):
+        rc, out = self.go()
+        self.assertEqual((rc, [l[4:] for l in out.splitlines() if l.startswith("  - ")]), (3, list(what)), out)
+        return out
+
+    def test_both_places_that_ibc_accepts(self):
+        for where, options in (("root/Jts/ibgateway/1037", "ibgateway.vmoptions"), ("root/Jts/1037", "tws.vmoptions")):
+            self.setUp()
+            self.program(where, options)
+            rc, out = self.go()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("GATEWAY INSTALLATION: READY", out)
+            self.assertRegex(out, r"%s +found" % where.split("/", 1)[1])
+
+    def test_the_first_place_wins_and_each_place_has_its_own_options_file(self):
+        self.program("root/Jts/1037", "ibgateway.vmoptions")
+        self.missing("options file that IBC reads in this place")
+        self.program("root/Jts/ibgateway/1037")
+        self.assertEqual(self.go()[0], 0)
+
+    def test_not_there_is_searched_elsewhere(self):
+        self.assertIn("top folders: none", self.missing("gateway program of that version"))
+        self.program("opt/somebodysname/ibgateway/1037")
+        out = self.missing("gateway program of that version")
+        self.assertIn("/opt/<name>/ibgateway/1037", out)
+        self.assertNotIn("somebodysname", out)
+
+    def test_path_forms(self):
+        self.program("opt/ibgateway/1037", "tws.vmoptions")
+        for form in ("%s/opt/ibgateway" % self.d, "\"%s/opt/ibgateway/\"" % self.d, "${HOME}/../opt/ibgateway", "$HOME/../opt/ibgateway"):
+            self.start(form)
+            self.assertEqual(self.go()[0], 0, form)
+        self.start("")                                                       # IBC's default is ~/Jts
+        self.missing("gateway program of that version")
+        self.start("$(cat /etc/hunter2)")
+        self.missing("program path understood", "gateway program of that version", "gateway settings folder")
+        self.start("%s/opt/ibgateway/$(true)" % self.d)
+        self.missing("program path understood", "gateway program of that version", "gateway settings folder")
+
+    def test_home_given_to_the_service(self):
+        self.program("srv/Jts/ibgateway/1037")
+        self.show = 'User=root\nEnvironment="HOME=%s/srv" SECRET=hunter2\n' % self.d
+        self.assertEqual(self.go()[0], 0)
+        self.show = "User=somebodysname\nEnvironment=\n"
+        out = self.missing("the service runs as root", "gateway program of that version")
+        self.assertNotIn("somebodysname", out)
+
+    def test_java(self):
+        p = self.program("root/Jts/ibgateway/1037", java=None)
+        self.missing("Java that IBC will use")                               # IBC's fallback to PATH does not work
+        (p / ".install4j/inst_jre.cfg").write_text("%s/java\n" % self.d)
+        self.assertEqual(self.go()[0], 0)
+        (p / ".install4j/pref_jre.cfg").write_text("/nonexistent\n")
+        self.assertEqual(self.go()[0], 0)
+        self.start("~/Jts", java="JAVA_PATH=/nonexistent")
+        self.missing("Java that IBC will use")
+        self.start("~/Jts", java="JAVA_PATH=%s/java/bin" % self.d)
+        self.assertEqual(self.go()[0], 0)
+        (self.d / "java/bin/java").chmod(0o644)
+        self.missing("Java that IBC will use")
+
+    def test_each_missing_part(self):
+        p = self.program("root/Jts/ibgateway/1037")
+        ini = self.d / "ibc/config.paper.ini"
+        for change, what in ((lambda: (p / "jars/empty.jar").write_text(""), "program files"), (lambda: (p / ".install4j/i4jruntime.jar").unlink(), "installer runtime"),
+                             (lambda: (self.d / "ibc/IBC.jar").unlink(), "IBC program"), (lambda: (self.d / "ibc/scripts/ibcstart.sh").unlink(), "IBC start script"),
+                             (lambda: ini.write_text("TradingMode=live\n"), "settings file says paper"), (lambda: ini.write_text("TradingMode=paper\nOverrideTwsApiPort=4001\n"), "API port 4002 or the paper default"),
+                             (lambda: ini.unlink(), "settings file named by the start script"), (lambda: (self.d / "log").rmdir(), "log folder"),
+                             (lambda: setattr(self, "xvfb", None), "virtual display program"), (lambda: (self.d / "ibc/start_ibgateway.sh").chmod(0o644), "start script, executable"),
+                             (lambda: self.start("~/Jts", launch="something"), "the script starts the gateway through IBC")):
+            self.setUp()
+            p, ini = self.program("root/Jts/ibgateway/1037"), self.d / "ibc/config.paper.ini"
+            change()
+            with self.subTest(what=what):
+                self.missing(what)
+
+    def test_a_missing_start_script_is_not_ready(self):
+        (self.d / "ibc/start_ibgateway.sh").unlink()
+        self.assertEqual(self.go()[0], 3)
+
+
+# ─── C1: automatic updates ──────────────────────────────────────────────────
+class UpdateExclusion(unittest.TestCase):
+    MAIN = """$nrconf{verbosity} = 1;
+#$nrconf{restart} = 'i';
+$nrconf{override_rc} = { qr(^dbus) => 0, qr(^gdm) => 0, qr(^systemd-logind) => 0, };
+if(-d q(DROP)) { foreach my $fn (sort <DROP/*.conf>) { eval do { local(@ARGV, $/) = $fn; <>}; die "Error parsing $fn: $@" if($@); } }
+"""
+
+    def setUp(self):
+        if not shutil.which("perl"):
+            self.skipTest("perl is needed, as on the VPS")
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        (self.d / "conf.d").mkdir()
+        (self.d / "main.conf").write_text(self.MAIN.replace("DROP", str(self.d / "conf.d")))
+        self.sh = (RUN / "paper" / "gateway_update_exclusion.sh").read_text().replace("MAIN=/etc/needrestart/needrestart.conf", "MAIN=%s/main.conf" % self.d) \
+            .replace("DROP=/etc/needrestart/conf.d", "DROP=%s/conf.d" % self.d).replace("install -o root -g root -m 0644", "install -m 0644")
+        exe(self.d / "bin/id", "echo 0")
+        self.file = self.d / "conf.d/90-algo-trader.conf"
+
+    def go(self, mode, sh=None, ref=REF):
+        (self.d / "x.sh").write_text(sh or self.sh)
+        r = subprocess.run(["bash", str(self.d / "x.sh"), mode], capture_output=True, text=True,
+                           env=dict(os.environ, PATH="%s/bin:%s" % (self.d, os.environ["PATH"]), C1_APPROVAL_REF=ref))
+        return r.returncode, r.stdout
+
+    def test_apply_changes_three_services_only_and_remove_undoes_it(self):
+        self.assertEqual(self.go("check")[0], 1)
+        rc, out = self.go("apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o644)
+        rc, out = self.go("check")
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(l.strip() for l in out.splitlines() if l.startswith("  ")),
+                         ["algo-paper-loop.service keep", "algo-paper-monitor.service keep", "algo-trader-dashboard.service restart",
+                          "algo-trader.service restart", "ibgateway.service keep", "ssh.service restart"])
+        self.assertIn("ALREADY IN PLACE", self.go("apply")[1])
+        self.assertEqual(self.go("remove")[0], 0)
+        self.assertEqual((self.go("check")[0], list((self.d / "conf.d").iterdir())), (1, []))
+        self.assertIn("NOT THERE", self.go("remove")[1])
+
+    def test_a_wrong_or_broken_rule_is_never_put_in_place(self):
+        for line in ("$nrconf{override_rc}{qr(^ibgateway)} = 0;", "$nrconf{override_rc}{qr(.*)} = 0;", "$nrconf{override_rc}{qr(ibgateway", "$nrconf{override_rc} = {};",
+                     "$nrconf{override_rc}{qr(^(?:ibgateway|algo-paper-loop|algo-paper-monitor)\\.service$)} = 1;", "$nrconf{defno} = 1;"):
+            sh = re.sub(r"^LINE=.*$", lambda m: "LINE='%s'" % line, self.sh, flags=re.M)
+            rc, out = self.go("apply", sh)
+            self.assertEqual((rc, self.file.exists()), (2, False), (line, out))
+            self.assertIn("Nothing was changed", out)
+
+    def test_the_gateway_alone_is_not_enough(self):
+        (self.d / "conf.d/10.conf").write_text("$nrconf{override_rc}{qr(^ibgateway)} = 0;\n")
+        self.assertEqual(self.go("check")[0], 1)
+        self.assertEqual((self.go("apply")[0], self.go("check")[0]), (0, 0))
+
+    def test_other_files_are_respected(self):
+        self.file.write_text("# somebody else's\n")
+        for mode in ("apply", "remove"):
+            rc, out = self.go(mode)
+            self.assertEqual((rc, self.file.read_text()), (2, "# somebody else's\n"), out)
+
+    def test_a_broken_present_configuration_is_refused(self):
+        (self.d / "conf.d/10.conf").write_text("syntax error {\n")
+        for mode in ("check", "apply"):
+            self.assertEqual(self.go(mode)[0], 2)
+        self.assertFalse(self.file.exists())
+
+    def test_approval_and_root(self):
+        for mode in ("apply", "remove"):
+            self.assertEqual(self.go(mode, ref="")[0], 2)
+        self.assertFalse(self.file.exists())
+        exe(self.d / "bin/id", "echo 1000")
+        self.assertEqual(self.go("apply")[0], 2)
+
+    def test_it_touches_no_service_and_no_update_setting(self):
+        code = "\n".join(l for l in self.sh.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"systemctl|apt-get|unattended-upgrades (?:stop|disable)|nrconf\{restart\}")
 
 
 class Capture(unittest.TestCase):

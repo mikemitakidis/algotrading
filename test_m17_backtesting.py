@@ -4294,6 +4294,8 @@ class G10_Hygiene(unittest.TestCase):
             "docs/runbooks/a2/capture.sh",
             "docs/runbooks/paper/paper_gateway_evidence.py",
             "docs/runbooks/paper/paper_p2_gateway.sh",
+            "docs/runbooks/paper/paper_gateway_install_check.py",
+            "docs/runbooks/paper/gateway_update_exclusion.sh",
             "docs/reviews/M21_A2_Dependency_and_Gateway_Recovery_2026-12-29.md",
             "test_m21_paper_p0_timezone.py",
             # Read-only VPS bundle: output allowlist tests.
