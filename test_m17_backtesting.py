@@ -4247,6 +4247,7 @@ class G10_Hygiene(unittest.TestCase):
                             "tools/universe_quality/",
                             "tools/signal_scoring/",
                             "tools/paper_loop/",
+                            "tools/historical_data/",
                             "bot/market_clock/",
                             "bot/paper_loop_d2/",
                             # M21.1 A01 truthful scoring contract (pure;
@@ -4271,6 +4272,7 @@ class G10_Hygiene(unittest.TestCase):
             # content additionally pinned in _protected_baselines.py).
             "bot/gateway_watchdog.py",
             "test_m21_a18_gw_watchdog.py",
+            "test_m21_lane2_historical_acquisition.py",
             "MILESTONE_STATUS.md",
             "ROADMAP.md",
             "docs/NEXT_WORK_REGISTER.md",
