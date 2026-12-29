@@ -99,5 +99,8 @@ output in parts below the limit that cut the 29 December result. Error text stay
 ## 7. Offline evidence
 - `test_m21_a2_dependency_and_gateway.py`: 30 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
   file byte for byte. The gateway scripts run against fake system commands with planted secrets, none of which may appear in the output.
+- **Full rehearsal with the real packages** in a clean namespace (Python 3.12.3, the pinned requirements, `pandas-ta` 0.4.71b0, the deployed
+  source at `/opt/algo-trader`; only `systemctl` was faked): diagnostic `yes`; 189 files archived and removed; `pip check` clean; rollback
+  identical to the start. It also refused correctly while working copies that name the package were visible.
 - Mutation results and the full-suite result are in the PR.
 - **Not provable offline:** the real cause of the stop, the real unit limits, the paper login, and real systemd behaviour.

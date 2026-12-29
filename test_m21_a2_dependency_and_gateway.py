@@ -268,6 +268,9 @@ class Correction(unittest.TestCase):
     def test_a_damaged_archive_is_not_restored(self):
         self.assertEqual(self.remove("apply")[0], 0)
         folder = next(self.store.iterdir())
+        shutil.copytree(folder, self.d / "elsewhere")                        # an archive from any other place is refused
+        rc, out = self.remove("rollback", str(self.d / "elsewhere"))
+        self.assertEqual((rc, self.installed()), (2, False), out)
         with open(folder / "package.tar", "ab") as f:
             f.write(b"x")
         rc, out = self.remove("rollback", str(folder))
