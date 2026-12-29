@@ -362,7 +362,8 @@ def policy_view_from_allocation_policy(
                               and ibkr_live_confirmed)
 
     # Allowed brokers (intersected with ALL_BROKER_SCOPES — engine only
-    # knows the four canonical scopes, not 'paper').
+    # knows the four canonical scopes, not 'paper'). C02: a missing, malformed or
+    # empty list allows NOTHING, exactly as in broker_allocation.is_broker_allowed.
     raw_allowed = routing.get("allowed_brokers") if isinstance(
         routing.get("allowed_brokers"), list) else []
     allowed = tuple(s for s in raw_allowed if s in ALL_BROKER_SCOPES)
@@ -422,7 +423,7 @@ def policy_view_from_allocation_policy(
         # (is_auto_trading_allowed): enabled AND an active UTC time box.
         global_auto_enabled=(g.get("auto_trading_enabled") is True and _d0_until_active(g)),
         broker_auto_enabled=broker_auto,
-        allowed_brokers=allowed if allowed else tuple(ALL_BROKER_SCOPES),
+        allowed_brokers=allowed,
         etoro_live_flag_enabled=etoro_live_flag,
         etoro_live_env_enabled=etoro_live_env,
         amount_min_usd=amount_min,
