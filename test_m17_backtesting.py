@@ -4503,6 +4503,7 @@ class G10_Hygiene(unittest.TestCase):
             "infra/systemd/install_paper_units.sh",
             "tools/monitoring/__init__.py",
             "tools/monitoring/run_checks.py",
+            "tools/monitoring/broker_orders_reader.py",
             "test_m21_paper_d_services.py",
             # M21 PR-e: dashboard bot-start route hardening (protected transition).
             "dashboard/app.py",
@@ -4510,6 +4511,10 @@ class G10_Hygiene(unittest.TestCase):
             # M21 paper E2E: cross-lane end-to-end (real M14, simulated IBKR) and the
             # A-1 review F4 carry-forward of the integration-branch cross-lane test.
             "test_m21_paper_e2e_ibkr_paper.py",
+            # M21 PR-f (RD-12 a, b): broker-side duplicate check and the loop's data states.
+            "bot/monitoring/broker_orders.py",
+            "bot/monitoring/data_states.py",
+            "test_m21_paper_f_monitoring_sources.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",

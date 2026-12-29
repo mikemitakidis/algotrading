@@ -76,7 +76,7 @@ def _simulated_parts(args):
 
 
 def _scanner_provider(focus_size: int, allow_short: bool = False, ledger_writer=None,
-                      shadow_store=None, context_audit=None):
+                      shadow_store=None, context_audit=None, data_states_sink=None):
     """Real candidates (WP5 + WP6): a verified Alpaca trading calendar ->
     completed-bar scan (C01 §11: only bars proven complete at the decision
     time; no calendar -> no signals) -> observed evidence (completed daily
@@ -108,7 +108,7 @@ def _scanner_provider(focus_size: int, allow_short: bool = False, ledger_writer=
         today = now.date()
         cf = fetch_calendar(today - timedelta(days=150), today + timedelta(days=10),
                             now_utc=now)
-        completion = None
+        completion, cal = None, None
         policy = TruthPolicy(bar_basis="completed")
         if cf.ok:
             try:
@@ -141,6 +141,15 @@ def _scanner_provider(focus_size: int, allow_short: bool = False, ledger_writer=
             scan_conn = sqlite3.connect(":memory:")
             init_flywheel_tables(scan_conn)
         signals, meta = scan_cycle(focus, config, conn=scan_conn, cycle_id=0)
+        if data_states_sink is not None:
+            # M21 A14: what data this scan used, for the monitor. Never affects the
+            # candidates; if it fails, the monitor sees no fresh record and says so.
+            try:
+                from tools.signal_scoring.evidence import cycle_data_states
+                data_states_sink(now, *cycle_data_states(focus, meta, now=now, policy=policy,
+                                                         calendar=cal if completion is not None else None))
+            except Exception as exc:
+                log.warning("[A14] data states not saved (%s)", type(exc).__name__)
         cycle_key = "scan:%s" % now.isoformat()
         if ledger_on:
             from tools.signal_scoring.evidence import record_scanner_rejects
@@ -211,7 +220,13 @@ def _context_audit():
                              events_path=str(REPO / "data" / "context_events.json"))
 
 
-def _ibkr_parts(args):
+def _data_states_sink(journal):
+    """M21 A14: save each scan's data states in the loop's own journal."""
+    return lambda decided_at, states, reason: journal.record_data_states(
+        decided_at, states, reason, datetime.now(timezone.utc))
+
+
+def _ibkr_parts(args, journal=None):
     from tools.paper_loop.m21_1extra_a_run_once import _load_env_for_live
     _load_env_for_live()
     from bot.brokers.ibkr_broker import _get_connection_params
@@ -252,7 +267,9 @@ def _ibkr_parts(args):
                         lock_path=str(REPO / "data" / "risk_refresh.lock"))),
                 candidate_provider=_scanner_provider(args.focus_size, ledger_writer=writer,
                                                      shadow_store=_template_shadow_store(),
-                                                     context_audit=_context_audit()),
+                                                     context_audit=_context_audit(),
+                                                     data_states_sink=None if journal is None
+                                                     else _data_states_sink(journal)),
                 # reconcile verifies backfilled risk against M14 risk_decisions (read-only)
                 ledger=LoopLedger(writer, m14_db=signals_db))
 
@@ -279,6 +296,7 @@ def main(argv: List[str] = None) -> int:
     if args.broker == "simulated":
         db = _tmp_only(args.db or "/tmp/m21_d2_3_sim_loop.db", "--db")
         lock = _tmp_only(args.lock or "/tmp/m21_d2_3_sim_loop.lock", "--lock")
+        journal = LoopJournal(db)
         parts = _simulated_parts(args)
     else:
         if not args.confirm_real:
@@ -288,9 +306,10 @@ def main(argv: List[str] = None) -> int:
             return 2
         db = args.db or default_db_path()
         lock = args.lock or str(REPO / "data" / "d2_loop.lock")
-        parts = _ibkr_parts(args)
+        journal = LoopJournal(db)
+        parts = _ibkr_parts(args, journal)
 
-    loop = PaperLearningLoop(journal=LoopJournal(db), lock_path=lock,
+    loop = PaperLearningLoop(journal=journal, lock_path=lock,
                              config=LoopConfig(interval_minutes=args.interval_minutes,
                                                min_score=args.min_score),
                              **parts)

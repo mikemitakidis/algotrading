@@ -9,22 +9,21 @@ Inputs (all read-only):
   * the loop journal (SQLite ``mode=ro``);
   * gateway health (bot.gateway_health.assemble_health: systemctl / port probe / log tail);
   * the market clock (the same trusted D1 Alpaca source the loop uses; GET only);
-  * optionally a WP5 observations JSON (``--observations``). Without it the WP10
-    data-freshness check is NOT evaluated (reported as such), rather than raising a
-    permanent "cannot verify" alarm; the loop-relevant data check is risk_data_blocks.
+  * the data states the loop saved with its newest scan (its own journal), for the
+    WP10 data-freshness check; ``--observations FILE`` replaces them;
+  * with ``--broker-orders``: the paper account's working orders, over a separate
+    READ-ONLY connection (tools/monitoring/broker_orders_reader.py). Without the flag
+    nothing connects to the broker and the broker half of the duplicate check is
+    reported as UNKNOWN / CRITICAL / NOT_EVALUATED.
 
 Writes ONLY the alarm database (``--alarms-db``) and the log (``--log``); LogSink only,
-no messaging. Never connects to a broker, never places or cancels an order.
+no messaging. Never places, changes or cancels an order.
 
-Known gap (stated, not hidden): the broker side of the duplicate-orders check needs the
-broker's open orders, which this runner does not read. The journal half is reported as
-``duplicate_orders_journal``; the broker half as ``duplicate_orders_broker`` =
-UNKNOWN / CRITICAL / NOT_EVALUATED, which keeps a critical alarm open and makes the
-rollup ``coverage_complete: false, healthy: false`` until a broker-side reader exists
-(a pre-activation item). The loop itself reconciles with the broker every tick.
+The duplicate check is reported as two results: ``duplicate_orders_journal`` and
+``duplicate_orders_broker``. ``coverage_complete`` is true only when every check could be
+evaluated in this run.
 
-Exit codes: 0 no open alarm and complete coverage (not reachable while the broker side is
-NOT_EVALUATED); 1 at least one open alarm (ACTIVE or CLEARED_PENDING_ACK) or incomplete
+Exit codes: 0 no open alarm and complete coverage; 1 at least one open alarm (ACTIVE or CLEARED_PENDING_ACK) or incomplete
 coverage; 2 the run itself failed (nothing evaluated).
 """
 from __future__ import annotations
@@ -65,7 +64,7 @@ def market_open_now(now: datetime, market_state: Optional[Callable[[], Any]] = N
 
 
 BROKER_DUPLICATES = "duplicate_orders_broker"
-NOT_EVALUATED = ("NOT_EVALUATED: this runner does not read the broker's open orders; "
+NOT_EVALUATED = ("NOT_EVALUATED: this run did not read the broker's open orders; "
                  "broker-side duplicate orders are unverified")
 
 
@@ -77,8 +76,8 @@ def split_duplicates(result):
       * ``duplicate_orders_journal``: the journal half, accurately scoped: OK when the
         journal shows no duplicate or reused order_ref, ALARM (with the WP10 detail)
         when it does;
-      * ``duplicate_orders_broker``: always UNKNOWN / CRITICAL with NOT_EVALUATED, so a
-        critical "cannot verify" alarm stays open until a broker-side reader exists.
+      * ``duplicate_orders_broker``: UNKNOWN / CRITICAL with NOT_EVALUATED here; ``collect``
+        replaces it only when the broker's orders were requested.
     Any other check passes through unchanged."""
     from bot.monitoring.checks import ALARM, CheckResult, CRITICAL, OK, UNKNOWN
     if result.check != "duplicate_orders":
@@ -96,14 +95,27 @@ def split_duplicates(result):
 
 def collect(*, journal_db: str, now: datetime, interval: timedelta,
             market_open: Optional[bool], gateway_health: Optional[Dict[str, Any]],
-            observations: Optional[Dict[str, Dict[str, str]]]):
-    """The check results for one run. ``observations=None`` = no observations source:
-    the WP10 data-freshness check then runs on no observations and reports its own
-    UNKNOWN ("cannot verify") while the market is open."""
+            observations: Optional[Dict[str, Dict[str, str]]],
+            read_broker: Optional[Callable[[], Any]] = None):
+    """The check results for one run. ``observations=None``: use the states the loop saved
+    with its newest scan; if they cannot be used, data freshness is UNKNOWN with the
+    reason while the market is not verifiably closed. ``read_broker=None``: the broker's
+    orders are not read (NOT_EVALUATED)."""
+    from bot.monitoring.broker_orders import BrokerOrdersUnavailable, check_broker_orders
+    from bot.monitoring.data_states import read_states
     from bot.monitoring.checks import CheckResult, CRITICAL, UNKNOWN
     from bot.monitoring.probe import read_journal, run_checks
     from bot.monitoring.risk_data import check_risk_data_blocks
     extra: List[Any] = []
+    # The broker is read BEFORE the journal (see bot.monitoring.broker_orders).
+    reading, broker_why = None, ""
+    if read_broker is not None:
+        try:
+            reading = read_broker()
+        except BrokerOrdersUnavailable as e:
+            broker_why = str(e)
+        except Exception as e:
+            broker_why = "read_failed:%s" % type(e).__name__
     if os.path.exists(journal_db):
         try:
             journal = read_journal(journal_db)
@@ -113,22 +125,39 @@ def collect(*, journal_db: str, now: datetime, interval: timedelta,
                                      "loop journal unreadable: %s" % type(e).__name__))
     else:
         journal = {"cycles": [], "orders": []}
+    journal_ok = os.path.exists(journal_db) and not extra
+    data_why = ""
+    if observations is None:
+        observations, data_why = read_states(journal_db, now=now,
+                                             max_age=2 * interval + timedelta(minutes=2))
     results = run_checks(journal=journal, now=now, interval=interval, market_open=market_open,
                          gateway_health=gateway_health, observations=observations or {},
                          broker_open_orders=None)
     results = [x for r in results for x in split_duplicates(r)]
+    if read_broker is not None:
+        real = (check_broker_orders(journal["orders"], reading, now=now, unavailable=broker_why)
+                if journal_ok else
+                CheckResult(BROKER_DUPLICATES, UNKNOWN, CRITICAL,
+                            "the loop journal is not available to compare with the broker"))
+        results = [real if r.check == BROKER_DUPLICATES else r for r in results]
+    if data_why:
+        results = [CheckResult(r.check, r.status, r.severity, data_why)
+                   if r.check == "data_freshness" and r.status == UNKNOWN else r for r in results]
     results.append(check_risk_data_blocks(journal["cycles"], market_open=market_open))
     return results + extra
 
 
 def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
          health: Optional[Callable[[], Dict[str, Any]]] = None,
-         market_state: Optional[Callable[[], Any]] = None) -> int:
+         market_state: Optional[Callable[[], Any]] = None,
+         read_broker: Optional[Callable[[], Any]] = None) -> int:
     ap = argparse.ArgumentParser(description="read-only paper-loop monitoring run")
     ap.add_argument("--journal", default=str(DEFAULT_JOURNAL))
     ap.add_argument("--alarms-db", default=str(DEFAULT_ALARMS))
     ap.add_argument("--log", default=str(DEFAULT_LOG))
     ap.add_argument("--observations", default=None)
+    ap.add_argument("--broker-orders", action="store_true",
+                    help="also read the paper account's working orders (read-only connection)")
     ap.add_argument("--interval-minutes", type=int, default=15)
     args = ap.parse_args(argv)
 
@@ -138,6 +167,7 @@ def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.INFO)
+    logging.getLogger("ib_insync").setLevel(logging.WARNING)     # its INFO lines name the account
     try:
         from bot.monitoring.alarms import LogSink, Monitor
         t = now or datetime.now(timezone.utc)
@@ -154,17 +184,23 @@ def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
         if args.observations:
             with open(args.observations) as f:
                 observations = json.load(f)
+        if args.broker_orders and read_broker is None:
+            def read_broker():
+                from bot.paper_loop_d2.ibkr_adapter import EXPECTED_PAPER_ACCOUNT
+                from tools.monitoring.broker_orders_reader import BrokerOrdersReader
+                return BrokerOrdersReader(expected_account=EXPECTED_PAPER_ACCOUNT).read()
         results = collect(journal_db=args.journal, now=t,
                           interval=timedelta(minutes=args.interval_minutes),
                           market_open=market_open_now(t, market_state),
-                          gateway_health=gh, observations=observations)
+                          gateway_health=gh, observations=observations,
+                          read_broker=read_broker if args.broker_orders else None)
         mon = Monitor(args.alarms_db, sinks=(LogSink(),), clock=lambda: t)
         transitions = mon.evaluate(results)
         open_alarms = mon.open_alarms()
         for r in results:
             log.info("check %s %s/%s: %s", r.check, r.status, r.severity, r.detail)
-        not_evaluated = sorted({r.check for r in results if r.detail.startswith("NOT_EVALUATED")}
-                               | ({"data_freshness"} if observations is None else set()))
+        # UNKNOWN = that check has no usable evidence in this run
+        not_evaluated = sorted({r.check for r in results if r.status == "UNKNOWN"})
         coverage_complete = not not_evaluated
         log.info("coverage %s; not evaluated: %s", "complete" if coverage_complete else "INCOMPLETE",
                  ",".join(not_evaluated) or "none")

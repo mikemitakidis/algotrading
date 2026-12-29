@@ -16,35 +16,28 @@
 | B3 | P2 | Read-only session (client id 15) | The M15.5 exposure reader works against the real portfolio snapshot | Exposure known; the LIVE account is not read | `HappyPath` exposure refresh |
 | B4 | P2 | Read-only | Client ids 15, 16 and 18 are free; no clash with other sessions | Both readers connect and disconnect cleanly | — |
 | B5 | P2 | Read-only | Market-data policy for the loop's quote checks (real-time or delayed) | Recorded; the loop's quote freshness check passes or blocks as designed | `D23LiveQuote` (loop tests) |
+| B6 | P2 | Read-only: `run_checks.py --broker-orders` (client id 17, `readonly=True`) with no working orders | The reader connects, `reqAllOpenOrders` completes on a read-only session, only the paper account is visible | `duplicate_orders_broker` = OK with 0 working orders; no order created or changed | `Reader`, `test_the_real_ib_insync_request` |
 | C1 | P3 | One supervised paper round trip (approved separately) | IBKR's accounting: closing `realizedPNL` includes both legs' commissions, and `reqPnL` `realizedPnL` equals their sum | Agreement within $1 (USD base); commission reports present; figures recorded | `ToleranceBound`, `test_after_the_fill_…` |
 | C2 | P3 | Observe `reqPnL` across the gateway's day boundary | `reqPnL` reset time | Reset time recorded; no execution falls between it and UTC midnight during regular hours | `test_reset_basis_mismatch_is_unknown` |
 | C3 | P3 | Gateway restart after C1 (approved separately) | Whether `reqExecutions` re-lists the day after a restart | Either the reader still proves the day, or it fails closed (`execution_disappeared_or_corrected`). Whichever happens is recorded; a fail-closed result keeps trading blocked for the rest of that day. | `test_gateway_restart_that_loses_the_day_blocks`, `RestartPersistence` |
 | C4 | P3 | Loop restart with a working paper order (approved separately) | No duplicate order at the real broker | One parent order (`orderRef` `M21L:`) | `Duplication` |
 | C5 | P3 | Throughout | The LIVE account is untouched | No LIVE port, session, read or order at any point; the LIVE holding is unchanged | `LiveIsolation` |
+| C7 | P3 | The same run while the C1 bracket is working, and again after it closes (approved separately) | Real `permId`, side, type and `orderRef` of each leg are enough to tell the legs apart; no order is left behind | OK while the bracket works (no false alarm); OK with 0 working orders after the close | `LegAwareCheck`, `WithTheRealLoop` |
+| C8 | P3 | Two or more loop cycles in an open session | The loop saves the state of the bars it really used | `data_freshness` evaluated (OK or ALARM), not UNKNOWN; a stopped loop turns it UNKNOWN within 32 minutes | `DataStates`, `LoopSavesItsData` |
 | C6 | P4 | Services installed disabled, then enabled under approval | Alarms fire on the real host | Heartbeat, gateway-down and risk-data-block alarms observed | `test_m21_paper_d_services.py` |
 
-## Open items before activation (recommendation, 29 Dec 2026; not built, not approved)
-Neither item is needed for the M21 code deployment (Gate A-2) or for phases P0–P3, which are supervised. Both must work
-before **P4** (unattended operation).
+## Monitoring sources (built offline 29 Dec 2026; not verified on the real gateway)
+Both gaps are closed in code. **Both must pass B6, C7 and C8 before P4** (unattended operation).
 
-**1. Broker-side duplicate monitoring.** Today: `duplicate_orders_broker` = UNKNOWN / NOT_EVALUATED (PR #39).
-- **Build:** a small read-only reader for the monitoring runner. It reuses the paper loop adapter's order view
-  (`reqAllOpenOrders` + `openTrades`, paper account only) on its own connection: `readonly=True`, port 4002, its own
-  client id. The runner passes the result to the existing `check_duplicate_orders`.
-- **The reader must label each order's leg (entry, take-profit, stop-loss).** The three orders of one normal bracket share
-  one `orderRef`, so without the leg the existing check raises a false duplicate alarm for every bracket.
-- **Rule:** no answer, an incomplete answer, or an order without a leg stays UNKNOWN and critical, never OK.
-- **Depends on:** PR #39 merged; B1 and B4 passed (account isolation, free client id); C1/C4 to prove it on a real bracket.
-- **When:** built and tested offline during P0–P2, checked against the real gateway in P3, mandatory for P4.
-
-**2. Source of WP5 observations (data freshness).** Today: UNKNOWN without `--observations`.
-- **Build:** the loop already judges its bars each cycle. It saves the per-symbol, per-timeframe state
-  (VALID / STALE / MISSING …) and the time with the cycle in its own journal. The runner reads the latest cycle, read-only.
-- **Rule:** a missing, unreadable or old record is UNKNOWN. No second market-data download, so the monitor reports
-  the data the loop actually used.
-- **Depends on:** PRs #38 and #39 merged. No broker connection and no new service.
-- **When:** built offline during P0–P2, observed in P3, mandatory for P4. The loop itself already refuses stale quotes
-  and stale risk data, so this is visibility, not the only safeguard.
+- **Broker-side duplicate orders.** The monitor reads the paper account's working orders over its own read-only
+  connection (port 4002, client id 17) and compares them with the loop journal **leg by leg**: the three orders of one
+  bracket share one `orderRef`, so equal references are normal and two orders for the same leg are not. It also alarms on
+  a working order of a finished trade, and on any order the journal does not know. Anything incomplete is UNKNOWN.
+- **Data freshness.** The loop saves the state of every bar each scan used in its own journal. The monitor judges the
+  newest record: missing, older than two cycles, or malformed is UNKNOWN.
+- **Expected and not a fault:** the loop does not scan while it is at its trade or daily entry limit, so data freshness
+  turns UNKNOWN (a warning, not critical) about half an hour later. A manual order in the paper account raises the critical
+  alarm, so keep that account free of manual orders during the unattended run.
 
 ## Recording results
 Post each phase's redacted output on Issue #3, with the commit and the exact commands. Never post account ids, credentials or the VPS address.
