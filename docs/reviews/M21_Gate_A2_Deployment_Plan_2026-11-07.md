@@ -136,7 +136,11 @@ Run the four read-only checks with the **read-only bundle launcher** below. It r
 2. **The precheck (`a2_precheck.sh`).**
 3. **The IBKR P0 inventory (`paper_p0_readonly.sh`).**
 4. **The gateway time-zone evidence (`paper_p0_timezone.py`)**, added on 29 Dec 2026 for acceptance test A1 (PR #41).
-   It is a separate file, so the three scripts reviewed at `b168829` are byte-identical.
+   It is a separate file, so it can be reviewed on its own.
+
+**Output rule (29 Dec 2026 review):** the bundle prints recognised values only (event names, timestamps, counts, fixed
+words, numbers). It no longer masks copies of log lines, command lines or settings. Tests:
+`test_m21_readonly_bundle_output.py`.
 
 The bundle prints `READ-ONLY CHECKS: OK` (exit 0) **only** when all four return 0. Any other result prints
 `READ-ONLY CHECKS: ATTENTION`, which is not a pass, with exit 3. A download or checksum failure gives exit 1 and runs
@@ -166,7 +170,7 @@ rc=$?; echo "readonly_launcher_exit=$rc"; exit "$rc" )
 ```
 
 It prints:
-- **Checkout:** HEAD, branch, modified and untracked files (names only), and the origin URL with credentials masked.
+- **Checkout:** HEAD, branch, modified and untracked files (names only), and whether the origin is the expected GitHub repository.
 - **Disk:** free space next to `data/`.
 - **Virtualenv:** package versions, `pip check`, a freeze hash, and whether `nobody` can use the venv.
 - **`.env`:** variable names; an allowlist of non-secret settings (`BROKER`, `IBKR_PORT`, `DATA_PROVIDER`,
@@ -372,7 +376,7 @@ The mock:
 | `a2_precheck.sh` | runs to completion; **0 of 8 fake secret values** appear in its output; read-only `systemctl` calls only. Two attention items are mock artefacts: the venv is a symlink there, so git lists it as untracked, and the mock venv has no `pip` | PASS |
 | `a2_alpaca_keys.sh` | **Refused, `.env` unchanged:** no terminal (as an automated session would run it), no approval, a live-style `AK…` key, mismatched secrets, the current key again, a live `ALPACA_BASE_URL`. **Valid keys:** exactly the two lines change, mode 600, backup made, **0 leaks** in the terminal transcript. The two Alpaca verifications need the network: here they **stopped with exit 3** as designed. **They have not run against Alpaca** | 7/7 |
 | `a2_dashboard_password.sh` | **Refused:** no session-key choice; no Google Authenticator secret; mismatched confirmation (`.env` unchanged). **Rotation:** the new bcrypt hash verifies the new password; plaintext removed; TOTP secret byte-identical; session key rotated (or kept with `=no`); no other line changed; the tool's in-repo backup moved out; dashboard restarted; **0 leaks** | 5/5 |
-| `paper_p0_readonly.sh` | runs to completion; `IbLoginId`/`IbPassword` printed only as `<set>`; **0 leaks**; read-only `systemctl` calls only | PASS |
+| `paper_p0_readonly.sh` | runs to completion; `IbLoginId`/`IbPassword` printed only as `<set>`; **0 leaks in this test** (a later review found one form that leaked; fixed 29 Dec 2026); read-only `systemctl` calls only | PASS |
 
 Credentials were typed into a pseudo-terminal only after each hidden prompt appeared, as a person would type them.
 
@@ -433,8 +437,8 @@ No temporary directory was left behind. The earlier batteries were re-run on the
 The launcher in §4 checks these six lines with `--strict` (paste them between `<<'SUMS'` and `SUMS`):
 
 ```
-0691641a3354d768bba6d42f01c0bef03f4cd823230a103d723fb163bb0c8263  a2_containment.sh
-bde3dbf3a28fcfe577bc8d92e0fd0dfd6c8f0ed084a4ad8f08e78a318eed4fbf  a2_precheck.sh
+8e64a183f8ec1cbe0e72f037cf24c3307666babcdb9ad7676ddbf2fef43f5233  a2_containment.sh
+a6dba4332bfe95ec6eb12f459dc0fc6d9b39c10da61b3c6d9ca63077a9e32b5a  a2_precheck.sh
 4d0b20dd76b52459761a2f8e38dd0facba69f6bb7e04b4ac5d3afcca01569645  a2_deploy.sh
 4bd4f7e2fb6432004922b73d73763b340d4bb1a0b6e7569156d762b302ea9121  a2_rollback_code.sh
 6d9237b7860f336efbb512cff333c379548f87a4feacb1880bcf092ec8173362  a2_alpaca_keys.sh
@@ -444,7 +448,7 @@ ab78a574209ad64d5e6da338410f40f7a752a74a12ad2574be16e0831ee22b62  a2_dashboard_p
 The read-only bundle also uses `paper_p0_readonly.sh` and `paper_p0_timezone.py`:
 
 ```
-16d44c737283d457181c5ad057c133d495910fee4fae5a104ef0f196bb176127  paper_p0_readonly.sh
+8017153e95e094d2f2a683d7ba0cc4bf10d3b1187840f00cf47211a652949889  paper_p0_readonly.sh
 7c2f44468d9fa1aaf28f31ec33dcd7c348f7dc4035210dde82330c56ad47b7b1  paper_p0_timezone.py
 ```
 

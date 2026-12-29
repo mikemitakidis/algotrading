@@ -30,16 +30,16 @@ try:
             continue
         names = {os.path.basename(w.strip("\"`;&|()" + chr(39))) for a in argv for w in a.split()}
         if names & {"main.py", "sync.sh"}:
-            hits.append("bot process: %s %s" % (d, " ".join(argv).strip()[:200]))
+            hits.append("bot process: pid %s names %s (command line not shown)" % (d, " and ".join(sorted(names & {"main.py", "sync.sh"}))))
     if str(me) not in pids or seen < 2:
         raise RuntimeError("process list unreadable")
 except Exception as e:
-    print("process scan FAILED: %r" % (e,)); sys.exit(2)
+    print("process scan FAILED: %s" % type(e).__name__); sys.exit(2)
 print("\n".join(hits) if hits else "processes: no main.py or sync.sh (%d checked)" % seen)
 sys.exit(3 if hits else 0)'
 echo "== VPS-C read-only containment check at $(date -u +%Y-%m-%dT%H:%M:%SZ), expected VPS commit ${EXPECT_HEAD:0:12}"
 P=$(python3 -I -c "$SCAN" 2>&1); rc=$?; echo "$P"
-KS=$(python3 -I -c 'import json; print(json.load(open("/opt/algo-trader/data/kill_switch.json")).get("active"))' 2>&1)
+KS=$(python3 -I -c 'import json; print(json.load(open("/opt/algo-trader/data/kill_switch.json")).get("active") is True)' 2>/dev/null || echo UNREADABLE)
 EN=$(systemctl is-enabled algo-trader.service 2>&1); AC=$(systemctl is-active algo-trader.service 2>&1)
 if systemd-analyze condition 'ConditionPathExists=/var/lib/algo-trader/ALLOW_BOT_START' >/dev/null 2>&1; then G=PASSES; else G=FALSE; fi
 if [ -e /var/lib/algo-trader/ALLOW_BOT_START ]; then AL=PRESENT; else AL=absent; fi

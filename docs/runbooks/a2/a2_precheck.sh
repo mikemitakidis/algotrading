@@ -27,7 +27,7 @@ cd "$APP" 2>/dev/null || { echo "STOP: $APP not found"; exit 2; }
 
 echo "== 1. checkout"
 HEAD=$(git rev-parse HEAD 2>&1); BR=$(git symbolic-ref -q --short HEAD || echo DETACHED)
-echo "head=${HEAD:0:12} branch=$BR last_move=$(git reflog -1 --date=iso --format='%gd %gs' 2>/dev/null | cut -c1-90 | mask)"
+echo "head=${HEAD:0:12} branch=$BR last_move=$(git reflog -1 --date=iso --format='%gd %gs' 2>/dev/null | grep -oE '^HEAD@\{[0-9: +-]+\} (reset|checkout|pull|commit|clone|merge|rebase)' || echo '<other>')"
 [ "$HEAD" = "$DEPLOYED" ] || att "the VPS checkout is not 015d2ce"
 case "$BR" in main|DETACHED) ;; *) att "the checkout is on branch '$BR' (A-2 expects main or a detached HEAD)";; esac
 NT=$(git status --porcelain --untracked-files=no | wc -l)
@@ -35,7 +35,7 @@ echo "modified tracked files: $NT"; [ "$NT" = 0 ] || { git status --porcelain --
 NU=$(git ls-files --others --exclude-standard | wc -l)
 echo "untracked, not ignored: $NU (names only)"; git ls-files --others --exclude-standard | head -40 | sed 's/^/    /' | mask
 [ "$NU" = 0 ] || att "untracked files: git refuses a checkout that would overwrite one of them (review the list)"
-echo "origin: $(git remote get-url origin 2>&1 | mask)"
+echo "origin: $(git remote get-url origin 2>/dev/null | grep -qE '^(https://([^/]*@)?github\.com/|git@github\.com:)mikemitakidis/algotrading(\.git)?/?$' && echo 'the expected GitHub repository' || echo '<other>')"
 git remote get-url origin 2>/dev/null | grep -qE '//[^/@]+@' && att "the origin URL embeds credentials (a token may be expired or exposed); the A-2 fetch needs none for this public repository"
 
 echo "== 2. disk"
@@ -68,7 +68,7 @@ stat -c '  .env mode=%a owner=%U size=%s mtime=%y' .env 2>&1
 [ "$(stat -c %a .env 2>/dev/null)" = 600 ] || att ".env is not mode 600"
 for f in .env?*; do [ -e "$f" ] && stat -c '  %n mode=%a owner=%U' "$f"; done
 [ -d /root/algo-trader-env-backups ] && echo "  /root/algo-trader-env-backups: $(find /root/algo-trader-env-backups -maxdepth 1 -type f | wc -l) file(s), dir mode $(stat -c %a /root/algo-trader-env-backups)"
-ENVOUT=$("$PY" -I - "$APP/.env" <<'PY' 2>&1 | mask
+ENVOUT=$("$PY" -I - "$APP/.env" <<'PY' 2>/dev/null | mask
 import re, sys
 SHOW = {"BROKER", "IBKR_HOST", "IBKR_PORT", "IBKR_LIVE_PORT", "IBKR_LIVE_CONFIRMED", "DATA_PROVIDER", "DASHBOARD_ENV",
         "DASHBOARD_BIND_HOST", "DASHBOARD_PORT", "DASHBOARD_ACCEPT_PLAINTEXT_EXPOSURE", "TELEGRAM_ENABLED",
@@ -77,6 +77,9 @@ SHOW = {"BROKER", "IBKR_HOST", "IBKR_PORT", "IBKR_LIVE_PORT", "IBKR_LIVE_CONFIRM
         "FOCUS_SIZE", "SCAN_INTERVAL_SECS", "SIGNALS_DB_PATH", "PAPER_LIFECYCLES_DB_PATH", "ETORO_LIVE_ENABLED",
         "ETORO_ROUTING_LIVE_ENABLED"}
 EXPECT = {"ALPACA_BASE_URL": "https://paper-api.alpaca.markets"}
+SAFE = (r"-?\d{1,9}(\.\d{1,6})?%?|true|false|yes|no|on|off|none|127\.0\.0\.1|0\.0\.0\.0|localhost|paper|live|shadow|ibkr|ibkr_paper"
+        r"|ibkr_live|etoro|etoro_paper|etoro_real|alpaca|yfinance|production|development|staging|observe|alert|alert_only|restart|disabled|enabled"
+        r"|(/opt/algo-trader/)?data/[a-z_]{1,40}\.db")
 REQUIRED = ("ALPACA_KEY", "ALPACA_SECRET", "ALPACA_BASE_URL", "DASHBOARD_PASSWORD_HASH", "DASHBOARD_TOTP_SECRET",
             "DASHBOARD_SECRET_KEY")
 vals, count = {}, {}
@@ -96,7 +99,7 @@ att = []
 for k in sorted(vals):
     v = vals[k]
     if k in SHOW or k.startswith("RISK_"):
-        shown = v
+        shown = v if re.fullmatch(SAFE, v, re.A | re.I) else ("<set, not shown>" if v else "<empty>")
     elif k in EXPECT:
         shown = "<matches expected>" if v == EXPECT[k] else "<DIFFERS from expected>"
         if v != EXPECT[k]: att.append("%s is not the expected paper URL" % k)
@@ -138,7 +141,7 @@ ERRN=$(tail -n 2000 "$APP/logs/dashboard.systemd.err" 2>/dev/null | grep -c Trac
 echo "  dashboard.systemd.err: $(stat -c %s "$APP/logs/dashboard.systemd.err" 2>/dev/null || echo 0) bytes, Traceback lines in the last 2000: $ERRN"
 
 echo "== 6. kill switch, bot unit and processes (the full check is a2_containment.sh)"
-"$PY" -I -c 'import json, sys; s = json.load(open(sys.argv[1])); print("  kill_switch active=%s reason=%s" % (s.get("active"), str(s.get("reason"))[:80]))' "$APP/data/kill_switch.json" 2>&1
+"$PY" -I -c 'import json, sys; s = json.load(open(sys.argv[1])); print("  kill_switch active=%s reason=%s" % (s.get("active") is True, "<set, not shown>" if s.get("reason") else "<empty>"))' "$APP/data/kill_switch.json" 2>/dev/null || echo "  kill_switch: unreadable"
 [ "$("$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("active"))' "$APP/data/kill_switch.json" 2>/dev/null)" = True ] || att "the kill switch is not active"
 [ "$(systemctl is-enabled algo-trader.service 2>/dev/null)/$(systemctl is-active algo-trader.service 2>/dev/null)" = disabled/inactive ] || att "the bot unit is not disabled/inactive"
 

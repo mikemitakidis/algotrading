@@ -205,7 +205,8 @@ never places an order. Order-placing steps are run by the operator.
 `bash paper_p0_readonly.sh` (root; sha256 in §9). It reports:
 - gateway unit and processes;
 - IBC start-script variables and allowlisted config keys (credentials as `<set>`/`<empty>` only);
-- gateway log pattern counts and lifecycle (masked);
+- gateway log event counts and the last 25 recognised events (event names and timestamps only; log text, command
+  arguments and unrecognised values are never printed);
 - IBKR listeners;
 - the `.env` IBKR settings (account match yes/no, never the id);
 - the broker policy lanes and caps;
@@ -455,7 +456,7 @@ task; the blockers map onto existing ones.
 ## 9. Script checksums
 
 ```
-16d44c737283d457181c5ad057c133d495910fee4fae5a104ef0f196bb176127  paper_p0_readonly.sh
+8017153e95e094d2f2a683d7ba0cc4bf10d3b1187840f00cf47211a652949889  paper_p0_readonly.sh
 7c2f44468d9fa1aaf28f31ec33dcd7c348f7dc4035210dde82330c56ad47b7b1  paper_p0_timezone.py
 ```
 

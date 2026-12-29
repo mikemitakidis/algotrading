@@ -10457,6 +10457,8 @@ class G10_Hygiene(unittest.TestCase):
             # P0 gateway time-zone evidence (acceptance test A1) and its tests.
             "docs/runbooks/paper/paper_p0_timezone.py",
             "test_m21_paper_p0_timezone.py",
+            # Read-only VPS bundle: output allowlist tests.
+            "test_m21_readonly_bundle_output.py",
             "docs/NEXT_WORK_REGISTER.md",
             # M18 recovery-scope artifacts (this branch reconstructs
             # M18 from transcripts; these document/support that effort).

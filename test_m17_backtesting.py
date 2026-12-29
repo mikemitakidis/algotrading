@@ -4290,6 +4290,8 @@ class G10_Hygiene(unittest.TestCase):
             # P0 gateway time-zone evidence (acceptance test A1) and its tests.
             "docs/runbooks/paper/paper_p0_timezone.py",
             "test_m21_paper_p0_timezone.py",
+            # Read-only VPS bundle: output allowlist tests.
+            "test_m21_readonly_bundle_output.py",
             # pre-M19 docs/test-infra cleanup: repo-wide duplicate-class
             # hygiene guard + testing notes (operator-approved bump).
             "test_hygiene_suite.py",
