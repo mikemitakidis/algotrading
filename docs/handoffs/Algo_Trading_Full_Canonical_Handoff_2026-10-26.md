@@ -76,6 +76,8 @@ Build a sophisticated continuously learning trading research-and-execution platf
 - **C02:** audit, tests, check and routing restriction built, in review. The restriction itself needs approval on the VPS.
 - Everything else keeps the status in section 4.
 
+**Manual PAPER login check: COMPLETE (29 December 2026).** Reported by the operator, screenshots reviewed by ChatGPT: signed in to Client Portal with the PAPER user, opened the paper portfolio, signed out. **Still pending, each under its own approval:** the VPS gateway login with the stored credentials, paper-account isolation (B1), real-time quotes (D-P-4). Next review: PR #44, approval A.
+
 **Next, in order:** approval A (diagnostic) → B (remove `pandas-ta`) → A-2.2 → A-2.3 and A-2.4 → C (gateway, by Thu 7 January) → merges and deployment (11 January) → journal, ledger, B6 → P3 with recovery drills → P4.
 
 ---
