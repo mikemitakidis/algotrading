@@ -318,6 +318,8 @@ class IsolationTool(unittest.TestCase):
             rc, out = self.go("check")
             self.assertEqual([l[11:] for l in out.splitlines() if "NOT MET" in l], [name + " keeps LIVE off"], line)
             self.assertNotIn("U0000009", out)
+        self.env("BROKER=IBKR_Paper\nIBKR_PORT=4002  # paper\nIBKR_LIVE_CONFIRMED=No\nETORO_LIVE_ENABLED='False'\n")
+        self.assertEqual(self.go("check")[0], 0)                                                  # harmless spellings are not faults
         self.env("BROKER=paper\n")
         self.assertEqual(self.go("check", env={"IBKR_LIVE_CONFIRMED": "yes"})[0], 1)              # the process's own environment counts
         def changed(*path, value):
@@ -337,12 +339,13 @@ class IsolationTool(unittest.TestCase):
             self.store(p)
             self.assertEqual(self.go("check")[0], 1, p)
         self.store(good)
-        for kw in (dict(ports=(4001,)), dict(ports=(7496, 22)), dict(ports=lambda: 1 / 0), dict(health=lambda: {"mode": "live", "expected_port": 4001}),
+        for kw in (dict(ports=(4001,)), dict(ports=(7496, 22)), dict(ports=lambda: 1 / 0), dict(health=lambda: {"mode": "live", "expected_port": 4002}),
                    dict(health=lambda: {"mode": "paper", "expected_port": 4001}), dict(health=lambda: None), dict(health=lambda: 1 / 0)):
             self.assertEqual(self.go("check", **kw)[0], 1, kw)
         self.assertEqual(self.go("check")[0], 0)
         (self.app / ".env").unlink()
-        self.assertEqual(self.go("check")[0], 1)
+        rc, out = self.go("check")
+        self.assertEqual((rc, out.count("NOT MET")), (1, 1 + len(ISO.ENV_RULES)), out)            # an unreadable file proves nothing
         self.env("BROKER=paper\n")
         self.db.unlink()
         self.assertEqual(self.go("check")[0], 1)
