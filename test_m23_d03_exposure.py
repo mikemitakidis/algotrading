@@ -16,6 +16,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from research.portfolio import exposure as X  # noqa: E402
+from research.portfolio.combine import BY_HAND, NO_STRATEGY, combine  # noqa: E402
 from research.portfolio.exposure import BREACH, OK, UNKNOWN, Item, Limits  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
@@ -191,12 +192,113 @@ class NotKnown(unittest.TestCase):
             rep([pos("AAA", 0.05)], closes=pd.concat([CLOSES, CLOSES.tail(1)]))
 
 
+def held(symbol="AAA", qty=10.0, side="long", mark=50.0, **kw):
+    return dict(dict(symbol=symbol, side=side, qty=qty, mark_price=mark, currency="USD", exposure_usd=(qty if side == "long" else -qty) * mark), **kw)
+
+
+def trade(symbol="AAA", qty=10.0, state="OPEN", strategy="trend", direction="long"):
+    return dict(client_ref="r", symbol=symbol, qty=qty, state=state, strategy_id=strategy, direction=direction)
+
+
+def order(symbol="AAA", side="sell", qty=10.0, **kw):
+    return dict(dict(symbol=symbol, side=side, qty=qty, filled=0.0, price=45.0, currency="USD"), **kw)
+
+
+class Combine(unittest.TestCase):
+    def one(self, pos=(), orders=(), trades=()):
+        return combine(dict(ib=pos), dict(ib=orders), dict(ib=trades))
+
+    def short(self, items):
+        return sorted((i.strategy, i.symbol, i.qty, i.is_order) for i in items)
+
+    def rep(self, items):
+        return rep(items)
+
+    def test_the_same_position_is_not_counted_twice(self):
+        items, said = self.one([held()], [], [trade()])
+        self.assertEqual((self.short(items), said), ([("trend", "AAA", 10.0, False)], []))
+        self.assertAlmostEqual(self.rep(items)["gross"], 0.05)
+
+    def test_two_strategies_and_a_part_bought_by_hand(self):
+        items, said = self.one([held(qty=10.0)], [], [trade(qty=4.0), trade(qty=3.0, strategy="breakout")])
+        self.assertEqual((self.short(items), said), ([("breakout", "AAA", 3.0, False), (BY_HAND, "AAA", 3.0, False), ("trend", "AAA", 4.0, False)], []))
+        items, said = self.one([held("IND", 2.0, "short")])
+        self.assertEqual((self.short(items), said), ([(BY_HAND, "IND", -2.0, False)], []))
+        self.assertEqual(self.one([held()], [], [trade(strategy=None)])[0][0].strategy, NO_STRATEGY)
+
+    def test_contradictions_are_unknown_not_guessed(self):
+        for pos, tr in (([], [trade()]), ([held(qty=5.0)], [trade(qty=10.0)]), ([held(side="short")], [trade()]), ([held()], [trade(direction="short")])):
+            items, said = self.one(pos, [], tr)
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("our journal holds", said[0])
+            r = self.rep(items)
+            self.assertEqual(r["status"], UNKNOWN)
+            self.assertAlmostEqual(r["gross"], sum(p["qty"] for p in pos) * 50 / 10000)                              # the broker's amount still counts
+        for state in ("NEEDS_REVIEW", None, "a new state"):
+            items, said = self.one([held()], [], [trade(), trade("IND", 1.0, state)])
+            self.assertEqual((self.rep(items)["status"], "needs review" in said[0]), (UNKNOWN, True))
+        for state in ("CLOSED", "REJECTED", "NOT_SUBMITTED", "PENDING_SUBMIT", "SUBMITTED"):
+            self.assertEqual(self.one([held()], [], [trade(), trade("IND", 1.0, state)])[1], [])
+
+    def test_every_state_of_the_loop_is_known_here(self):
+        import re
+        src = (REPO / "bot/paper_loop_d2/journal.py").read_text()
+        doc = set(re.findall(r"\b(PENDING_SUBMIT|SUBMITTED|OPEN|CLOSED|REJECTED|NOT_SUBMITTED|NEEDS_REVIEW|CANCELLED|EXPIRED)\b", src))
+        from research.portfolio import combine as K
+        self.assertEqual(doc - {*K.WAITING, *K.HELD, *K.CLEAR}, {"NEEDS_REVIEW"})
+
+    def test_what_cannot_be_read(self):
+        for pos, od, tr, word in ((None, [], [], "positions cannot be read"), ([], None, [], "open orders cannot be read")):
+            items, said = self.one(pos, od, tr)
+            self.assertEqual((self.rep(items)["status"], any(word in x for x in said)), (UNKNOWN, True))
+        items, said = self.one([held()], [], None)                                                                   # the amount is known, only the reason is not
+        self.assertEqual((self.short(items), self.rep(items)["status"], len(said)), ([(NO_STRATEGY, "AAA", 10.0, False)], OK, 1))
+        self.assertEqual(self.rep(combine({}, {}, {})[0])["status"], UNKNOWN)
+        self.assertEqual(self.rep(combine(dict(ib=[]), {}, dict(ib=[]))[0])["status"], UNKNOWN)                       # orders were not asked for
+        self.assertEqual(self.rep(combine(dict(ib=[]), dict(ib=[], etoro=[]), dict(ib=[], etoro=[]))[0])["status"], UNKNOWN)   # a second broker without positions
+        self.assertEqual(self.rep(self.one()[0])["status"], OK)
+        items, _ = self.one(None, [], [trade()])
+        self.assertEqual(len(items), 1)
+
+    def test_incomplete_rows(self):
+        for bad in (dict(symbol=None), dict(side=None), dict(qty=0.0), dict(qty=-1.0), dict(qty=None), dict(qty=True, exposure_usd=None), dict(mark_price=None), dict(mark_price=float("nan")), dict(currency=None), dict(exposure_usd=900.0)):
+            self.assertEqual(self.rep(self.one([dict(held(), **bad)])[0])["status"], UNKNOWN, bad)
+        self.assertEqual(self.rep(self.one([held(exposure_usd=None)])[0])["status"], OK)
+        self.assertEqual(self.rep(self.one([held(), held()])[0])["status"], UNKNOWN)
+        for bad in (dict(symbol=""), dict(side="?"), dict(qty=None), dict(filled=None), dict(filled=11.0), dict(filled=-1.0), dict(qty=0.0)):
+            self.assertEqual(self.rep(self.one([held()], [order(**bad)])[0])["status"], UNKNOWN, bad)
+        for lost in (dict(price=None), dict(price=0.0), dict(currency=None)):
+            items, said = self.one([], [order("IND", "buy", **lost)])
+            self.assertEqual((self.rep(items)["status"], said), (UNKNOWN, ["ib: an order is incomplete (IND)"]))
+        i = self.one([held()], [order(price=None, currency=None)])[0][1]
+        self.assertEqual((i.price, i.currency), (50.0, "USD"))                                                        # a market order: the price of the position
+
+    def test_stop_and_target_can_only_fill_once(self):
+        both = [order(price=45.0, group="oca1"), order(price=60.0, group="oca1")]
+        items, said = self.one([held()], both, [trade()])
+        self.assertEqual(([i.price for i in items if i.is_order], said), ([60.0], []))
+        self.assertAlmostEqual(self.rep(items)["symbols"]["AAA"], 0.05)
+        self.assertEqual(sum(i.is_order for i in self.one([held()], [order(), order()], [trade()])[0]), 2)              # without a group both could fill
+        self.assertEqual(sum(i.is_order for i in self.one([held()], [order(group="g"), order(side="buy", group="g")], [trade()])[0]), 2)
+        part = self.one([held()], [order("IND", "buy", 10.0, filled=4.0)])[0]
+        self.assertEqual([i.qty for i in part if i.is_order], [6.0])
+        self.assertEqual(len(self.one([held()], [order(filled=10.0)])[0]), 1)
+
+    def test_two_brokers_one_company(self):
+        items, said = combine(dict(ib=[held()], etoro=[held(qty=6.0)]), dict(ib=[], etoro=[]), dict(ib=[trade()], etoro=[trade(qty=6.0, strategy="copy")]))
+        self.assertEqual(said, [])
+        r = self.rep(items)
+        self.assertAlmostEqual(r["symbols"]["AAA"], 0.08)
+        self.assertEqual({k: round(v, 6) for k, v in r["shares_by"]["strategy"].items()}, {"trend": 0.05, "copy": 0.03})
+
+
 class ShadowOnly(unittest.TestCase):
     def test_nothing_uses_it_and_it_can_do_nothing(self):
-        src = (REPO / "research/portfolio/exposure.py").read_text()
-        mods = {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}
-        self.assertEqual(mods, {"__future__", "math", "dataclasses", "datetime", "typing", "numpy", "pandas"})
-        self.assertNotRegex(src, r"open\(|write|environ|sqlite|connect")
+        for f, allowed in (("exposure", {"__future__", "math", "dataclasses", "datetime", "typing", "numpy", "pandas"}), ("combine", {"__future__", "math", "typing", "research.portfolio.exposure"})):
+            src = (REPO / ("research/portfolio/%s.py" % f)).read_text()
+            mods = {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}
+            self.assertEqual(mods, allowed)
+            self.assertNotRegex(src, r"open\(|write|environ|sqlite|connect")
         users = [p for r in ("bot", "tools", "dashboard") for p in (REPO / r).rglob("*.py") if "research.portfolio" in p.read_text(errors="replace")]
         self.assertEqual(users, [])
 
