@@ -10689,6 +10689,7 @@ class G10_Hygiene(unittest.TestCase):
             "test_m21_paper_f_monitoring_sources.py",
             "test_m21_paper_g_operations.py",
             "test_m21_paper_h_day_rule.py",
+            "test_m22_c02_paper_live_isolation.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
