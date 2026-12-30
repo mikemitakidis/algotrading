@@ -124,14 +124,6 @@ def evaluate(orders: Optional[Sequence[Mapping[str, Any]]], plan: Plan, first_op
                 text="average %.3f R after costs, lower 95%% limit %.3f R: %s" % (res["mean"], res["lower"], "above zero" if yes else "above zero is not shown"))
 
 
-def preregistration(registration: Mapping[str, Any], first_open: datetime):
-    """The same question for the research ledger (research/integrity). Its single evaluation needs an independently checked time stamp."""
-    from research.integrity.prereg import PreRegistration
-    return PreRegistration(family_id="ibkr-paper-loop", hypothesis_id="paper-mean-net-r", spec_digest=registration["digest"], metric="lower one-sided 95% limit of mean net R",
-                           comparator=">", threshold=float(registration["plan"]["better_than"]), min_effective_n=int(registration["plan"]["trades"]),
-                           forward_window_start_utc=first_open.isoformat(), analysis_plan=(__doc__ or "") + json.dumps(registration["plan"], sort_keys=True))
-
-
 def answer_once(result: Dict[str, Any], registration_digest: str, file: Path, now: datetime) -> Dict[str, Any]:
     """Write a final answer exactly once; later calls return the first one."""
     if file.exists():

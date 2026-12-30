@@ -898,22 +898,22 @@ class TheProfitQuestion(unittest.TestCase):
                 P.answer_once(first, "e" * 64, f, self.NOW)
 
     def test_it_fits_the_research_ledger_which_allows_one_evaluation(self):
-        from research.integrity.authority import Authority
-        from research.integrity.ledger import Hypothesis, Ledger, LedgerError
+        from research.integrity import paper_question as Q
         from research.integrity import prereg as I
+        from research.integrity.ledger import Hypothesis, Ledger, LedgerError
         reg = R.registration(RULE, P.Plan(), dict(commit="c"), CAL_DIGEST, date(2027, 1, 19))
-        p = P.preregistration(reg, self.OPEN)
-        self.assertEqual((p.min_effective_n, p.threshold, p.spec_digest), (200, 0.0, reg["digest"]))
-        self.assertNotEqual(p.digest, P.preregistration(R.registration(RULE, P.Plan(trades=201), dict(commit="c"), CAL_DIGEST, date(2027, 1, 19)), self.OPEN).digest)
         led = Ledger()
-        h = led.register_hypothesis(Hypothesis("ibkr-paper-loop", "s", "m", "f", "e", "a"))
-        from dataclasses import replace
-        d = I.register(led, replace(p, hypothesis_id=h))
+        h = led.register_hypothesis(Hypothesis(Q.FAMILY, "s", "m", "f", "e", "a"))
+        p = Q.preregistration(reg, self.OPEN, h)
+        self.assertEqual((p.min_effective_n, p.threshold, p.spec_digest, "commit c" in p.analysis_plan, '"order_usd": 5000.0' in p.analysis_plan), (200, 0.0, reg["digest"], True, True))
+        self.assertNotEqual(p.digest, Q.preregistration(R.registration(RULE, P.Plan(trades=201), dict(commit="c"), CAL_DIGEST, date(2027, 1, 19)), self.OPEN, h).digest)
+        with self.assertRaises(ValueError):
+            Q.preregistration(reg, self.OPEN.replace(tzinfo=None))
+        d = I.register(led, p)
         kw = dict(value=0.1, effective_n=200, data_first_ts_utc=self.OPEN.isoformat(), data_digest="x")
         self.assertFalse(I.evaluate_once(led, d, **kw).passed)                                                                # without an independent time stamp it can never pass
         with self.assertRaises(LedgerError):
             I.evaluate_once(led, d, **kw)
-        self.assertTrue(Authority)
 
 
 if __name__ == "__main__":
