@@ -159,7 +159,8 @@ class Correction(unittest.TestCase):
         exe(self.bin / "tar", '/usr/bin/tar "$@"; rc=$?; T=$2/lib/%s/site-packages; case "$*" in %s) %s;; esac; exit $rc' % (self.site.parent.name, when, action))
 
     def test_a_trial_restore_with_another_mode_or_a_missing_folder_mode_stops_it(self):
-        for action in ('chmod 600 "$T/pandas_ta/data.py"', 'chmod 700 "$T/pandas_ta"', 'touch -d 2001-01-01 "$T/pandas_ta/data.py"'):
+        for action in ('chmod 600 "$T/pandas_ta/data.py"', 'chmod 700 "$T/pandas_ta"', 'touch -d 2001-01-01 "$T/pandas_ta/data.py"',
+                       'touch -d 2001-01-01 "$T/pandas_ta"'):
             self.tar_that("*-xpf*", action)
             self.refused("trial restore did not reproduce")
             shutil.rmtree(self.store)
@@ -167,7 +168,7 @@ class Correction(unittest.TestCase):
     def test_a_rollback_that_differs_is_reported(self):
         self.assertEqual(self.remove("apply")[0], 0)
         folder = next(self.store.iterdir())
-        for action in ('echo x >> "$T/pandas_ta/data.py"', 'chmod 700 "$T/pandas_ta"'):
+        for action in ('echo x >> "$T/pandas_ta/data.py"', 'chmod 700 "$T/pandas_ta"', 'touch -d 2001-01-01 "$T/pandas_ta"'):
             self.tar_that("*-xpf*", action)
             rc, out = self.remove("rollback", str(folder))
             self.assertEqual(rc, 3, out)
@@ -478,12 +479,15 @@ class GatewayEvidence(unittest.TestCase):
 # ─── the guarded start ──────────────────────────────────────────────────────
 class GatewayStart(unittest.TestCase):
     """A fake systemctl keeps the unit's state in files; `on_start` is the gateway's behaviour."""
+    PROCESSES = {"100": "/system.slice/ibgateway.service", "101": "/system.slice/ibgateway.service/child", "200": "/system.slice/other.service",
+                 "201": "/system.slice/ibgateway.service-x", "202": "/user.slice/system.slice/ibgateway.service", "203": "/"}
+
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.d = Path(t.name)
         d = self.d
-        for p in ("app/data", "ibc", "log", "s", "bin", "var"):
+        for p in ("app/data", "ibc", "log", "s", "bin", "var", "proc"):
             (d / p).mkdir(parents=True)
         (d / "app/data/kill_switch.json").write_text('{"active": true}')
         (d / "app/.env").write_text("BROKER=ibkr_paper\nIBKR_LIVE_CONFIRMED=\n")
@@ -491,8 +495,11 @@ class GatewayStart(unittest.TestCase):
         exe(d / "ibc/start.sh", "TRADING_MODE=paper\nIBC_INI=%s/ibc/config.paper.ini" % d)
         (d / "log/gw.log").write_text("Unrecognized Username or Password hunter2\n")
         self.on_start("echo active > $S/state; echo 4002 > $S/ports; echo 'Login has completed' >> $L")
+        for pid, group in self.PROCESSES.items():
+            (d / "proc" / pid).mkdir()
+            (d / "proc" / pid / "cgroup").write_text("9:name=systemd:/x\n0::%s\n" % group)
         s = P2
-        for a, b in (("APP=/opt/algo-trader", "APP=%s/app" % d), ("START=/opt/ibc/start_ibgateway.sh", "START=%s/ibc/start.sh" % d),
+        for a, b in (("PROC=/proc\n", "PROC=%s/proc\n" % d), ("APP=/opt/algo-trader", "APP=%s/app" % d), ("START=/opt/ibc/start_ibgateway.sh", "START=%s/ibc/start.sh" % d),
                      ("LOG=/var/log/ibgateway/ibgateway.log", "LOG=%s/log/gw.log" % d), ("WAIT=300; STEP=5; STEADY=30", "WAIT=4; STEP=0.2; STEADY=1"),
                      ("/var/lib/algo-trader/ALLOW_PAPER_LOOP", "%s/var/ALLOW_PAPER_LOOP" % d)):
             self.assertIn(a, s)
@@ -503,12 +510,17 @@ class GatewayStart(unittest.TestCase):
         (d / "s/state").write_text("failed\n")
         exe(d / "bin/id", "echo 0")
         exe(d / "bin/pgrep", "exit 0")
-        exe(d / "bin/ss", "[ -e %s/s/ports ] && for p in $(cat %s/s/ports); do echo \"LISTEN 0 50 127.0.0.1:$p 0.0.0.0:*\"; done; exit 0" % (d, d))
+        # An entry in `ports` is <port> (held by the gateway, process 100) or <port>:<pid>+<pid> or <port>: (no owner shown).
+        exe(d / "bin/ss", """S=%s/s; [ -e $S/ss_broken ] && exit 1; [ -e $S/ports ] || exit 0
+for e in $(cat $S/ports); do p=${e%%%%:*}; o=100; [ "$e" = "$p" ] || o=${e#*:}; u=; for x in ${o//+/ }; do u="$u,(\\"java\\",pid=$x,fd=9)"; done
+echo "LISTEN 0 50 127.0.0.1:$p 0.0.0.0:* ${u:+users:(${u#,})}"; done; echo 'LISTEN 0 5 [::]:14002 [::]:* users:(("x",pid=200,fd=1))'""" % d)
         exe(d / "bin/systemctl", """S=%s/s; L=%s/log/gw.log; echo "$*" >> $S/calls
 case "$*" in
   "is-enabled algo-trader.service") cat $S/bot 2>/dev/null || echo disabled;;
   "is-active algo-trader.service") echo inactive;;
-  "show algo-paper-loop.timer"*) echo inactive;;
+  "show algo-paper-loop.timer"*) cat $S/timer 2>/dev/null || echo inactive;;
+  "show ibgateway.service -p ControlGroup"*) cat $S/group 2>/dev/null || echo /system.slice/ibgateway.service;;
+  "show ibgateway.service -p InvocationID"*) cat $S/run 2>/dev/null || echo aaa;;
   "show ibgateway.service -p ActiveState"*) cat $S/state;;
   "show ibgateway.service -p NRestarts"*) cat $S/n 2>/dev/null || echo 0;;
   "start ibgateway.service") . $S/on_start;;
@@ -544,11 +556,13 @@ esac""" % (d, d))
         up = "echo active > $S/state; "
         for body, why in ((up + "echo 'IBC: Unrecognized Username or Password' >> $L; echo 4002 > $S/ports", "rejected the login"),
                           (up + "echo '4001 4002' > $S/ports", "a LIVE port opened"), (up + "echo 7496 > $S/ports", "a LIVE port opened"),
-                          (up + "echo 1 > $S/n", "ended or restarted"), ("echo failed > $S/state", "ended or restarted"),
+                          (up + "echo 1 > $S/n", "ended or restarted"), (up + "echo 7497 > $S/ports", "unexpected IBKR port"),
+                          (up + "echo '4002 7497' > $S/ports", "unexpected IBKR port"),
+                          (up + "echo 4002 > $S/ports; (sleep 0.6; echo bbb > $S/run) > /dev/null 2>&1 &", "ended or restarted"), ("echo failed > $S/state", "ended or restarted"),
                           (up, "not steadily open"), ("exit 1", "could not start")):
             with self.subTest(why=why, body=body):
                 [p.unlink() for p in (self.d / "log").glob("*.before-*")]          # same second, same name
-                for f in ("calls", "n", "ports"):
+                for f in ("calls", "n", "ports", "run"):
                     (self.d / "s" / f).unlink(missing_ok=True)
                 (self.d / "s/state").write_text("failed\n")
                 self.on_start(body)
@@ -557,6 +571,47 @@ esac""" % (d, d))
                 self.assertIn("STOPPED: ", out)
                 self.assertIn(why, out)
                 self.assertEqual((len(self.calls("start")), len(self.calls("stop"))), (1, 1))
+
+    def test_the_port_must_belong_to_the_service(self):
+        """BLOCKER #44-3. A listener is accepted only if every process that holds it is in the unit's control group."""
+        up = "echo active > $S/state; "
+        for ports, ok in (("4002", 1), ("4002:101", 1), ("4002:100+101", 1), ("4002:200", 0), ("4002:201", 0), ("4002:202", 0), ("4002:203", 0), ("4002:", 0),
+                          ("4002:999", 0), ("4002:100+200", 0), ("4002 4002:200", 0), ("4002:200 4002", 0)):
+            with self.subTest(ports=ports):
+                self.setUp()
+                self.on_start(up + "echo '%s' > $S/ports" % ports)
+                rc, out = self.go()
+                self.assertEqual(rc, 0 if ok else 3, out)
+                self.assertIn("belongs to the gateway service" if ok else "STOPPED: port 4002 is not proven to belong", out)
+                self.assertEqual(len(self.calls("stop")), 0 if ok else 1)
+        for group in ("", "/", "ibgateway.service"):
+            self.setUp()
+            (self.d / "s/group").write_text(group + "\n")
+            self.assertEqual(self.go()[0], 3, group)
+
+    def test_a_foreign_listener_that_stays_is_state_unknown(self):
+        self.on_start("echo active > $S/state; echo 4002:200 > $S/ports; touch $S/stays")
+        f = self.d / "bin/systemctl"
+        f.write_text(f.read_text().replace("rm -f $S/ports; }", "[ -e $S/stays ] || rm -f $S/ports; }"))
+        rc, out = self.go()
+        self.assertEqual(rc, 4, out)
+        self.assertIn("another program holds it", out)
+        self.assertEqual(self.go("stop")[0], 4)
+
+    def test_ports_that_cannot_be_read_are_never_closed_ports(self):
+        self.on_start("echo active > $S/state; echo 4002 > $S/ports; (sleep 0.6; touch $S/ss_broken) > /dev/null 2>&1 &")
+        rc, out = self.go()
+        self.assertEqual(rc, 4, out)
+        self.assertIn("STATE UNKNOWN: the open ports could not be read", out)
+        self.assertEqual(self.go("stop")[0], 4)
+
+    def test_a_start_that_systemd_does_not_identify_is_stopped(self):
+        (self.d / "s/run").write_text("\n")
+        rc, out = self.go()
+        self.assertEqual((rc, "did not identify this start" in out), (3, True), out)
+
+    def test_a_running_verdict_never_claims_the_account(self):
+        self.assertIn("does not prove which account is signed in", self.go()[1])
 
     def test_a_rejection_after_the_port_opened_is_still_caught(self):
         self.on_start("echo active > $S/state; echo 4002 > $S/ports; (sleep 0.6; echo 'Login failed' >> $L) > /dev/null 2>&1 &")
@@ -581,7 +636,8 @@ esac""" % (d, d))
     def test_refusals_change_nothing(self):
         cases = ("bot is disabled", "kill switch", "paper loop", "not set to live", "TradingMode=paper", "TradingMode=paper", "TradingMode=paper",
                  "API port", "LIVE setting", "LIVE setting", "LIVE setting", "LIVE setting", "no LIVE port", "virtual display", "no LIVE port",
-                 "is installed (C0)", "will not restart the gateway (C1)", "is installed (C0)", "will not restart the gateway (C1)")
+                 "is installed (C0)", "will not restart the gateway (C1)", "is installed (C0)", "will not restart the gateway (C1)",
+                 "no paper port", "no paper port", "no paper port", "no paper port", "paper loop", "paper loop")
         for i, why in enumerate(cases):
             self.setUp()
             self.apply_case(i)
@@ -603,7 +659,9 @@ esac""" % (d, d))
          lambda: (d / "app/.env").write_text("export IBKR_LIVE_CONFIRMED='yes'\n"), lambda: (d / "app/.env").write_text("IBKR_LIVE_ACCOUNT=U1\n"),
          lambda: (d / "app/.env").unlink(), lambda: (d / "s/ports").write_text("4001\n"), lambda: exe(d / "bin/pgrep", "exit 1"),
          lambda: exe(d / "bin/ss", "exit 1"), lambda: (d / "s/not_installed").write_text(""), lambda: (d / "s/not_excluded").write_text(""),
-         lambda: (d / "paper_gateway_install_check.py").unlink(), lambda: (d / "gateway_update_exclusion.sh").unlink()][i]()
+         lambda: (d / "paper_gateway_install_check.py").unlink(), lambda: (d / "gateway_update_exclusion.sh").unlink(),
+         lambda: (d / "s/ports").write_text("4002:200\n"), lambda: (d / "s/ports").write_text("4002\n"), lambda: (d / "s/ports").write_text("7497:\n"),
+         lambda: (d / "s/ss_broken").write_text(""), lambda: (d / "s/timer").write_text("\n"), lambda: (d / "s/timer").write_text("active\n")][i]()
 
     def test_approval_login_and_state_are_required(self):
         for env, why in ((dict(P2_APPROVAL_REF=""), "approval"), (dict(PAPER_LOGIN_TESTED=""), "PAPER user first")):
@@ -624,7 +682,9 @@ class GatewayInstallation(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.d = Path(t.name).resolve()
         self.m = load(RUN / "paper" / "paper_gateway_install_check.py")
-        self.show, self.xvfb, self.home = "User=\nEnvironment=\n", "/usr/bin/Xvfb", self.d / "root"
+        self.xvfb, self.home, self.systemctl = "/usr/bin/Xvfb", self.d / "root", None
+        self.unit = dict(LoadState="loaded", NeedDaemonReload="no", User="root", DynamicUser="no", RootDirectory="", RootImage="", Environment="DISPLAY=:99",
+                         ExecStart="{ path=%s/ibc/start_ibgateway.sh ; argv[]=%s/ibc/start_ibgateway.sh ; ignore_errors=no ; pid=0 }" % (self.d, self.d))
         for p in ("root/Jts", "ibc/scripts", "log", "java/bin"):
             (self.d / p).mkdir(parents=True)
         self.start("~/Jts")
@@ -652,8 +712,10 @@ class GatewayInstallation(unittest.TestCase):
 
     def go(self):
         o = io.StringIO()
-        with mock.patch.object(self.m, "run", lambda *a: self.show), mock.patch.object(self.m.os, "geteuid", lambda: 0), redirect_stdout(o):
-            rc = self.m.main(str(self.d / "ibc"), str(self.d / "log"), str(self.home), (str(self.d),), lambda n: self.xvfb)
+        (self.d / "s_out").write_text("".join("%s=%s\n" % kv for kv in self.unit.items()))
+        exe(self.d / "sbin/systemctl", self.systemctl or 'echo "$*" > %s/s_args; cat %s/s_out' % (self.d, self.d))
+        with mock.patch.dict(os.environ, PATH="%s/sbin:%s" % (self.d, os.environ["PATH"])), mock.patch.object(self.m.os, "geteuid", lambda: 0), redirect_stdout(o):
+            rc = self.m.cli(str(self.d / "ibc"), str(self.d / "log"), str(self.home), (str(self.d),), lambda n: self.xvfb)
         for s in SECRETS + (self.d.name,):
             self.assertNotIn(s, o.getvalue())
         return rc, o.getvalue()
@@ -697,13 +759,78 @@ class GatewayInstallation(unittest.TestCase):
         self.start("%s/opt/ibgateway/$(true)" % self.d)
         self.missing("program path understood", "gateway program of that version", "gateway settings folder")
 
-    def test_home_given_to_the_service(self):
-        self.program("srv/Jts/ibgateway/1037")
-        self.show = 'User=root\nEnvironment="HOME=%s/srv" SECRET=hunter2\n' % self.d
+    def incomplete(self, why):
+        rc, out = self.go()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("GATEWAY INSTALLATION: INCOMPLETE: " + why, out)
+        self.assertNotIn("INSTALLATION: READY", out)
+
+    def test_a_service_that_cannot_be_read_is_never_ready(self):
+        """BLOCKER #44-2: everything is installed, and only systemd's answer is missing or wrong."""
+        self.program("root/Jts/ibgateway/1037")
         self.assertEqual(self.go()[0], 0)
-        self.show = "User=somebodysname\nEnvironment=\n"
-        out = self.missing("the service runs as root", "gateway program of that version")
-        self.assertNotIn("somebodysname", out)
+        self.assertRegex((self.d / "s_args").read_text(), r"^show ibgateway\.service --property=LoadState .*--property=ExecStart$")
+        cat = "cat %s/s_out" % self.d
+        for body, why in (("exit 1", "systemctl show failed"), (cat + "; exit 1", "systemctl show failed"), ("exit 0", "systemctl did not report: LoadState"),
+                          ("echo hunter2", "systemctl gave an answer"), (cat + "; echo User=root", "systemctl gave an answer"), (cat + "; echo", "systemctl gave an answer")):
+            self.systemctl = body
+            with self.subTest(body=body):
+                self.incomplete(why)
+        self.systemctl = None
+        for k in ("LoadState", "NeedDaemonReload", "User", "DynamicUser", "RootDirectory", "RootImage", "Environment"):
+            v = self.unit.pop(k)
+            with self.subTest(left_out=k):
+                self.incomplete("systemctl did not report: " + k)
+            self.unit[k] = v
+        self.unit["LoadState"] = "not-found"                                 # systemctl answers with exit 0 and an empty User=
+        self.incomplete("systemd has not loaded the service")
+        self.unit["LoadState"] = "loaded"
+        with mock.patch.object(self.m.subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 30)):
+            self.incomplete("systemctl could not be run")
+        with mock.patch.object(self.m.subprocess, "run", side_effect=FileNotFoundError):
+            self.incomplete("systemctl could not be run")
+        with mock.patch.object(self.m.os, "walk", side_effect=OSError("hunter2")), mock.patch.object(self.m.os.path, "isdir", side_effect=OSError("hunter2")):
+            self.assertEqual(self.go()[0], 2)
+        self.home = self.d / "nowhere"
+        self.incomplete("root's home folder was not found")
+
+    def test_a_service_that_is_not_this_gateway_as_root_is_not_ready(self):
+        self.program("root/Jts/ibgateway/1037")
+        for k, v, what in (("User", "somebodysname", "the service runs as root"), ("User", "1000", "the service runs as root"), ("DynamicUser", "yes", "the service runs as root"),
+                           ("NeedDaemonReload", "yes", "the loaded service is the one on disk"), ("RootDirectory", "/srv/x", "the service sees the normal file system"),
+                           ("RootImage", "/x.img", "the service sees the normal file system"), ("ExecStart", "{ path=/bin/true ; argv[]=/bin/true }", "the service runs the start script"),
+                           ("ExecStart", "", "the service runs the start script"), ("ExecStart", self.unit["ExecStart"] + "\nExecStart={ path=/bin/true ; }", "the service runs the start script")):
+            old = self.unit[k]
+            self.unit[k] = v
+            with self.subTest(k=k, v=v):
+                self.assertNotIn("somebodysname", self.missing(what))
+            self.unit[k] = old
+        del self.unit["ExecStart"]                                           # systemd leaves out an empty list
+        self.missing("the service runs the start script")
+
+    def test_home_is_the_one_the_service_has(self):
+        program, nowhere = "gateway program of that version", self.d / "srv"
+        self.program("srv/Jts/ibgateway/1037")
+        self.start("$HOME/Jts")
+        self.missing(program)                                                # root's own folder has none
+        self.unit["Environment"] = 'DISPLAY=:99 "HOME=%s" SECRET=hunter2' % nowhere
+        self.assertEqual(self.go()[0], 0)
+        self.unit["Environment"] = "MYHOME=%s" % nowhere
+        self.missing(program)
+        self.unit["Environment"] = ""
+        self.start("$HOME/Jts", launch="x\nHOME=%s\nibcstart" % nowhere)      # set by the script itself
+        self.assertEqual(self.go()[0], 0)
+        self.start("$HOME/Jts", launch="x\nHOME=$(hunter2)\nibcstart")
+        self.assertEqual(self.go()[0], 3)
+        self.program("root/Jts/ibgateway/1037")
+        self.start("$HOME/Jts")
+        self.assertEqual(self.go()[0], 0)
+        self.unit["User"] = ""                                               # then systemd sets no HOME: $HOME is empty, ~ is root's folder
+        self.assertEqual(self.go()[0], 3)
+        self.start("~/Jts")
+        self.assertEqual(self.go()[0], 0)
+        self.unit["User"], self.unit["EnvironmentFiles"] = "root", "/etc/x (ignore_errors=no)"
+        self.incomplete("the service reads an environment file")
 
     def test_java(self):
         p = self.program("root/Jts/ibgateway/1037", java=None)
@@ -741,6 +868,11 @@ class GatewayInstallation(unittest.TestCase):
 
 # ─── C1: automatic updates ──────────────────────────────────────────────────
 class UpdateExclusion(unittest.TestCase):
+    PROGRAM = """our $opt_c = '/etc/needrestart/needrestart.conf';
+\t\tmy $restart = !$nrconf{defno};
+\t\tforeach my $re (keys %{$nrconf{override_rc}}) {
+"""
+    SAME = "$nrconf{override_rc}{qr(^(?:ibgateway|algo-paper-loop|algo-paper-monitor)\\.service$)} = %d;\n"
     MAIN = """$nrconf{verbosity} = 1;
 #$nrconf{restart} = 'i';
 $nrconf{override_rc} = { qr(^dbus) => 0, qr(^gdm) => 0, qr(^systemd-logind) => 0, };
@@ -755,7 +887,8 @@ if(-d q(DROP)) { foreach my $fn (sort <DROP/*.conf>) { eval do { local(@ARGV, $/
         self.d = Path(t.name)
         (self.d / "conf.d").mkdir()
         (self.d / "main.conf").write_text(self.MAIN.replace("DROP", str(self.d / "conf.d")))
-        self.sh = (RUN / "paper" / "gateway_update_exclusion.sh").read_text().replace("MAIN=/etc/needrestart/needrestart.conf", "MAIN=%s/main.conf" % self.d) \
+        (self.d / "needrestart").write_text(self.PROGRAM)
+        self.sh = (RUN / "paper" / "gateway_update_exclusion.sh").read_text().replace("PROGRAM=/usr/sbin/needrestart", "PROGRAM=%s/needrestart" % self.d).replace("MAIN=/etc/needrestart/needrestart.conf", "MAIN=%s/main.conf" % self.d) \
             .replace("DROP=/etc/needrestart/conf.d", "DROP=%s/conf.d" % self.d).replace("install -o root -g root -m 0644", "install -m 0644")
         exe(self.d / "bin/id", "echo 0")
         self.file = self.d / "conf.d/90-algo-trader.conf"
@@ -774,8 +907,8 @@ if(-d q(DROP)) { foreach my $fn (sort <DROP/*.conf>) { eval do { local(@ARGV, $/
         rc, out = self.go("check")
         self.assertEqual(rc, 0)
         self.assertEqual(sorted(l.strip() for l in out.splitlines() if l.startswith("  ")),
-                         ["algo-paper-loop.service keep", "algo-paper-monitor.service keep", "algo-trader-dashboard.service restart",
-                          "algo-trader.service restart", "ibgateway.service keep", "ssh.service restart"])
+                         ["algo-paper-loop.service: keep", "algo-paper-monitor.service: keep", "algo-trader-dashboard.service: restart",
+                          "algo-trader.service: restart", "ibgateway.service: keep", "ssh.service: restart"])
         self.assertIn("ALREADY IN PLACE", self.go("apply")[1])
         self.assertEqual(self.go("remove")[0], 0)
         self.assertEqual((self.go("check")[0], list((self.d / "conf.d").iterdir())), (1, []))
@@ -788,6 +921,127 @@ if(-d q(DROP)) { foreach my $fn (sort <DROP/*.conf>) { eval do { local(@ARGV, $/
             rc, out = self.go("apply", sh)
             self.assertEqual((rc, self.file.exists()), (2, False), (line, out))
             self.assertIn("Nothing was changed", out)
+
+    def files(self):
+        return {p.name: p.read_text() for p in (self.d / "conf.d").iterdir()}
+
+    def test_every_competing_rule_is_refused_wherever_it_stands(self):
+        """BLOCKER #44-1: the complete configuration, in needrestart's own order, with the new file in its real position."""
+        rule = "$nrconf{override_rc}{qr(%s)} = 1;\n"
+        for text in (rule % r"^ibgateway\.service$", rule % "^ibgateway", rule % ".", rule % r"^algo-paper-loop\.service$", rule % "monitor", self.SAME % 1,
+                     "$nrconf{override_rc}{$_} = 1 for keys %{$nrconf{override_rc}};\n" + rule % "^algo-paper"):
+            for name in ("10-a.conf", "89-z.conf", "90-algo-trader.confx.conf", "99-existing.conf"):
+                with self.subTest(text=text, name=name):
+                    f = self.d / "conf.d" / name
+                    f.write_text(text)
+                    before = self.files()
+                    rc, out = self.go("apply")
+                    self.assertEqual((rc, self.files()), (2, before), out)
+                    self.assertEqual(self.go("check")[0], 1)
+                    f.unlink()
+
+    def test_check_sees_a_rule_that_is_added_after_the_exclusion(self):
+        self.assertEqual(self.go("apply")[0], 0)
+        f = self.d / "conf.d/99-later.conf"
+        for text, random in (("$nrconf{override_rc}{qr(^ibgateway)} = 1;\n", True), ("$nrconf{override_rc}{qr(^algo-paper-monitor)} = 1;\n", True),
+                             (self.SAME % 1, False), ("$nrconf{override_rc} = {};\n", False)):
+            f.write_text(text)
+            rc, out = self.go("check")
+            self.assertEqual(rc, 1, (text, out))
+            self.assertEqual("rules disagree" in out, random, out)
+            self.assertEqual(self.go("apply")[0], 2)
+        f.unlink()
+        self.assertEqual(self.go("check")[0], 0)
+
+    def test_a_later_file_that_replaces_all_rules_is_refused_before_anything_is_written(self):
+        (self.d / "conf.d/99-x.conf").write_text("$nrconf{override_rc} = { qr(^dbus) => 0 };\n")
+        rc, out = self.go("apply")
+        self.assertEqual((rc, self.file.exists()), (2, False), out)
+        self.assertIn("more or less than this one rule", out)
+        (self.d / "conf.d/99-x.conf").rename(self.d / "conf.d/10-x.conf")         # before ours it does no harm
+        self.assertEqual((self.go("apply")[0], self.go("check")[0]), (0, 0))
+
+    def test_agreeing_rules_and_a_general_default_are_kept(self):
+        (self.d / "conf.d/50-x.conf").write_text("$nrconf{override_rc}{qr(^ibgateway)} = 0;\n$nrconf{defno} = 1;\n")
+        self.assertEqual(self.go("check")[0], 1)                                 # a default is not an exclusion of this service
+        before = self.files()
+        self.assertEqual((self.go("apply")[0], self.go("check")[0], self.go("remove")[0]), (0, 0, 0))
+        self.assertEqual(self.files(), before)
+
+    def test_unreadable_or_doubtful_files_are_refused(self):
+        c = self.d / "conf.d"
+        for make in (lambda: (c / "50-x.conf").symlink_to("/nonexistent"), lambda: (c / "50-x.conf").mkdir(), lambda: os.mkfifo(c / "50-x.conf"),
+                     lambda: (c / "50-x.conf").write_text("die 1;\n"), lambda: (c / "50-x.conf").write_text("warn 1;\n"),
+                     lambda: (c / "50-x.conf").write_text("$nrconf{override_rc} = [];\n"), lambda: (c / "50-x.conf").write_text("$undeclared = 1;\n"),
+                     lambda: (self.d / "main.conf").write_text("$nrconf{restart} = 'a';\n"),                       # conf.d is not loaded at all
+                     lambda: (self.d / "main.conf").write_text(self.MAIN.replace("DROP", str(c)).replace("if(-d", "#if(-d")),
+                     lambda: (self.d / "main.conf").unlink(), lambda: (self.d / "needrestart").unlink(),
+                     lambda: (self.d / "needrestart").write_text(self.PROGRAM.replace("(keys", "(sort keys"))):
+            self.setUp()
+            c = self.d / "conf.d"
+            make()
+            for mode in ("check", "apply", "remove"):
+                rc, out = self.go(mode)
+                self.assertEqual((rc, self.file.exists()), (2, False), out)
+                self.assertIn("REFUSED", out)
+
+    def test_a_copy_that_behaves_differently_is_refused(self):
+        m = self.d / "main.conf"
+        m.write_text(m.read_text() + "$nrconf{note} = '%s/conf.d/x';\n" % self.d)          # depends on where the folder is
+        rc, out = self.go("apply")
+        self.assertEqual((rc, self.file.exists()), (2, False), out)
+        self.assertIn("a copy of the present configuration does not behave like the original", out)
+
+    def test_an_interruption_or_a_failed_result_takes_the_file_out_again(self):
+        a = 'AFTER=$(load "$DROP") && [ "$AFTER" = "$NEW" ]'
+        self.assertIn(a, self.sh)
+        for fault, why in (("kill -TERM $$; ", "interrupted"), ("echo x >> $FILE; ", "not as tested"), ("echo '# other text, same rules' >> $FILE; ", "not as tested"),
+                           ("echo '$nrconf{override_rc}{qr(^ssh)} = 0;' >> $FILE; ", "not as tested")):
+            rc, out = self.go("apply", self.sh.replace(a, fault + a))
+            self.assertEqual((rc, self.files()), (2, {}), out)
+            self.assertIn(why + "; the file was taken out again", out)
+        broken = "echo 'broken {' > $DROP/50-now.conf; "                          # somebody breaks the folder at that moment
+        rc, out = self.go("apply", self.sh.replace(a, broken + a))
+        self.assertEqual((rc, self.file.exists()), (3, False), out)
+        self.assertIn("STATE UNKNOWN", out)
+
+    def test_remove_proves_that_only_its_rule_went(self):
+        self.assertEqual(self.go("apply")[0], 0)
+        a = 'rm -f -- "$FILE"\n  AFTER='
+        self.assertIn(a, self.sh)
+        sh = self.sh.replace(a, 'rm -f -- "$FILE"; echo \'$nrconf{defno} = 1;\' > $DROP/50-now.conf\n  AFTER=')
+        rc, out = self.go("remove", sh)
+        self.assertEqual(rc, 3, out)
+
+    def test_no_temporary_file_stays_behind(self):
+        t = self.d / "tmp"
+        t.mkdir()
+        with mock.patch.dict(os.environ, TMPDIR=str(t)):
+            self.go("apply")
+            (self.d / "conf.d/99.conf").write_text(self.SAME % 1)
+            self.file.unlink()
+            self.go("apply")
+        self.assertEqual(list(t.iterdir()), [])
+
+    def test_the_real_program_decides_as_this_script_says(self):
+        """needrestart's own lines, if it is installed here: its order is random, so it is asked many times."""
+        real = Path("/usr/sbin/needrestart")
+        if not real.exists() or self.PROGRAM.splitlines()[2].strip() not in real.read_text():
+            self.skipTest("needrestart is not installed here")
+        t = real.read_text()
+        i = t.index("my $restart = !$nrconf{defno};")
+        rule = t[i:t.index("# ...but complain", i)]
+
+        def ask():
+            code = "our %nrconf = (override_rc => {}, defno => 0); my $self_unit = ''; my $rc; my $LOGPREF = ''; open my $h, '<', $ARGV[0]; my $c = do { local $/; <$h> }; " \
+                   "@ARGV = (); $c =~ s/verbosity\\} = 1/verbosity} = 0/; eval $c; die $@ if $@; $rc = 'ibgateway.service'; " + rule + " print $restart ? 1 : 0;"
+            return {subprocess.run(["perl", "-e", code, str(self.d / "main.conf")], capture_output=True, text=True).stdout for _ in range(40)}
+        self.assertEqual(ask(), {"1"})
+        self.assertEqual(self.go("apply")[0], 0)
+        self.assertEqual(ask(), {"0"})
+        (self.d / "conf.d/99-b.conf").write_text("$nrconf{override_rc}{qr(^ibgateway\\.service$)} = 1;\n")
+        self.assertEqual(ask(), {"0", "1"})                                      # random: this is why every rule must agree
+        self.assertEqual(self.go("check")[0], 1)
 
     def test_the_gateway_alone_is_not_enough(self):
         (self.d / "conf.d/10.conf").write_text("$nrconf{override_rc}{qr(^ibgateway)} = 0;\n")

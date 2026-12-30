@@ -1,6 +1,6 @@
 # Dependency conflict and gateway recovery: diagnostics, correction and procedure
 
-**Date:** 29 December 2026, revised after approval A. **Builds on:** PR #34 (`76179fa`), whose approved files are unchanged.
+**Date:** 29 December 2026, revised 30 December after ChatGPT's review of `4c15328`. **Builds on:** PR #34 (`76179fa`), whose approved files are unchanged.
 The reviewed diagnostic files (`a2_dependency_check.py`, `paper_gateway_evidence.py`, `capture.sh`) are also unchanged.
 
 | Step | What | Changes the VPS? | Status |
@@ -59,6 +59,9 @@ systemd and cron; whether a running process has loaded it; and whether an exact 
 **Rollback:** `a2_remove_pandas_ta.sh rollback <folder>` restores from the local archive, without the Internet or pip, and proves that every file and folder matches.
 Exit codes: 0 done, 2 nothing changed, 3 changed but not verified, or interrupted (it prints the exact undo command).
 
+**Corrected on 30 December:** folder times are now compared too. That showed that a rollback would have restored the folders with a new time; `tar` now
+restores it (`--delay-directory-restore`), before the removal in the trial and in a rollback.
+
 **Corrected since `b5245d0`, found in my own review:**
 - A rollback would have restored the files but recreated the package's 24 folders readable by root only. Folders are now archived and compared.
 - A library problem that already existed would have looked like damage from the removal. The import test now also runs first.
@@ -74,8 +77,14 @@ and 06:45:25; then a stop at **06:46:27 with no start**. Every unexplained resta
 **Exclusion (approval C1):** `docs/runbooks/paper/gateway_update_exclusion.sh check | apply | remove`
 - It writes one file, `/etc/needrestart/conf.d/90-algo-trader.conf`. **Security updates continue.** Only the automatic restart of `ibgateway`,
   `algo-paper-loop` and `algo-paper-monitor` stops. The loop matters too: an update could otherwise kill it in the middle of an order.
-- A syntax error in that folder would break `needrestart`, so the rule is loaded and tested first. It must change those three services and nothing else.
-- Tested with the real `needrestart` 3.6 on Ubuntu 24.04.
+- **Corrected on 30 December (review blocker 1).** ChatGPT asked for the complete configuration in the real order. Checking that showed more: `needrestart` goes
+  through its rules in **random** order and takes the first match. With one other rule that asks to restart the gateway, its own code gave 30 times "keep" and
+  30 times "restart" in 60 runs, while the old script said "excluded".
+  - A service now counts as excluded only if **every** matching rule says so.
+  - The complete configuration is loaded, with the new file in its real position among the others. The **only** difference must be this one rule.
+  - An unreadable, broken or doubtful file, or another version of the program, is a refusal. After writing, the result is loaded again; if it is not as
+    tested, the file is taken out and that is proven too.
+- Tested with the real `needrestart` 3.6 on Ubuntu 24.04, with 14 competing configurations.
 - **Consequence:** after an update the gateway keeps the old libraries until its next start. Restart it once a week, outside US hours.
 
 **Two risks of a start:**
@@ -87,6 +96,9 @@ and 06:45:25; then a stop at **06:46:27 with no start**. Every unexplained resta
 **First, approval C0 (read-only):** `docs/runbooks/paper/paper_gateway_install_check.py` follows IBC's own rules: both accepted places, program files, the options
 file for that place, Java, IBC, paper settings, log folder and display. If the program is in neither place, it searches the usual top folders. It ends with
 `GATEWAY INSTALLATION: READY` or a list of what is missing. **No reinstallation is proposed before this result.**
+**Corrected on 30 December (review blocker 2):** what systemd says about the service must be readable and complete, or the answer is INCOMPLETE. For a service that does
+not exist, `systemctl show` returns exit 0 and an empty `User=`, which the old check took for root. It now also requires: loaded from the present file, runs as root, runs the
+start script, normal file system, and a certain HOME.
 
 **Before the start:** C0 READY; C1 in place; the manual sign-in with the PAPER user (**done on 29 December**).
 **Then:** `docs/runbooks/paper/paper_p2_gateway.sh check` (read-only), and with the approval `… start`:
@@ -94,6 +106,9 @@ file for that place, Java, IBC, paper settings, log folder and display. If the p
   setting, no LIVE port is open, **and C0 and C1 both pass at that moment**.
 - It sets the old log aside (moved, not deleted), starts the service **once** and watches it for up to five minutes.
 - It **stops the gateway again** at the first rejected login, restart, LIVE port or timeout, and proves that it stopped.
+- **Corrected on 30 December (review blocker 3):** all four IBKR ports must be closed before the start. Afterwards every listener on 4002 must be a process of
+  `ibgateway.service` (its control group), otherwise the gateway is stopped. A failure to read the ports is never taken for "closed". A restart by somebody else is
+  noticed (each start has its own number). **An open port does not prove which account is signed in;** that is check B1.
 - It makes no API connection and places no order. Undo: `… stop`.
 
 **Acceptance in two parts, because the readers are not on the VPS yet:**
@@ -123,10 +138,12 @@ brokers allowed", while `bot/broker_allocation.py` treats it as "none". The othe
 output in parts below the limit that cut the 29 December result. Error text stays on the server; only its line count is shown.
 
 ## 7. Offline evidence
-- `test_m21_a2_dependency_and_gateway.py`: 52 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
+- `test_m21_a2_dependency_and_gateway.py`: 69 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
   file byte for byte. The gateway scripts run against fake system commands with planted secrets, none of which may appear in the output.
 - **Full rehearsal with the real packages** in a clean namespace (Python 3.12.3, the pinned requirements, `pandas-ta` 0.4.71b0, the deployed
   source at `/opt/algo-trader`; only `systemctl` was faked): **371 files, the same number as on the VPS**, and 24 folders archived; `pip check` clean; after the
   rollback all 10,759 files and folders are identical in content, mode, owner and time.
+- **C0, C1 and C against real systemd 255, `ss` and `needrestart` 3.6** in a throw-away copy of the system, with a stand-in for the gateway: good start; a foreign
+  program on 4002 before and after the start; a LIVE port; a restart from outside; `ss` failing during the watch; a missing, foreign or changed service.
 - Mutation results and the full-suite result are in the PR.
-- **Not provable offline:** where the gateway is installed, the gateway's own login with the stored credentials, and real systemd behaviour.
+- **Not provable offline:** where the gateway is installed and the gateway's own login with the stored credentials.

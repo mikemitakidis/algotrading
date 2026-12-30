@@ -6,9 +6,12 @@ accepts two places: <TWS path>/ibgateway/<version>, then <TWS path>/<version>. T
 location, jars, options file, Java, IBC, settings, log folder, display. If neither place has the program it searches the
 usual top folders for it. It reads names, sizes and a few settings; it runs nothing and starts nothing.
 OUTPUT IS AN ALLOWLIST: known folder names (any other name is shown as <name>), numbers, dates, yes/no.
+What systemd says about the service is evidence too: if it cannot be read completely, or does not describe this gateway
+running as root, the answer is INCOMPLETE or NOT READY, never READY.
 Exit 0 = everything a start needs is present; 3 = something is missing (listed); 2 = could not run or incomplete.
 """
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -19,6 +22,11 @@ KNOWN = {"root", "home", "opt", "usr", "local", "srv", "var", "lib", "log", "bin
          "zulu", "scripts", ".install4j"}
 SEARCH = ("/root", "/opt", "/home", "/usr/local", "/srv")
 DEPTH = 6
+PROPERTIES = ("LoadState", "NeedDaemonReload", "User", "DynamicUser", "RootDirectory", "RootImage", "Environment", "EnvironmentFiles", "ExecStart")
+
+
+class Unverified(Exception):
+    """Something this check must know could not be read. The message is one of this file's own texts."""
 
 
 def shown(path):
@@ -39,19 +47,48 @@ def setting(body, name):
     return m[-1].strip("\"'") if m else None
 
 
-def expand(value, home, version):
-    """~, $HOME and the version variable. Anything else unknown gives None."""
-    v = re.sub(r"^~(?=/|$)", home, value)
-    v = re.sub(r"\$\{HOME\}|\$HOME\b", home, v)
+def expand(value, home, version, tilde=None):
+    """~, $HOME and the version variable, as bash does it. Anything else unknown gives None."""
+    v = re.sub(r"^~(?=/|$)", lambda _: tilde if home is None else home, value)
+    v = re.sub(r"\$\{HOME\}|\$HOME\b", lambda _: home or "", v)
     v = re.sub(r"\$\{TWS_MAJOR_VRSN\}|\$TWS_MAJOR_VRSN\b", version or "", v)
     return None if re.search(r"[$`~*?]", v) or not v.startswith("/") else os.path.normpath(v)
 
 
-def run(*argv):
+def unit_properties():
+    """What systemd has loaded for the service. Every property must be answered exactly once; anything else is Unverified."""
+    argv = ["systemctl", "show", UNIT] + ["--property=" + p for p in PROPERTIES]
     try:
-        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=30, env=dict(os.environ, LC_ALL="C")).stdout
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=30, env=dict(os.environ, LC_ALL="C"))
     except (OSError, subprocess.SubprocessError):
-        return ""
+        raise Unverified("systemctl could not be run") from None
+    if r.returncode != 0:
+        raise Unverified("systemctl show failed")
+    got = {}
+    for line in r.stdout.splitlines():
+        k, eq, v = line.partition("=")
+        if not eq or k not in PROPERTIES or (k in got and k not in ("ExecStart", "EnvironmentFiles")):
+            raise Unverified("systemctl gave an answer this check does not understand")
+        got[k] = got[k] + "\n" + v if k in got else v
+    # systemd leaves out a list that is empty; it never leaves out the others.
+    missing = [p for p in PROPERTIES if p not in got and p not in ("ExecStart", "EnvironmentFiles")]
+    if missing:
+        raise Unverified("systemctl did not report: " + ", ".join(missing))
+    return got
+
+
+def service_home(props, start, root_home):
+    """The HOME the start script really has: set by the script, by the unit, or by systemd when the unit names a user.
+    None = systemd gives none (User= empty): then $HOME is empty in the script, while ~ still means root's folder."""
+    own = setting(start, "HOME")
+    if own is not None:
+        return own if re.fullmatch(r"/[^$`~*?\s]*", own) else ""
+    if props.get("EnvironmentFiles"):
+        raise Unverified("the service reads an environment file, so its HOME is not certain")
+    m = re.findall(r"(?:^|\s)\"?HOME=([^\s\"]*)", props["Environment"])
+    if m:
+        return m[-1] if m[-1].startswith("/") else ""
+    return root_home if props["User"] else None
 
 
 def find_program(roots, version):
@@ -68,7 +105,7 @@ def find_program(roots, version):
     return out
 
 
-def main(ibc="/opt/ibc", log="/var/log/ibgateway", root_home="/root", roots=SEARCH, which=None):
+def main(ibc="/opt/ibc", log="/var/log/ibgateway", root_home=None, roots=SEARCH, which=None):
     from shutil import which as real_which
     which = which or real_which
     bad = []
@@ -83,29 +120,36 @@ def main(ibc="/opt/ibc", log="/var/log/ibgateway", root_home="/root", roots=SEAR
         print("run as root (read-only)")
         return 2
 
-    print("== 1. what the start script asks for")
+    root_home = root_home or pwd.getpwuid(0).pw_dir
+    if not os.path.isdir(root_home):
+        raise Unverified("root's home folder was not found")
+
+    print("== 1. the service, as systemd has it loaded")
+    props = unit_properties()
+    if props["LoadState"] != "loaded":
+        raise Unverified("systemd has not loaded the service")
+    need(props["NeedDaemonReload"] == "no", "the loaded service is the one on disk")
+    need(props["User"] in ("", "root", "0") and props["DynamicUser"] == "no", "the service runs as root")
+    need(not props["RootDirectory"] and not props["RootImage"], "the service sees the normal file system")
+    need(re.findall(r"path=(\S+) ;", props.get("ExecStart", "")) == [ibc + "/start_ibgateway.sh"], "the service runs the start script")
+
+    print("== 2. what the start script asks for")
     start = text(ibc + "/start_ibgateway.sh")
     need(start is not None and os.access(ibc + "/start_ibgateway.sh", os.X_OK), "start script, executable")
     start = start or ""
     version = setting(start, "TWS_MAJOR_VRSN") or ""
     version = version if re.fullmatch(r"\d{3,5}", version, re.A) else ""
     need(version, "gateway version named", version)
-    env = dict(l.split("=", 1) for l in run("systemctl", "show", UNIT, "-p", "User", "-p", "Environment").splitlines() if "=" in l)
-    user = env.get("User", "")
-    need(user in ("", "root"), "the service runs as root")
-    home_set = re.search(r"(?:^|\s)\"?HOME=(\S+?)\"?(?:\s|$)", env.get("Environment", ""))
-    home = home_set.group(1) if home_set and home_set.group(1).startswith("/") else root_home
+    home = service_home(props, start, root_home)
     raw = setting(start, "TWS_PATH")
-    uses_home = "$" in (raw or "") and "HOME" in (raw or "")
-    print("  HOME given to the service: %s; the script's program path uses it: %s" % ("yes" if home_set or user else "not stated", "yes" if uses_home else "no"))
-    tws = expand(raw, home, version) if raw else home + "/Jts"              # IBC's default when it is empty
+    print("  HOME of the service: %s" % ("none, so $HOME is empty there" if home is None else "unusable" if home == "" else "known"))
+    # An empty path means IBC's own default, which it writes as ~/Jts.
+    tws = expand(raw or "~/Jts", home, version, root_home)
     need(tws is not None, "program path understood", shown(tws) if tws else "it contains something this check does not resolve")
     called = re.search(r"\b(ibcstart|gatewaystart|displaybannerandlaunch)\.sh\b", start)
     need(called, "the script starts the gateway through IBC", called.group(0) if called else "")
-    if uses_home and not (home_set or user) and not re.search(r"^[ \t]*(?:export[ \t]+)?HOME=", start, re.M):
-        print("  note: if the service has no HOME, that path would begin at / instead; it worked on 3 September, so this is information only")
 
-    print("== 2. the program, by IBC's own order")
+    print("== 3. the program, by IBC's own order")
     found = None
     if tws and version:
         for p, options in ((os.path.join(tws, "ibgateway", version), "ibgateway.vmoptions"), (os.path.join(tws, version), "tws.vmoptions")):
@@ -128,7 +172,7 @@ def main(ibc="/opt/ibc", log="/var/log/ibgateway", root_home="/root", roots=SEAR
         java = None
         given = setting(start, "JAVA_PATH")
         if given:
-            g = expand(given, home, version)
+            g = expand(given, home, version, root_home)
             java = os.path.join(g, "java") if g else None
         else:
             for cfg in ("pref_jre.cfg", "inst_jre.cfg"):
@@ -139,17 +183,17 @@ def main(ibc="/opt/ibc", log="/var/log/ibgateway", root_home="/root", roots=SEAR
         # IBC's last fallback, a Java found on PATH, cannot work in 3.22: it appends /java to the program itself.
         need(java and os.access(java, os.X_OK), "Java that IBC will use", shown(java) if java else "")
 
-    print("== 3. IBC, settings, log, display")
+    print("== 4. IBC, settings, log, display")
     need(os.path.isfile(ibc + "/IBC.jar"), "IBC program")
     need(os.path.isfile(ibc + "/scripts/ibcstart.sh"), "IBC start script")
     ini = setting(start, "IBC_INI")
-    ini = expand(ini, home, version) if ini else home + "/ibc/config.ini"
+    ini = expand(ini or "~/ibc/config.ini", home, version, root_home)
     body = text(ini) if ini else None
     if need(body is not None, "settings file named by the start script"):
         need((setting(body, "TradingMode") or "").lower() == "paper", "settings file says paper")
         need((setting(body, "OverrideTwsApiPort") or "") in ("", "4002"), "API port 4002 or the paper default")
     sp = setting(start, "TWS_SETTINGS_PATH")
-    sp = expand(sp, home, version) if sp else tws
+    sp = expand(sp, home, version, root_home) if sp else tws
     need(sp and os.path.isdir(sp), "gateway settings folder", shown(sp) if sp else "")
     need(os.path.isdir(log), "log folder")
     need(which("Xvfb"), "virtual display program")
@@ -161,10 +205,15 @@ def main(ibc="/opt/ibc", log="/var/log/ibgateway", root_home="/root", roots=SEAR
     return 3 if bad else 0
 
 
-if __name__ == "__main__":
+def cli(*a):
     try:
-        code = main()
+        return main(*a)
+    except Unverified as e:
+        print("GATEWAY INSTALLATION: INCOMPLETE: %s. This is not a READY. Nothing was changed." % e)
     except Exception as e:                       # never a traceback: it can quote data
-        print("GATEWAY INSTALLATION: INCOMPLETE (%s). Nothing was changed." % type(e).__name__)
-        code = 2
-    sys.exit(code)
+        print("GATEWAY INSTALLATION: INCOMPLETE (%s). This is not a READY. Nothing was changed." % type(e).__name__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

@@ -51,13 +51,13 @@ for base, dirs, files in os.walk(venv):
         line(h, p, r)
 PY
 }
-# The package's own files and folders under $1, bytecode included: the same lines, for exactly the archived paths.
+# The package's own files and folders under $1, bytecode included: the same lines plus the time, for exactly the archived paths.
 own_state() { "$PY" -I -B - "$1" "$2" <<'PY'
 import hashlib, os, sys
 for r in open(sys.argv[2], encoding="utf-8"):
     r = r.rstrip("\n"); p = os.path.join(sys.argv[1], r); st = os.lstat(p)
     h = "folder" if os.path.isdir(p) else hashlib.sha256(open(p, "rb").read()).hexdigest()
-    print("%s %o %d:%d %d %s" % (h, st.st_mode & 0o7777, st.st_uid, st.st_gid, 0 if h == "folder" else int(st.st_mtime), r))
+    print("%s %o %d:%d %d %s" % (h, st.st_mode & 0o7777, st.st_uid, st.st_gid, int(st.st_mtime), r))
 PY
 }
 imports() { runuser -u nobody -- "$PY" -I -B -c 'import numpy, pandas, flask, sklearn, xgboost, pyarrow, ib_insync, yfinance, alpaca
@@ -105,7 +105,7 @@ PY
   tar -C "$VENV" -df "$DIR/package.tar" || stop "the archive does not match the installed files"
   own_state "$VENV" "$DIR/files.txt" > "$DIR/own.before" || stop "the package's files could not be read"
   # The trial copy goes in a folder named .cache, which the reviewed dependency check does not read as a user of the package.
-  TRIAL=$DIR/.cache; mkdir -m 0700 "$TRIAL" && tar -C "$TRIAL" -xpf "$DIR/package.tar" \
+  TRIAL=$DIR/.cache; mkdir -m 0700 "$TRIAL" && tar -C "$TRIAL" --delay-directory-restore -xpf "$DIR/package.tar" \
     && own_state "$TRIAL" "$DIR/files.txt" > "$DIR/own.restore_test" \
     && cmp -s "$DIR/own.before" "$DIR/own.restore_test" || stop "a trial restore did not reproduce the package exactly"
   packages > "$DIR/packages.before" || stop "the package list could not be read"
@@ -137,7 +137,7 @@ rollback)
   D0=$(dash)
   trap 'stop "interrupted"' INT TERM HUP
   CHANGED=1
-  tar -C "$VENV" -xpf "$DIR/package.tar" || stop "the archive could not be restored"
+  tar -C "$VENV" --delay-directory-restore -xpf "$DIR/package.tar" || stop "the archive could not be restored"
   packages > "$DIR/packages.restored"
   cmp -s "$DIR/packages.before" "$DIR/packages.restored" || stop "the package list differs from the one before removal"
   own_state "$VENV" "$DIR/files.txt" > "$DIR/own.restored"
