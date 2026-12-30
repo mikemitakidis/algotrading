@@ -33,4 +33,4 @@ To enable it, the operator approves, then a reviewed PR moves the file to `.gith
 **What it shows and what not:** that the tests pass on a computer the author does not control. The tests themselves were written by the author; whether they check the right things stays a question for the review.
 
 **Rehearsed on 30 December** as an ordinary user without administrator rights, with a fresh clone from GitHub, Python 3.12 and packages installed only from `requirements.txt`. The rehearsal found that the tests need the
-complete history of the repository (`fetch-depth: 0`). Not rehearsed: GitHub's own machines.
+complete history of the repository (`fetch-depth: 0`), and more than 5 GB of free disk (checked first). Not rehearsed: GitHub's own machines.

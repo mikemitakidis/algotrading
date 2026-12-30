@@ -60,6 +60,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$WANT"
           test -z "$(git status --porcelain)"
           python --version; python -m pip freeze
+          df -h /tmp; test "$(df --output=avail -BG /tmp | tail -n 1 | tr -dc 0-9)" -ge 8        # some programs refuse to work with little free disk
           python _test_isolation.py --all 2>&1 | tee "$RUNNER_TEMP/suite.txt"
           line=$(grep '^ISOLATED_RUN ' "$RUNNER_TEMP/suite.txt" | tail -n 1)
           echo "$WANT $line" | tee -a "$GITHUB_STEP_SUMMARY"
