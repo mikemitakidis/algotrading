@@ -14,11 +14,12 @@ A day QUALIFIES only if every point holds; what cannot be read is UNKNOWN and do
   6. every record of the session shows the registered system. A change starts both counts again from zero.
 A qualifying day is also UNATTENDED if nobody had to touch the system, from the end of the previous session to the end of this
 one. Allowed by hand: the paper authorisation before the session, and one gateway login between two trading weeks. See ``touched``.
-Targets: 20 qualifying days, and among them 10 unattended ones in a row (RD-11). Profit or loss never decides whether a day counts.
+Targets: 20 qualifying days, among them 10 unattended ones in a row (RD-11), and at least 5 trades completed in that time: a loop
+that never trades would pass every other point. Profit or loss never decides whether a day or a trade counts.
 
   python -m tools.operations.day_rule register --start YYYY-MM-DD     freeze everything; prints the text to post
   python -m tools.operations.day_rule judge                           the days so far
-``judge`` is read-only. No broker, no network. Exit 0 = both targets reached (or registered); 1 = not yet; 2 = could not run.
+``judge`` is read-only. No broker, no network. Exit 0 = all targets reached (or registered); 1 = not yet; 2 = could not run.
 """
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ class Rule:
     max_monitor_gap_minutes: int = 15      # it runs every 5 minutes
     days_in_a_row: int = 10                # unattended
     qualifying_days: int = 20
+    min_closed_trades: int = 5             # in the same period: days without any trade prove little
 
 
 REGISTRATION = "paper_registration.json"
@@ -210,15 +212,16 @@ def judge_day(row: Mapping[str, str], *, rule: Rule, now: datetime, cycles: Opti
 
 def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optional[int]) -> Dict[str, Any]:
     """All days since the start, in order. A trade that still needs review leaves the whole result open."""
-    total = row = best = 0
+    total = row = best = closed = 0
     for d in days:
         if d["changed"]:
-            total = row = best = 0
+            total = row = best = closed = 0
+        closed += d["closed"]
         ok = d["verdict"] == QUALIFIES
         total, row = total + ok, row + 1 if ok and d["unattended"] is True else 0
         best = max(best, row)
     settled = open_reviews == 0
-    return dict(qualifying=total, in_a_row=best, reached=settled and total >= rule.qualifying_days and best >= rule.days_in_a_row,
+    return dict(qualifying=total, in_a_row=best, closed=closed, reached=settled and total >= rule.qualifying_days and best >= rule.days_in_a_row and closed >= rule.min_closed_trades,
                 note="" if settled else "trades that need review, or an unreadable journal: nothing is final")
 
 
@@ -261,6 +264,14 @@ def _rows(db: Path, sql: str) -> Optional[List[Dict[str, Any]]]:
         return None
 
 
+def completed(o: Mapping[str, Any], day: str) -> bool:
+    """A trade that was opened and closed by the loop, with known prices, and ended on this New York date."""
+    try:
+        return o["state"] == "CLOSED" and None not in (o["entry_fill_price"], o["exit_fill_price"]) and day_time(o["exit_filled_at_utc"]).astimezone(NY).date().isoformat() == day
+    except ValueError:
+        return False
+
+
 def load_registration(data: Path) -> Dict[str, Any]:
     """The frozen registration, checked against its own digest and against the numbers in this program."""
     reg = json.loads((data / REGISTRATION).read_text())
@@ -282,6 +293,7 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
         week = lambda x: date.fromisoformat(x["date"]).isocalendar()[:2]                                       # noqa: E731
         days.append(judge_day(r, rule=rule, now=now, cycles=cycles, alarms=alarms, records=None if ev is None else ev[0], registered=reg["setup"], before=before,
                               new_week=k > 0 and week(rows[k - 1]) != week(r)))
+        days[-1]["closed"] = sum(completed(o, r["date"]) for o in orders or [])
         before = session(r)[1]
     res = judge_run(days, rule, None if orders is None else sum(o["state"] == "NEEDS_REVIEW" for o in orders))
     first = session(dict(date=start.isoformat(), open=cal["open"], close=cal["close"]))[0]
@@ -290,8 +302,9 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     out += ["unscheduled closure: %s (%s, %s)" % (x["date"], x["reason"], x["source"]) for x in closures]
     for d in days:
         out.append("%s  %-17s %s" % (d["day"], d["verdict"], "; ".join(d["reasons"]) or ("unattended" if d["unattended"] else "attended: " + "; ".join(d["touched"]))))
-    out.append("qualifying days: %d of %d; unattended days in a row: %d of %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
-                                                                                    "BOTH TARGETS REACHED" if res["reached"] else "NOT YET" + (": " + res["note"] if res["note"] else "")))
+    out.append("qualifying days: %d of %d; unattended days in a row: %d of %d; completed trades: %d of at least %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
+                                                                                    res["closed"], rule.min_closed_trades,
+                                                                                    "ALL TARGETS REACHED" if res["reached"] else "NOT YET" + (": " + res["note"] if res["note"] else "")))
     out.append("profit question: %s" % (profit["text"] if profit["status"] in ("NOT YET", "UNKNOWN") else "ready to be answered once (day_rule answer)"))
     out.append("end of the evidence chain: %s" % (ev[1] or "empty" if ev else "UNKNOWN"))
     return dict(res, days=days, profit=profit, registration=reg["digest"]), out
