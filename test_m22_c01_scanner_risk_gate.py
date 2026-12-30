@@ -405,6 +405,23 @@ class Permission(Base):
             self.assertEqual((sum(g.first for g in got), sum(g.ok for g in got)), (1, 8) if same else (0, 0), got)
         self.assertEqual(len(self.rows("risk_order_claims")), 1)
 
+    def test_the_lock_is_taken_before_the_first_look(self):
+        """While one claim is being checked nobody else can write, so nothing it has read can change before it is stored."""
+        r, tried = self.ask()[2], []
+
+        def look(conn):
+            with closing(sqlite3.connect(self.path, timeout=0)) as other:
+                try:
+                    other.execute("INSERT INTO risk_order_claims VALUES ('d','r','x','a','t')")
+                    tried.append("written")
+                except sqlite3.OperationalError as exc:
+                    tried.append(str(exc))
+            return real(conn)
+        real = P.policy_digest
+        with unittest.mock.patch.object(P, "policy_digest", look):
+            self.assertTrue(self.claim(r["decision_id"], self.order(r)).first)
+        self.assertEqual(tried, ["database is locked"])
+
     def test_the_database_itself_allows_one(self):
         with closing(self.conn()) as c:
             c.execute("INSERT INTO risk_order_claims VALUES ('d1','r1','x','a','t')")
@@ -478,7 +495,7 @@ class Permission(Base):
         self.refused([x for x in self.rows() if x["source"] == "manual_reset"][0]["decision_id"], o, "no_permission")
         req = json.loads([x for x in self.rows() if x["decision_id"] == d][0]["request_json"])
         for sql in ("actor='paper_loop'", "source='manual'", "requested_action='trade_close'", "request_json='x'", "request_json='{}'", "taken_at='x'", "broker_scope='ibkr_live'",
-                    *("request_json='%s'" % json.dumps(dict(req, **kw)) for kw in (dict(symbol="MSFT"), dict(side="short"), dict(leverage=2), dict(amount_usd=999.0), dict(amount_usd=None)))):
+                    *("request_json='%s'" % json.dumps(dict(req, **kw)) for kw in (dict(symbol="MSFT"), dict(side="short"), dict(leverage=2), dict(amount_usd=999.0), dict(amount_usd=None), dict(amount_usd=float("nan")), dict(amount_usd=True)))):
             with closing(self.conn()) as c, c:
                 old = c.execute("SELECT actor, source, requested_action, request_json, taken_at, broker_scope FROM risk_decisions WHERE decision_id=?", (d,)).fetchone()
                 c.execute("UPDATE risk_decisions SET %s WHERE decision_id=?" % sql, (d,))
