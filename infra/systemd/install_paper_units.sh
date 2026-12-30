@@ -30,15 +30,16 @@ DST=/etc/systemd/system
 STATE=/var/lib/algo-trader
 GUARD_DIR=/var/lib/algo-trader            # as written in the unit files
 SNAP="$STATE/paper_units_snapshots/$(date -u +%Y%m%dT%H%M%SZ)"
-SERVICES=(algo-paper-loop.service algo-paper-monitor.service)
-TIMERS=(algo-paper-loop.timer algo-paper-monitor.timer)
+SERVICES=(algo-paper-loop.service algo-paper-monitor.service algo-paper-daily.service)
+TIMERS=(algo-paper-loop.timer algo-paper-monitor.timer algo-paper-daily.timer)
 UNITS=("${SERVICES[@]}" "${TIMERS[@]}")
 ALLOW=("$STATE/ALLOW_PAPER_LOOP" "$STATE/ALLOW_PAPER_MONITOR")
 
 guard_of() {
     case "$1" in
         algo-paper-loop.service) echo "$GUARD_DIR/ALLOW_PAPER_LOOP" ;;
-        algo-paper-monitor.service) echo "$GUARD_DIR/ALLOW_PAPER_MONITOR" ;;
+        # The daily run only backs up and reports, so it shares the monitor's allow-file.
+        algo-paper-monitor.service|algo-paper-daily.service) echo "$GUARD_DIR/ALLOW_PAPER_MONITOR" ;;
     esac
 }
 service_of() { echo "${1%.timer}.service"; }

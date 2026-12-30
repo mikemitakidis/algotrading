@@ -712,7 +712,7 @@ class Runner(unittest.TestCase):
 
     def test_unit_enables_the_broker_reading(self):
         u = (REPO / "infra/systemd/algo-paper-monitor.service").read_text()
-        self.assertIn("run_checks.py --broker-orders\n", u)
+        self.assertIn("run_checks.py --broker-orders --host-checks\n", u)
         self.assertIn("ALLOW_PAPER_MONITOR", u)
 
 

@@ -10430,6 +10430,7 @@ class G10_Hygiene(unittest.TestCase):
             # a CLI spawn to the C5a isolation guard).
             "tools/ingest_risk_state",
             "tools/monitoring/",                            # M21 PR-d monitoring runner
+            "tools/operations/",                            # M21 A14 backups and daily summary
             # M21 research lanes (Issues #2/#3): offline-only package, docs and
             # root test modules; never imported by production
             # (guarded in test_m21_research_foundation.py).
@@ -10681,7 +10682,12 @@ class G10_Hygiene(unittest.TestCase):
             # M21 PR-f (RD-12 a, b): broker-side duplicate check and the loop's data states.
             "bot/monitoring/broker_orders.py",
             "bot/monitoring/data_states.py",
+            "bot/monitoring/host.py",
+            "infra/logrotate/algo-paper",
+            "infra/systemd/algo-paper-daily.service",
+            "infra/systemd/algo-paper-daily.timer",
             "test_m21_paper_f_monitoring_sources.py",
+            "test_m21_paper_g_operations.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
