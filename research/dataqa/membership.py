@@ -11,6 +11,8 @@ Rules
     every list. ``usable`` therefore demands a SECOND, independent source of the changes that names exactly the same ones, and
     independent lists of earlier days as well. Without the second source it says how long an unseen visit can have been, and
     refuses unless the caller accepts exactly that. Then the result is marked "not complete".
+  * Only ``usable`` can make a ``Proven``. The readiness report accepts nothing else as proof, and notices if the table was
+    changed afterwards.
   * What both sources forgot stays unseen, unless a list lies on one of its days. That the sources are independent is a
     statement of the caller; the code can only refuse equal names.
   * What lies before the first known change is marked: the start of such a membership is unknown, not "the first day".
@@ -18,7 +20,8 @@ Rules
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -104,12 +107,34 @@ class Feed:
             raise MembershipError("%s names a change outside the period it covers" % self.origin)
 
 
+class _Seal:
+    """Made by ``usable`` alone, for exactly one content."""
+
+    def __init__(self, *content: Any):
+        self.digest = _digest(*content)
+
+
+def _digest(periods: pd.DataFrame, *rest: Any) -> str:
+    rows = [tuple("" if v is None or v is pd.NaT or v != v else str(v) for v in r) for r in periods[COLUMNS].itertuples(index=False)]
+    return hashlib.sha256(repr((rows, rest)).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class Proven:
     periods: pd.DataFrame
+    start: date
+    as_of: date
     complete: bool                       # two independent sources name the same changes over the whole period
     blind_days: int                      # so many calendar days can a visit, or an absence, have lasted without being seen
     origins: Tuple[str, ...]
+    seal: Optional[_Seal] = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self):
+        if not self.unchanged():
+            raise MembershipError("a proof is made by ``usable``, not by hand")
+
+    def unchanged(self) -> bool:
+        return isinstance(self.seal, _Seal) and self.seal.digest == _digest(self.periods, self.start, self.as_of, self.complete, self.blind_days, self.origins)
 
 
 def events(changes: Sequence[Change], after: date, until: date) -> Set[Tuple[date, str, str]]:
@@ -154,11 +179,13 @@ def usable(members: Collection[str], as_of: date, feed: Feed, *, lists: Mapping[
         one, two = events(feed.changes, start, as_of), events(second.changes, start, as_of)
         if one != two:
             raise MembershipError("the two sources of changes differ: " + "; ".join("%s %s %s only in %s" % (*e, f.origin) for e, f in sorted([(e, feed) for e in one - two] + [(e, second) for e in two - one], key=lambda t: t[0])[:5]))
-        return Proven(periods, True, 0, (feed.origin, second.origin, lists_origin))
+        content = (periods, start, as_of, True, 0, (feed.origin, second.origin, lists_origin))
+        return Proven(*content, _Seal(*content))
     blind = _blind_days(start, as_of, earlier)
     if blind > accept_blind_days:
         raise MembershipError("only one source of changes: a visit of up to %d days between two lists would not be seen" % blind)
-    return Proven(periods, False, blind, (feed.origin, lists_origin))
+    content = (periods, start, as_of, False, blind, (feed.origin, lists_origin))
+    return Proven(*content, _Seal(*content))
 
 
 __all__ = ["Change", "Feed", "Proven", "MembershipError", "rebuild", "members_on", "compare", "events", "usable"]

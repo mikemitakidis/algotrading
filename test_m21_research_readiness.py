@@ -306,7 +306,7 @@ class R7_Universe(unittest.TestCase):
     def test_exits_with_bars_quantify_the_bias(self):
         m = pd.DataFrame({"symbol": ["UP", "UP2", "DEAD"], "start": [self.W0] * 3, "end": [None, None, SESS[29]]})
         c = R.survivorship_check(m, self.daily(), window_start=self.W0, window_end=self.W1)
-        self.assertEqual((c.verdict, c.detail["exited_in_window"]), (R.PASS, ["DEAD"]))
+        self.assertEqual((c.verdict, c.detail["exited_in_window"]), (R.INCONCLUSIVE, ["DEAD"]))       # quantified, but the table is not proven
         self.assertGreater(c.detail["survivorship_bias_estimate"], 0)
 
     def test_point_in_time_membership_masks(self):

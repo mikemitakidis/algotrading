@@ -4,8 +4,10 @@ EVIDENCE CLASS: SYNTHETIC FIXTURES, invented companies. No download, no network.
 """
 from __future__ import annotations
 
+import dataclasses
 import random
 import unittest
+import unittest.mock
 from datetime import date, timedelta
 
 import _test_isolation  # noqa: E402
@@ -14,12 +16,15 @@ _test_isolation.install()
 import pandas as pd  # noqa: E402
 
 from research.dataqa import membership as M  # noqa: E402
+from research.dataqa import readiness as R  # noqa: E402
+from research.dataqa.calendar import synthetic_calendar  # noqa: E402
 from research.dataqa.membership import Change, Feed, MembershipError  # noqa: E402
 from research.dataqa.readiness import membership_arrays, survivorship_check  # noqa: E402
 
 D = date
 START, AS_OF = D(2020, 1, 2), D(2026, 12, 30)
 SRC = "press release"
+CAL = synthetic_calendar(START, AS_OF)
 NOW = {"AAA", "BBB", "NEW", "META"}
 CHANGES = [Change(D(2023, 6, 20), SRC, added="NEW", removed="OLD"), Change(D(2022, 6, 9), SRC, added="META", removed="FB", rename=True)]
 
@@ -185,12 +190,13 @@ class TheGate(unittest.TestCase):
             self.ok({D(2025, 1, 6): NOW}, changes=one_sided)
 
     def test_it_fits_the_existing_survivorship_check(self):
-        p = self.ok(self.LIST).periods
+        proof = self.ok(self.LIST)
+        p = proof.periods
         days = pd.to_datetime(["2023-06-16T20:00Z", "2023-06-20T20:00Z"])
         bars = {s: pd.DataFrame(dict(ts_utc=days, close=[1.0, 1.1])) for s in ("OLD", "NEW")}
         got = membership_arrays(p, bars)
         self.assertEqual((got["OLD"].tolist(), got["NEW"].tolist()), ([True, False], [False, True]))
-        c = survivorship_check(p, bars, window_start=START, window_end=AS_OF)
+        c = survivorship_check(proof, bars, window_start=START, window_end=AS_OF)
         self.assertIn("FB", c.detail["members_without_bars"])
         self.assertEqual(c.detail["exited_in_window"], ["FB", "OLD"])
 
@@ -204,7 +210,65 @@ class Readiness(unittest.TestCase):
 
     def test_a_table_that_nobody_has_proven_never_passes(self):
         c = survivorship_check(M.rebuild(NOW, AS_OF, CHANGES, START), self.daily(), window_start=START, window_end=AS_OF)
-        self.assertEqual(c.verdict, "INCONCLUSIVE", c.reasons)
+        self.assertEqual((c.verdict, c.reasons), ("INCONCLUSIVE", ["membership_not_complete:_a_table_without_proof"]))
+
+    def proof(self, **kw):
+        return TheGate.ok(self, TheGate.LIST, **kw)
+
+    def check(self, proof, a=START, z=AS_OF):
+        return survivorship_check(proof, self.daily(), window_start=a, window_end=z)
+
+    def test_only_a_complete_proof_over_the_whole_window_passes(self):
+        c = self.check(self.proof())
+        self.assertEqual((c.verdict, c.reasons, c.detail["membership"]), ("PASS", ["bias_quantified"], dict(complete=True, why="", blind_days=0, origins=["encyclopedia", "exchange notices", "fund reports"])))
+        self.assertEqual(self.check(self.proof(), D(2021, 1, 4), D(2025, 1, 6)).verdict, "PASS")
+        for a, z in ((START - timedelta(1), AS_OF), (START, AS_OF + timedelta(1))):
+            c = self.check(self.proof(), a, z)
+            self.assertEqual((c.verdict, "does_not_cover" in c.reasons[0]), ("INCONCLUSIVE", True))
+
+    def test_an_accepted_blind_spot_stays_visible(self):
+        proof = self.proof(second=None, accept_blind_days=9999)
+        c = self.check(proof)
+        self.assertEqual((c.verdict, c.reasons), ("INCONCLUSIVE", ["membership_not_complete:_a_visit_of_up_to_2185_days_would_not_be_seen"]))
+        self.assertEqual((c.detail["membership"]["blind_days"], proof.blind_days), (2185, 2185))
+
+    def test_a_proof_cannot_be_made_by_hand_or_changed_afterwards(self):
+        p = self.proof()
+        for seal in (None, object(), True, p.seal):
+            with self.assertRaisesRegex(MembershipError, "not by hand"):
+                M.Proven(p.periods, START, AS_OF, True, 0, ("a", "b", "c"), seal)
+        half = self.proof(second=None, accept_blind_days=9999)
+        for kw in (dict(complete=True), dict(blind_days=0), dict(origins=("a", "b")), dict(start=D(2019, 1, 1)), dict(as_of=D(2027, 1, 1)), dict(periods=half.periods.iloc[1:])):
+            with self.assertRaisesRegex(MembershipError, "not by hand"):
+                dataclasses.replace(half, **kw)
+        self.assertTrue(dataclasses.replace(half).unchanged())
+        self.assertTrue(p.unchanged())
+        p.periods.loc[0, "start"] = D(2022, 1, 3)
+        c = self.check(p)
+        self.assertEqual((c.verdict, "changed_after_the_proof" in c.reasons[0]), ("INCONCLUSIVE", True))
+
+    def test_the_other_findings_come_first(self):
+        d = self.daily()
+        d.pop("OLD")
+        self.assertEqual(survivorship_check(self.proof(), d, window_start=START, window_end=AS_OF).verdict, "FAIL")
+        self.assertEqual(survivorship_check(None, d, window_start=START, window_end=AS_OF).detail, {})
+        nobody_left = M.usable(NOW, AS_OF, Feed("a", D(2024, 1, 2), AS_OF, ()), lists={D(2025, 1, 6): NOW}, lists_origin="c", second=Feed("b", D(2024, 1, 2), AS_OF, ()), size=range(4, 5), start=D(2024, 1, 2))
+        c = self.check(nobody_left, D(2024, 1, 2))
+        self.assertEqual((c.verdict, c.reasons), ("INCONCLUSIVE", ["membership_records_no_exits_survivorship_cannot_be_ruled_out"]))
+
+    def test_the_whole_report(self):
+        """A real report is ready only if everything passes. The other checks are replaced here by a yes, so that only the membership decides."""
+        def report(membership, origin="real"):
+            with unittest.mock.patch.object(R, "worst", lambda v: "PASS" if set(v) <= {"PASS"} else "INCONCLUSIVE"), unittest.mock.patch.object(R, "parity_check", lambda *a, **k: R.Check("parity", "PASS", [])):
+                return R.assess({}, CAL, origin=origin, provider="x", declared_convention={}, declared_basis="raw", membership=membership, window_start=START, window_end=AS_OF, run_parity=False)
+        with unittest.mock.patch.object(R, "survivorship_check", lambda m, *a, real=R.survivorship_check, **k: real(m, self.daily(), window_start=START, window_end=AS_OF)):
+            good = report(self.proof())
+            self.assertEqual((good["real_data_ready"], good["membership"]["complete"]), (True, True))
+            self.assertIn("Index membership: **complete**", R.render_markdown(good))
+            for bad, words in ((self.proof().periods, "a table without proof"), (self.proof(second=None, accept_blind_days=9999), "a visit of up to 2185 days would not be seen"), (None, "no membership given")):
+                r = report(bad)
+                self.assertEqual((r["real_data_ready"], r["overall"], r["membership"]["complete"]), (False, "INCONCLUSIVE", False))
+                self.assertIn("Index membership: **NOT COMPLETE, %s. Results can look better than they were**" % words, R.render_markdown(r))
 
 
 if __name__ == "__main__":
