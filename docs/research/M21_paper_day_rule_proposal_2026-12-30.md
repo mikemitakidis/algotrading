@@ -9,7 +9,7 @@
 | 2. Evidence of the running system | A record after every monitor run, every 5 minutes: commit, every file, packages, units as loaded, settings | `day_evidence.py` |
 | 3. What "unattended" means | A list of manual actions, each with an automatic trace | `day_evidence.py`, `day_rule.py` |
 | 4. Symbols and minimum score | **Open: operator's decision**, prepared below | |
-| 5. The profit question | Exact procedure, fixed in advance, answered once | `result_plan.py` |
+| 5. The profit question | Exact procedure, fixed in advance, answered once | `result_plan.py`; for the research ledger `research/integrity/paper_question.py` |
 
 ## A day counts only if all of these hold
 | # | Point | Proposed limit |
