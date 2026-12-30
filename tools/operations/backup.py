@@ -8,12 +8,16 @@
   restore --to   write a backup into a NEW folder, which appears only when it is complete (files 0600). It never writes into data/: putting files back there is an operator
                  step with the services stopped.
 
-A database that an earlier backup held and that is gone from data/ is a FAILURE every time, until the operator confirms it with
-create --accept-missing <name>. The other files are still backed up, and no old backup is removed while one is missing.
+SOUND AND COMPLETE ARE TWO THINGS. Every finished backup is sound: each file was read back. It is a COMPLETE recovery set only if
+nothing that the earlier backups held is lost: a database that is gone or empty, a table that is gone, or fewer records in the trade
+journal, which only ever grows. (The paper loop makes a new, empty journal by itself, so "the file is there" proves nothing.)
+An incomplete backup is kept for the investigation, but it is a FAILURE every time, for this tool, the daily run and the monitor, until
+the data is back or the operator confirms the loss with create --accept-missing <name>. No old backup is removed meanwhile.
 
 ``.env`` and other credentials are NOT backed up. historical.db is left out (large, can be rebuilt) and named in the record.
 Backups lie on the same server: they protect against a damaged or deleted database, not against losing the server.
-Exit 0 = done and verified; 1 = failed (an earlier backup is never removed by a failed run); 2 = wrong use.
+Exit 0 = done and verified; 1 = failed (an earlier backup is never removed by a failed run); 2 = wrong use; 3 = verify, drill, restore:
+sound, but not a complete recovery set.
 """
 from __future__ import annotations
 
@@ -44,6 +48,8 @@ NAME = re.compile(r"\d{8}T\d{6}Z")
 STATE_FILE = re.compile(r"[A-Za-z0-9_.-]+\.json")
 MAX_STATE_FILE = 5 * 1024 * 1024
 KEEP_DAILY, KEEP_WEEKLY = 14, 8
+JOURNAL = "paper_lifecycles.db"
+PRUNED = ("loop_data_states",)   # the only journal table from which the loop removes old rows
 RESERVE = 2 * 1024 ** 3          # free space that must remain after the backup
 TIME_LIMIT = 300.0               # seconds for one database
 STEPWISE = 20.0                  # seconds for the gentle way before the uninterrupted one
@@ -127,9 +133,56 @@ def _gzip(src: Path, dst: Path) -> None:
         os.fsync(raw.fileno())
 
 
-def complete(store: Path) -> List[Path]:
-    """Finished backups, oldest first."""
+def finished(store: Path) -> List[Path]:
+    """Every finished (sound) backup, complete or not, oldest first."""
     return sorted(p for p in store.iterdir() if NAME.fullmatch(p.name) and (p / "manifest.json").is_file()) if store.is_dir() else []
+
+
+def record(folder: Path) -> Optional[Dict[str, Any]]:
+    """The record of a finished backup, or None if it cannot be read, is not in the expected form, or a file is not there."""
+    try:
+        m = json.loads((folder / "manifest.json").read_text())
+        ok = (isinstance(m["missing"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in m["missing"].items())
+              and isinstance(m["expected"], dict) and all(isinstance(t, dict) for t in m["expected"].values()) and isinstance(m["created_at_utc"], str)
+              and sorted([f["file"] for f in m["files"]] + ["manifest.json"]) == sorted(p.name for p in folder.iterdir()))
+        return m if ok else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def is_complete(folder: Path) -> bool:
+    m = record(folder)
+    return m is not None and not m["missing"]
+
+
+def status(store: Path) -> Dict[str, Any]:
+    """What the monitor and the daily summary judge. ``missing`` belongs to the NEWEST backup and is None if its record or files
+    cannot be read; ``complete_utc`` is the time of the newest COMPLETE one. An older complete backup never hides a newer loss."""
+    have = finished(store)
+    if not have:
+        return dict(found=False, missing=None, complete_utc=None)
+    newest = record(have[-1])
+    full = next((m for m in map(record, reversed(have)) if m is not None and not m["missing"]), None)
+    return dict(found=True, missing=newest["missing"] if newest else None, complete_utc=full["created_at_utc"] if full else None)
+
+
+def losses(expected: Dict[str, Dict[str, int]], rows: Dict[str, Dict[str, int]]) -> Dict[str, str]:
+    """Database -> what is lost, compared with everything the earlier backups held."""
+    out = {}
+    for db, before in sorted(expected.items()):
+        now = rows.get(db)
+        if now is None:
+            out[db] = "the database is gone"
+            continue
+        gone = sorted(set(before) - set(now))
+        fewer = [t for t in sorted(set(before) & set(now)) if db == JOURNAL and t not in PRUNED and now[t] < before[t]]
+        if gone:
+            out[db] = "table(s) gone: " + ", ".join(gone)
+        elif fewer:
+            out[db] = "fewer records in " + ", ".join("%s (%d, before %d)" % (t, now[t], before[t]) for t in fewer)
+        elif sum(before.values()) and not sum(now.values()):
+            out[db] = "every table is empty"
+    return out
 
 
 def expired(names: Sequence[str]) -> List[str]:
@@ -173,15 +226,6 @@ def _gunzip(src: Path, dst: Path) -> None:
         raise BackupError("%s cannot be unpacked (%s)" % (src.name, type(e).__name__))
 
 
-def _names(folder: Path) -> set:
-    """Databases that a backup holds or that it recorded as missing."""
-    try:
-        m = json.loads((folder / "manifest.json").read_text())
-        return {f["name"] for f in m["files"] if f["kind"] == "db"} | set(m.get("missing", []))
-    except (OSError, ValueError, KeyError, TypeError):
-        raise BackupError("the record of the last backup is unreadable")
-
-
 def create(data: Path, store: Path, now: datetime, accept: Sequence[str] = ()) -> Dict[str, Any]:
     if not data.is_dir():
         raise BackupError("the data folder was not found")
@@ -201,8 +245,11 @@ def create(data: Path, store: Path, now: datetime, accept: Sequence[str] = ()) -
             raise BackupError("not enough free disk space")
         for p in store.glob("*.partial"):                             # left by an interrupted run
             shutil.rmtree(p)
-        earlier = complete(store)
-        missing = sorted((_names(earlier[-1]) if earlier else set()) - {p.name for p in dbs} - set(accept))
+        earlier = finished(store)
+        last = record(earlier[-1]) if earlier else None
+        if earlier and last is None:
+            raise BackupError("the record or a file of the last backup (%s) cannot be read; look at it before a new one is made" % earlier[-1].name)
+        expected = {k: v for k, v in last["expected"].items() if k not in accept} if last else {}
         name = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         final, part = store / name, store / (name + ".partial")
         if final.exists():
@@ -213,14 +260,18 @@ def create(data: Path, store: Path, now: datetime, accept: Sequence[str] = ()) -
             for p in dbs:
                 plain = part / p.name
                 _copy_db(p, plain)
-                rows = check_db(plain)
+                counts = check_db(plain)
                 _gzip(plain, part / (p.name + ".gz"))
                 plain.unlink()
-                files.append(dict(name=p.name, file=p.name + ".gz", kind="db", rows=rows, sha256=_sha(part / (p.name + ".gz"))))
+                files.append(dict(name=p.name, file=p.name + ".gz", kind="db", rows=counts, sha256=_sha(part / (p.name + ".gz"))))
             for p in states:
                 shutil.copyfile(p, part / p.name)
                 files.append(dict(name=p.name, file=p.name, kind="state", sha256=_sha(part / p.name)))
-            m = dict(created_at_utc=now.astimezone(timezone.utc).isoformat(), files=files, missing=missing,
+            rows = {f["name"]: f["rows"] for f in files if f["kind"] == "db"}
+            missing = losses(expected, rows)
+            # What is lost stays expected, so that tomorrow's comparison does not forget it.
+            m = dict(created_at_utc=now.astimezone(timezone.utc).isoformat(), files=files, missing=missing, accepted=sorted(set(accept)),
+                     expected=dict(rows, **{db: expected[db] for db in missing}),
                      left_out=sorted(n for n in EXCLUDED if (data / n).exists()) + [".env (never backed up)"])
             (part / "manifest.json").write_text(json.dumps(m, indent=1, sort_keys=True))
             for p in part.iterdir():
@@ -230,7 +281,11 @@ def create(data: Path, store: Path, now: datetime, accept: Sequence[str] = ()) -
         except BaseException:
             shutil.rmtree(part, ignore_errors=True)
             raise
-        for old in [] if missing else expired([p.name for p in complete(store)]):      # only after the new one is proven
+        kinds: Dict[bool, List[str]] = {True: [], False: []}
+        for p in finished(store):
+            kinds[is_complete(p)].append(p.name)
+        # Only after the new one is proven, and counted separately: incomplete backups never push out complete ones.
+        for old in [] if missing else expired(kinds[True]) + expired(kinds[False]):
             shutil.rmtree(store / old)
     return dict(m, name=name)
 
@@ -269,10 +324,19 @@ def drill(folder: Path) -> Dict[str, Any]:
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="algo-drill-") as t:
         m = restore(folder, Path(t) / "data")
-        journal = Path(t) / "data" / "paper_lifecycles.db"
-        orders = len(read_journal(str(journal))["orders"]) if journal.exists() else None
+        journal = Path(t) / "data" / JOURNAL
+        try:
+            orders: Any = len(read_journal(str(journal))["orders"]) if journal.exists() else None
+        except sqlite3.Error:
+            if not m["missing"]:
+                raise BackupError("the monitor cannot read the restored journal")
+            orders = "unreadable"
     return dict(name=folder.name, databases=sum(f["kind"] == "db" for f in m["files"]), rows=sum(sum(f["rows"].values()) for f in m["files"] if f["kind"] == "db"),
                 journal_orders=orders, seconds=round(time.monotonic() - start, 1))
+
+
+def told(missing: Dict[str, str]) -> str:
+    return "; ".join("%s: %s" % x for x in sorted(missing.items()))
 
 
 def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None) -> int:
@@ -289,20 +353,29 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
         if a.action == "create":
             r = create(Path(a.data), store, now or datetime.now(timezone.utc), a.accept_missing)
             if r["missing"]:
-                print("BACKUP INCOMPLETE: %s was in an earlier backup and is gone from the data folder. %s holds the rest; no old backup was removed." % (", ".join(r["missing"]), r["name"]))
+                print("BACKUP INCOMPLETE: %s. %s holds the rest; no old backup was removed." % (told(r["missing"]), r["name"]))
                 return 1
             print("BACKUP OK: %s, %d databases, verified" % (r["name"], sum(f["kind"] == "db" for f in r["files"])))
             return 0
         if a.name and not NAME.fullmatch(a.name):
             raise BackupError("not a backup name")
-        have = [p for p in complete(store) if not a.name or p.name == a.name]
+        have = [p for p in finished(store) if not a.name or p.name == a.name]
         if not have:
             raise BackupError("no such finished backup")
+        chosen = have[-1]
+        rec = record(chosen)
+        if rec is None:
+            raise BackupError("the record or a file of %s cannot be read" % chosen.name)
+        lost = rec["missing"]
+        note = "%s is sound but NOT A COMPLETE RECOVERY SET: %s" % (chosen.name, told(lost))
         if a.action == "verify":
-            verify(have[-1])
-            print("BACKUP VERIFIED: %s" % have[-1].name)
+            verify(chosen)
+            print("BACKUP VERIFIED: %s" % chosen.name if not lost else note)
         elif a.action == "drill":
-            print("RESTORE DRILL OK: %(name)s, %(databases)d databases, %(rows)d rows, journal orders %(journal_orders)s, %(seconds).1f s" % drill(have[-1]))
+            r = drill(chosen)
+            print("%s: %s, %d databases, %d rows, journal orders %s, %.1f s" % ("RESTORE DRILL OK" if not lost else "RESTORE WORKED", r["name"], r["databases"], r["rows"], r["journal_orders"], r["seconds"]))
+            if lost:
+                print(note)
         else:
             if not a.to:
                 print("restore needs --to <a new folder>")
@@ -310,8 +383,15 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
             to = Path(a.to).resolve()
             if to == Path(a.data).resolve() or Path(a.data).resolve() in to.parents:
                 raise BackupError("restore never writes into the live data folder")
-            restore(have[-1], to)
-            print("RESTORED: %s into the new folder. The live data was not touched." % have[-1].name)
+            if lost and not a.name:
+                full = [p.name for p in have if is_complete(p)]
+                raise BackupError("%s. Choose with --name; the last complete backup is %s" % (note, full[-1] if full else "none"))
+            restore(chosen, to)
+            print("RESTORED: %s into the new folder. The live data was not touched." % chosen.name)
+            if lost:
+                print(note)
+        if lost:
+            return 3
         return 0
     except (BackupError, OSError, sqlite3.Error) as e:
         print("BACKUP FAILED: %s" % (e if isinstance(e, BackupError) else type(e).__name__))

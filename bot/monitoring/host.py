@@ -1,8 +1,8 @@
-"""M21 A14 — disk space and backup age as monitoring checks (pure functions, no I/O)."""
+"""M21 A14 — disk space, and age and completeness of the backups, as monitoring checks (pure functions, no I/O)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any, List, Mapping, Optional
 
 from bot.monitoring.checks import ALARM, CRITICAL, MAX_CLOCK_LEAD, OK, UNKNOWN, WARN, CheckResult, _parse
 
@@ -22,20 +22,31 @@ def check_disk(free_bytes: Optional[int]) -> CheckResult:
     return CheckResult("disk_space", OK, WARN, text)
 
 
-def check_backup(newest_created_utc: Any, now: datetime) -> CheckResult:
-    """``newest_created_utc``: the time in the newest finished backup's record (a backup is finished only after it was
-    verified), or None."""
-    t = _parse(newest_created_utc)
+def check_backups(state: Optional[Mapping[str, Any]], now: datetime) -> List[CheckResult]:
+    """``state``: tools.operations.backup.status(), or None if the folder could not be read. Two separate questions:
+      backup_complete  has the NEWEST backup lost anything that the earlier ones held?
+      backup_age       how old is the newest COMPLETE backup?"""
+    state = state or {}
+    missing, found = state.get("missing"), state.get("found") is True
+    if isinstance(missing, Mapping) and found:
+        lost = "; ".join("%s: %s" % x for x in sorted(missing.items()))
+        whole = CheckResult("backup_complete", ALARM if lost else OK, CRITICAL, "INCOMPLETE: %s" % lost if lost else "nothing is missing from the newest backup")
+    else:
+        whole = CheckResult("backup_complete", UNKNOWN, CRITICAL, "the newest backup's record or files cannot be read" if found else "no finished backup found")
+    t = _parse(state.get("complete_utc"))
+
+    def age(status: str, severity: str, text: str) -> List[CheckResult]:
+        return [whole, CheckResult("backup_age", status, severity, text)]
     if t is None:
-        return CheckResult("backup_age", UNKNOWN, WARN, "no finished backup found")
+        return age(UNKNOWN, WARN, "no complete backup found")
     if t - now > MAX_CLOCK_LEAD:
-        return CheckResult("backup_age", UNKNOWN, WARN, "the newest backup is dated in the future")
-    text = "newest backup %.1f h old" % ((now - t).total_seconds() / 3600)
+        return age(UNKNOWN, WARN, "the newest complete backup is dated in the future")
+    text = "newest complete backup %.1f h old" % ((now - t).total_seconds() / 3600)
     if now - t > BACKUP_CRITICAL:
-        return CheckResult("backup_age", ALARM, CRITICAL, text)
+        return age(ALARM, CRITICAL, text)
     if now - t > BACKUP_WARN:
-        return CheckResult("backup_age", ALARM, WARN, text)
-    return CheckResult("backup_age", OK, WARN, text)
+        return age(ALARM, WARN, text)
+    return age(OK, WARN, text)
 
 
-__all__ = ["check_disk", "check_backup", "DISK_WARN", "DISK_CRITICAL", "BACKUP_WARN", "BACKUP_CRITICAL"]
+__all__ = ["check_disk", "check_backups", "DISK_WARN", "DISK_CRITICAL", "BACKUP_WARN", "BACKUP_CRITICAL"]

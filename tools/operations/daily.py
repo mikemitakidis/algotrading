@@ -65,7 +65,8 @@ def _money(v: float) -> str:
     return "%s$%.2f" % ("-" if v < 0 else "", abs(v))
 
 
-def summary(day: date, now: datetime, *, data: Path, store: Path, free_bytes: Optional[int]) -> Dict[str, Any]:
+def summary(day: date, now: datetime, *, data: Path, store: Path, free_bytes: Optional[int],
+            backup_failed: bool = False) -> Dict[str, Any]:
     j = data / "paper_lifecycles.db"
     cycles = _rows(j, "SELECT cycle_key, started_at_utc, state, outcome, reason FROM loop_cycles")
     orders = _rows(j, "SELECT client_ref, state, submitted_at_utc, planned_at_utc FROM loop_orders")
@@ -128,22 +129,24 @@ def summary(day: date, now: datetime, *, data: Path, store: Path, free_bytes: Op
             line("Paper authorisation", "valid until %s UTC" % until.astimezone(timezone.utc).strftime("%d %b %H:%M") if until > now else "none now")
         except (IndexError, KeyError, TypeError, ValueError):       # no policy or no end time: nothing is authorised
             line("Paper authorisation", "none now")
-    from bot.monitoring.host import check_backup, check_disk
-    from tools.operations.backup import complete
-    b, d = check_backup(newest_backup_time(complete(store)), now), check_disk(free_bytes)
-    line("Backup", b.detail if b.status != "UNKNOWN" else None)
+    from bot.monitoring.host import check_backups, check_disk
+    from tools.operations.backup import status
+    try:
+        state: Optional[Dict[str, Any]] = status(store)
+    except OSError:
+        state = None
+    whole, age = check_backups(state, now)
+    d = check_disk(free_bytes)
+    said = [r.detail for r in ((whole, age) if whole.status == "ALARM" else (age,))]
+    line("Backup", None if "UNKNOWN" in (whole.status, age.status) and whole.status != "ALARM" else "; ".join((["today's backup FAILED"] if backup_failed and whole.status != "ALARM" else []) + said))
     line("Disk", d.detail if d.status != "UNKNOWN" else None)
-    dirty += [x for x, r in (("backup", b), ("disk", d)) if r.status == "ALARM"]
+    if backup_failed or "ALARM" in (whole.status, age.status):
+        dirty.append("backup")
+    if d.status == "ALARM":
+        dirty.append("disk")
     verdict = "NO: " + ", ".join(dirty) if dirty else ("NOT PROVEN: unknown " + ", ".join(unknown).lower() if unknown else "yes")
     text = "Paper trading, %s (New York day)\n%s\n%-22s %s\n" % (day.strftime("%A %d %B %Y"), "\n".join(out), "Clean day:", verdict)
     return dict(day=day.isoformat(), clean=not dirty and not unknown, unknown=unknown, dirty=dirty, text=text)
-
-
-def newest_backup_time(folders: Sequence[Path]) -> Optional[str]:
-    try:
-        return json.loads((folders[-1] / "manifest.json").read_text())["created_at_utc"] if folders else None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
 
 
 def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None) -> int:
@@ -165,7 +168,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
             free: Optional[int] = shutil.disk_usage(a.data).free
         except OSError:
             free = None
-        r = summary(day, now, data=Path(a.data), store=Path(a.store), free_bytes=free)
+        r = summary(day, now, data=Path(a.data), store=Path(a.store), free_bytes=free, backup_failed=rc != 0)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / ("%s.txt" % r["day"])).write_text(r["text"])
         print(r["text"], end="")

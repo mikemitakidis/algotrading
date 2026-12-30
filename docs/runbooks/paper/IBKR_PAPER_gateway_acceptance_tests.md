@@ -73,17 +73,21 @@ Offline evidence: `test_m21_paper_g_operations.py`. On the VPS each line needs i
 |---|---|---|---|
 | O1 | before the journal is created | `venv/bin/python3 -I -B tools/operations/backup.py create`, then `drill` | `BACKUP OK … verified`; `RESTORE DRILL OK` with the expected number of databases. **The bot's data is not changed** |
 | O2 | P3 | `install -m 0644 infra/logrotate/algo-paper /etc/logrotate.d/algo-paper`, then `logrotate -d /etc/logrotate.d/algo-paper` (a dry run) | no error; the seven logs are listed |
-| O3 | P4 | the daily service, installed with the other units and enabled **after** the monitor: `systemctl enable --now algo-paper-daily.timer` | next day: a new backup, `logs/daily/<date>.txt`, and `backup_age` OK in the monitor |
+| O3 | P4 | the daily service, installed with the other units and enabled **after** the monitor: `systemctl enable --now algo-paper-daily.timer` | next day: a new backup, `logs/daily/<date>.txt`, and `backup_age` and `backup_complete` OK in the monitor |
 
 - **Schedule:** 22:20 UTC every day. **Kept:** the newest 14 backups and the last one of each of 8 weeks.
-- **The monitor now also reports** `disk_space` (warning under 5 GiB, critical under 2) and `backup_age` (warning after 26 hours, critical after 50).
-  Until the first backup exists `backup_age` is UNKNOWN, so O1 must pass before P4.
+- **The monitor now also reports** `disk_space` (warning under 5 GiB, critical under 2) `backup_age` (warning after 26 hours, critical after 50) and
+  `backup_complete`. Until the first backup exists both are UNKNOWN, so O1 must pass before P4.
 - **Not covered:** `.env` and the IBC settings are never backed up. The backups lie on the same server, so they do not help if the server is lost.
   A copy elsewhere needs its own decision.
 - **Putting a backup back:** stop the loop, the monitor and the dashboard; `backup.py restore --to <new folder>`; move the present database aside; copy the
   restored one in; run `loop_journal_setup.py check`. The program itself never writes into `data/`.
-- **A database that disappears** makes the daily run fail every day until the operator confirms it (`create --accept-missing <name>`); no old backup is
-  removed meanwhile. A bot killed in the middle of a write also gives a failed backup until its next start has repaired the file.
+- **Sound is not complete.** Every finished backup is read back and sound. It is a complete recovery set only if nothing is lost against the earlier ones: a
+  database that is gone or empty, a table that is gone, or fewer records in the trade journal. (The loop makes a new, empty journal by itself.)
+- **An incomplete backup** is kept, and the daily run (exit 1), the monitor (`backup_complete` ALARM, critical), `verify` and `drill` (exit 3) report it every day
+  until the data is back or the operator confirms the loss (`create --accept-missing <name>`). `backup_age` counts complete backups only. No old backup is
+  removed meanwhile, and `restore` without `--name` refuses to choose.
+- A bot killed in the middle of a write also gives a failed backup until its next start has repaired the file.
 - **"Clean day" in the summary is information only.** The preregistered evidence rule decides which days count.
 
 ## Recording results

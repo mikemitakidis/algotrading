@@ -137,7 +137,7 @@ class Backups(Base):
         with self.assertRaisesRegex(B.BackupError, "zz.db"):
             self.create(NOW + timedelta(days=30))
         self.assertEqual(self.files(), good)
-        self.assertEqual([p.name for p in B.complete(self.store)], ["20270120T222000Z"])
+        self.assertEqual([p.name for p in B.finished(self.store)], ["20270120T222000Z"])
         (self.data / "zz.db").unlink()
         with mock.patch.object(B.shutil, "disk_usage", lambda p: mock.Mock(free=B.RESERVE)):
             with self.assertRaisesRegex(B.BackupError, "disk space"):
@@ -151,7 +151,7 @@ class Backups(Base):
         p = self.store / "20270119T222000Z.partial"
         p.mkdir(parents=True)
         (p / "manifest.json").write_text("{}")
-        self.assertEqual(B.complete(self.store), [])
+        self.assertEqual(B.finished(self.store), [])
         self.create()
         self.assertFalse(p.exists())
 
@@ -253,19 +253,19 @@ class Backups(Base):
         args = ["create", "--data", str(self.data), "--store", str(self.store)]
         for k in range(20):
             self.assertEqual(out(B.main, args, now=NOW + timedelta(days=k))[0], 0)
-        kept = [p.name for p in B.complete(self.store)]
+        kept = [p.name for p in B.finished(self.store)]
         self.journal.unlink()
         for k in (20, 21):                                          # every day, not only the first
             rc, o = out(B.main, args, now=NOW + timedelta(days=k))
             self.assertEqual((rc, "BACKUP INCOMPLETE: paper_lifecycles.db" in o), (1, True), o)
-        self.assertEqual([p.name for p in B.complete(self.store)][:len(kept)], kept)      # the last good copies stay
-        self.assertEqual(out(B.main, ["verify", "--store", str(self.store)])[0], 0)
+        self.assertEqual([p.name for p in B.finished(self.store)][:len(kept)], kept)      # the last good copies stay
+        self.assertEqual(out(B.main, ["verify", "--store", str(self.store)])[0], 3)
         self.assertEqual(out(B.main, args + ["--accept-missing", "other.db"], now=NOW + timedelta(days=22))[0], 1)
         rc, o = out(B.main, args + ["--accept-missing", "paper_lifecycles.db"], now=NOW + timedelta(days=23))
         self.assertEqual(rc, 0, o)
         self.assertEqual(out(B.main, args, now=NOW + timedelta(days=24))[0], 0)
         self.assertIn("journal orders None", out(B.main, ["drill", "--store", str(self.store)])[1])
-        (B.complete(self.store)[-1] / "manifest.json").write_text("{")
+        (B.finished(self.store)[-1] / "manifest.json").write_text("{")
         self.assertEqual(out(B.main, args, now=NOW + timedelta(days=25))[0], 1)            # an unreadable record hides nothing
 
     def program(self, *a, **kw):
@@ -360,7 +360,7 @@ c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("PRAGMA cache_
                 p.send_signal(rnd.choice((signal.SIGKILL, signal.SIGTERM)))
                 p.communicate()
                 killed += 1
-            for f in B.complete(self.store):                        # whatever counts as finished is sound
+            for f in B.finished(self.store):                        # whatever counts as finished is sound
                 B.verify(f)
             time.sleep(1.05 if p.returncode == 0 else 0)            # names have a resolution of one second
         self.assertGreater(killed, 0)
@@ -369,7 +369,7 @@ c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("PRAGMA cache_
         o = p.communicate(timeout=120)[0]
         self.assertEqual(p.returncode, 0, o)
         self.assertEqual(list(self.store.glob("*.partial")), [])
-        rows = json.loads((B.complete(self.store)[-1] / "manifest.json").read_text())["files"]
+        rows = json.loads((B.finished(self.store)[-1] / "manifest.json").read_text())["files"]
         live = next(f["rows"] for f in rows if f["name"] == "live.db")
         self.assertEqual((live["a"], live["a"] > 0), (live["b"], True))
         self.assertIsNone(w.poll())                                 # the bot was never disturbed
@@ -421,6 +421,13 @@ c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("PRAGMA cache_
         self.create()
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o700)
 
+    def test_a_drill_whose_journal_the_monitor_cannot_read_is_not_ok(self):
+        self.journal.unlink()
+        self.sql(self.journal, ("CREATE TABLE other (x)",))
+        self.create()
+        rc, o = out(B.main, ["drill", "--store", str(self.store)])
+        self.assertEqual((rc, "cannot read the restored journal" in o), (1, True), o)
+
     def test_retention(self):
         names = [(NOW + timedelta(days=k)).strftime("%Y%m%dT%H%M%SZ") for k in range(100)]
         gone = B.expired(names)
@@ -448,25 +455,39 @@ class HostChecks(Base):
             r = H.check_disk(free)
             self.assertEqual((r.status, r.severity), (st, sev), free)
 
+    def state(self, utc=NOW.isoformat(), missing=(), found=True):
+        return dict(found=found, missing=missing if missing is None else dict(missing), complete_utc=utc)
+
     def test_backup_age(self):
         for age, st, sev in ((0, OK, WARN), (26, OK, WARN), (26.1, ALARM, WARN), (50, ALARM, WARN), (50.1, ALARM, CRITICAL), (-1, UNKNOWN, WARN)):
-            r = H.check_backup((NOW - timedelta(hours=age)).isoformat(), NOW)
-            self.assertEqual((r.status, r.severity), (st, sev), age)
+            whole, r = H.check_backups(self.state((NOW - timedelta(hours=age)).isoformat()), NOW)
+            self.assertEqual((whole.status, r.check, r.status, r.severity), (OK, "backup_age", st, sev), age)
         for bad in (None, "", "x", "2027-01-20T10:00:00", 5):
-            self.assertEqual(H.check_backup(bad, NOW).status, UNKNOWN)
+            self.assertEqual(H.check_backups(self.state(bad), NOW)[1].status, UNKNOWN)
+
+    def test_completeness_is_judged_apart_from_the_age(self):
+        whole, age = H.check_backups(self.state(missing={"b.db": "gone", "a.db": "x"}), NOW)       # a complete one is fresh, the newest is not complete
+        self.assertEqual((whole.check, whole.status, whole.severity, whole.detail, age.status), ("backup_complete", ALARM, CRITICAL, "INCOMPLETE: a.db: x; b.db: gone", OK))
+        for st in (None, {}, self.state(missing=None), self.state(found=False), self.state(found=1), dict(self.state(), missing=["a.db"]), dict(self.state(), missing=0)):
+            self.assertEqual((H.check_backups(st, NOW)[0].status, H.check_backups(st, NOW)[0].severity), (UNKNOWN, CRITICAL), st)
 
     def test_in_the_monitor(self):
         kw = dict(journal_db=str(self.journal), now=NOW, interval=timedelta(minutes=15), market_open=False, gateway_health=None, observations={})
         self.assertNotIn("disk_space", {r.check for r in RC.collect(**kw)})
-        got = {r.check: r.status for r in RC.collect(**kw, host={"free_bytes": 9 * self.G, "newest_backup_utc": NOW.isoformat()})}
-        self.assertEqual((got["disk_space"], got["backup_age"]), (OK, OK))
-        self.assertEqual({r.check: r.status for r in RC.collect(**kw, host={})}["disk_space"], UNKNOWN)
-        self.assertIsNone(RC.read_host(str(self.store))["newest_backup_utc"])
+        got = {r.check: r.status for r in RC.collect(**kw, host={"free_bytes": 9 * self.G, "backups": self.state()})}
+        self.assertEqual((got["disk_space"], got["backup_complete"], got["backup_age"]), (OK, OK, OK))
+        got = {r.check: r.status for r in RC.collect(**kw, host={})}
+        self.assertEqual((got["disk_space"], got["backup_complete"], got["backup_age"]), (UNKNOWN,) * 3)
+        self.assertEqual(RC.read_host(str(self.store))["backups"], dict(found=False, missing=None, complete_utc=None))
         self.create()
         h = RC.read_host(str(self.store))
-        self.assertEqual((h["newest_backup_utc"], h["free_bytes"] > 0), (NOW.isoformat(), True))
-        (self.store / "20270120T222000Z/manifest.json").write_text("x")
-        self.assertIsNone(RC.read_host(str(self.store))["newest_backup_utc"])
+        self.assertEqual((h["backups"], h["free_bytes"] > 0), (self.state(), True))
+        m = self.store / "20270120T222000Z/manifest.json"
+        good = json.loads(m.read_text())
+        for bad in ("x", "[]", *(json.dumps({k: v for k, v in good.items() if k != gone}) for gone in ("missing", "expected", "created_at_utc", "files")),
+                    *(json.dumps(dict(good, **kv)) for kv in (dict(missing=[]), dict(missing=None), dict(missing={"a": 1}), dict(expected=[]), dict(expected={"a": 1}), dict(files=[]), dict(created_at_utc=5)))):
+            m.write_text(bad)
+            self.assertEqual(RC.read_host(str(self.store))["backups"], dict(found=True, missing=None, complete_utc=None), bad[:80])
 
     def test_the_program_with_the_flag(self):
         o = io.StringIO()
@@ -474,7 +495,7 @@ class HostChecks(Base):
             RC.main(["--journal", str(self.journal), "--alarms-db", str(self.t / "a.db"), "--log", str(self.t / "m.log"), "--host-checks", "--backups-dir", str(self.store)],
                     now=NOW, health=lambda: None, market_state=lambda *a: None)
         names = [c[0] for c in json.loads(o.getvalue())["checks"]]
-        self.assertEqual(names[-2:], ["disk_space", "backup_age"])
+        self.assertEqual(names[-3:], ["disk_space", "backup_complete", "backup_age"])
 
 
 class Summary(Base):
@@ -516,7 +537,7 @@ class Summary(Base):
         r, l = self.get()
         self.assertEqual(l, {"Scans": "4 run, 0 interrupted", "No entry because": "risk (2)", "Entries sent": "1", "Open or unresolved": "1 open, 0 waiting, 0 need review",
                              "Trades closed": "3", "Net result": "-$7.75 from 2 trade(s), 1 not final yet; since the start: $92.25 from 3 trade(s), 1 not final yet",
-                             "Alarms": "0 new (0 critical), 0 open now", "Paper authorisation": "valid until 20 Jan 23:00 UTC", "Backup": "newest backup 0.0 h old", "Disk": "20.0 GiB free", "Clean day": "yes"})
+                             "Alarms": "0 new (0 critical), 0 open now", "Paper authorisation": "valid until 20 Jan 23:00 UTC", "Backup": "newest complete backup 0.0 h old", "Disk": "20.0 GiB free", "Clean day": "yes"})
         self.assertTrue(r["clean"])
         self.assertTrue(r["text"].startswith("Paper trading, Wednesday 20 January 2027"))
 
@@ -575,15 +596,166 @@ class Summary(Base):
         self.assertEqual(rc, 0, o)
         self.assertIn("BACKUP OK", o)
         self.assertIn("Clean day:             yes", (self.t / "daily/2027-01-20.txt").read_text())
-        self.assertEqual(len(B.complete(self.store)), 2)
+        self.assertEqual(len(B.finished(self.store)), 2)
         self.assertEqual(self.run_daily("--summary-only")[0], 0)
-        self.assertEqual(len(B.complete(self.store)), 2)
+        self.assertEqual(len(B.finished(self.store)), 2)
         self.assertEqual(self.run_daily("--summary-only", "--day", "nonsense")[0], 1)
 
     def test_a_failed_backup_still_gives_the_summary_and_exit_1(self):
         (self.data / "zz.db").write_bytes(b"not a database" * 100)
         rc, o = self.run_daily()
         self.assertEqual((rc, "BACKUP FAILED" in o, "Paper trading, " in o), (1, True, True))
+
+
+class ALostDatabaseNeverLooksHealthy(Base):
+    """Only through the real programs, as systemd starts them: the daily run, the monitor and the backup tool."""
+    def setUp(self):
+        super().setUp()
+        with LoopJournal(str(self.journal))._tx() as c:
+            c.execute("INSERT INTO loop_cycles (cycle_key, started_at_utc, state) VALUES ('a', '2027-01-20T15:00:00+00:00', 'DONE')")
+            c.execute("INSERT INTO loop_cycles (cycle_key, started_at_utc, state) VALUES ('b', '2027-01-21T15:00:00+00:00', 'DONE')")
+        self.sql(self.data / "signals.db", ("CREATE TABLE portfolio_risk_state (key TEXT, value TEXT)",), ("INSERT INTO portfolio_risk_state VALUES ('broker_allocation_policy', '{}')",))
+        Monitor(str(self.data / "monitor_alarms.db"), clock=lambda: NOW).evaluate([CheckResult("gateway", OK, CRITICAL, "fine")])
+        rc, o = self.daily(NOW)
+        self.assertEqual((rc, "Clean day:             yes" in o), (0, True), o)
+        self.assertTrue(self.healthy(NOW))
+        self.good = {k: v for k, v in self.files().items()}
+        self.next = NOW + timedelta(days=1)
+
+    def daily(self, now, *a):
+        return out(D.main, ["--data", str(self.data), "--store", str(self.store), "--out", str(self.t / "daily"), *a], now=now)
+
+    def healthy(self, now):
+        """What the operator sees: does the monitor say OK for everything about the backups?"""
+        m = self.monitor(now)
+        self.assertIn("backup_age", m)
+        return set(m.values()) == {"OK"}
+
+    def monitor(self, now):
+        o = io.StringIO()
+        with redirect_stdout(o):
+            RC.main(["--journal", str(self.journal), "--alarms-db", str(self.t / "a.db"), "--log", str(self.t / "m.log"), "--host-checks", "--backups-dir", str(self.store)],
+                    now=now, health=lambda: None, market_state=lambda *a: None)
+        return {c[0]: c[1] for c in json.loads(o.getvalue())["checks"] if c[0].startswith(("backup", "disk"))}
+
+    def tool(self, *a, now=None):
+        return out(B.main, [*a, "--data", str(self.data), "--store", str(self.store)], now=now)
+
+    def lost(self, now):
+        """Nothing that reads the backups may call this healthy, and the earlier copies stay."""
+        rc, o = self.daily(now)
+        for later in (timedelta(0), timedelta(minutes=30), timedelta(hours=20)):
+            self.assertFalse(self.healthy(now + later), "the monitor calls the backups healthy")
+            self.assertEqual(self.monitor(now + later)["backup_complete"], "ALARM")
+        self.assertEqual(rc, 1, o)
+        self.assertIn("BACKUP INCOMPLETE: paper_lifecycles.db", o)
+        self.assertRegex(o, r"Backup: +INCOMPLETE: paper_lifecycles\.db")
+        self.assertRegex(o, r"Clean day: +NO: .*backup")
+        self.assertRegex(self.daily(now, "--summary-only")[1], r"Clean day: +NO: .*backup")       # also without a new backup run
+        self.assertIn("backup_complete", (self.t / "m.log").read_text())
+        for verb in ("verify", "drill"):
+            rc, o = self.tool(verb)
+            self.assertEqual(rc, 3, o)
+            self.assertIn("NOT A COMPLETE RECOVERY SET: paper_lifecycles.db", o)
+        files = self.files()
+        self.assertEqual({k: files.get(k) for k in self.good}, self.good)
+
+    def test_the_journal_is_deleted(self):
+        self.journal.unlink()
+        for k in range(3):
+            self.lost(self.next + timedelta(days=k))
+        for hours, st in ((25, "OK"), (44, "ALARM")):                # the age belongs to the last COMPLETE backup
+            self.assertEqual(self.monitor(NOW + timedelta(hours=hours))["backup_age"], st)
+
+    def test_the_journal_is_deleted_and_the_loop_makes_a_new_empty_one(self):
+        self.journal.unlink()
+        LoopJournal(str(self.journal))
+        for k in range(3):
+            self.lost(self.next + timedelta(days=k))
+
+    def test_the_journal_is_replaced_by_an_empty_file(self):
+        self.journal.write_bytes(b"")                               # a valid SQLite database without tables
+        self.lost(self.next)
+
+    def test_records_disappear_from_the_journal(self):
+        self.sql(self.journal, ("DELETE FROM loop_cycles WHERE cycle_key='a'",))
+        self.lost(self.next)
+        self.sql(self.journal, ("INSERT INTO loop_cycles (cycle_key, started_at_utc, state) VALUES ('c', '2027-01-21T16:00:00+00:00', 'DONE')",))
+        self.assertEqual(self.daily(self.next + timedelta(days=1))[0], 0)      # as many as before: this check counts, it does not compare contents
+
+    def test_a_table_disappears_from_another_database(self):
+        self.sql(self.data / "signals.db", ("DROP TABLE s",))
+        rc, o = self.daily(self.next)
+        self.assertFalse(self.healthy(self.next), "the monitor calls the backups healthy")
+        self.assertEqual((rc, "BACKUP INCOMPLETE: signals.db" in o), (1, True), o)
+
+    def test_every_table_of_another_database_is_empty(self):
+        self.sql(self.data / "signals.db", ("DELETE FROM s",))
+        self.assertEqual(self.daily(self.next)[0], 0)                # one emptied table can be normal
+        self.sql(self.data / "signals.db", ("DELETE FROM portfolio_risk_state",))
+        rc, o = self.daily(self.next + timedelta(days=1))
+        self.assertFalse(self.healthy(self.next + timedelta(days=1)), "the monitor calls the backups healthy")
+        self.assertIn("signals.db: every table is empty", o)
+
+    def test_a_backup_that_failed_today_is_not_covered_by_yesterdays(self):
+        (self.data / "zz.db").write_bytes(b"not a database" * 100)
+        rc, o = self.daily(self.next)
+        self.assertEqual(rc, 1)
+        self.assertRegex(o, r"Clean day: +NO: .*backup")
+
+    def test_files_of_the_newest_backup_that_vanished(self):
+        next(self.store.glob("2*/paper_lifecycles.db.gz")).unlink()
+        self.assertFalse(self.healthy(NOW), "the monitor calls the backups healthy")
+        self.assertRegex(self.daily(NOW, "--summary-only")[1], r"Clean day: +NOT PROVEN")
+
+    def test_normal_changes_are_not_a_loss(self):
+        self.sql(self.data / "signals.db", ("DELETE FROM s WHERE x > 10",), ("CREATE TABLE extra (x)",))         # old rows removed, a new table
+        self.sql(self.data / "new.db", ("CREATE TABLE t (x)",))
+        states = "INSERT INTO loop_data_states (decided_at_utc, saved_at_utc) VALUES ('x', 'x')"
+        self.sql(self.journal, (states,), (states,))
+        self.assertEqual(self.daily(NOW + timedelta(hours=1))[0], 0)
+        self.sql(self.journal, ("DELETE FROM loop_data_states WHERE id=1",))                                     # the loop keeps only the newest 2,000 of these
+        rc, o = self.daily(self.next)
+        self.assertEqual((rc, "Clean day:             yes" in o), (0, True), o)
+        self.assertTrue(self.healthy(self.next))
+
+    def test_restored_or_accepted_is_healthy_again(self):
+        saved = self.journal.read_bytes()
+        self.journal.unlink()
+        self.lost(self.next)
+        self.journal.write_bytes(saved)
+        self.assertEqual(self.daily(self.next + timedelta(days=1))[0], 0)
+        self.assertTrue(self.healthy(self.next + timedelta(days=1)))
+        self.journal.unlink()
+        self.lost(self.next + timedelta(days=2))
+        rc, o = self.tool("create", "--accept-missing", "paper_lifecycles.db", now=self.next + timedelta(days=3))
+        self.assertEqual(rc, 0, o)
+        self.assertTrue(self.healthy(self.next + timedelta(days=3)))
+        self.assertEqual(json.loads((sorted(self.store.glob("2*"))[-1] / "manifest.json").read_text())["accepted"], ["paper_lifecycles.db"])
+
+    def test_restore_does_not_choose_for_the_operator(self):
+        self.journal.unlink()
+        self.lost(self.next)
+        rc, o = self.tool("restore", "--to", str(self.t / "new"))
+        self.assertEqual((rc, (self.t / "new").exists()), (1, False), o)
+        self.assertIn("20270120T222000Z", o)                        # it names the last complete one
+        self.assertEqual(self.tool("restore", "--to", str(self.t / "new"), "--name", "20270120T222000Z")[0], 0)
+        self.assertTrue((self.t / "new/paper_lifecycles.db").exists())
+        self.assertEqual(self.tool("restore", "--to", str(self.t / "part"), "--name", "20270121T222000Z")[0], 3)
+        self.assertFalse((self.t / "part/paper_lifecycles.db").exists())
+
+    def test_incomplete_backups_never_push_out_complete_ones(self):
+        for k in range(1, 20):
+            self.assertEqual(self.daily(NOW + timedelta(days=k))[0], 0)
+        saved, kept = self.journal.read_bytes(), {p.name for p in self.store.glob("2*")}
+        self.journal.unlink()
+        for k in range(20, 40):
+            self.assertEqual(self.daily(NOW + timedelta(days=k))[0], 1)
+        self.assertEqual(len({p.name for p in self.store.glob("2*")} - kept), 20)        # nothing at all is removed while a loss is open
+        self.journal.write_bytes(saved)
+        self.assertEqual(self.daily(NOW + timedelta(days=40))[0], 0)
+        left = {p.name for p in self.store.glob("2*")}
+        self.assertGreaterEqual(len(left & kept), 13)               # 14 complete ones, one of them new
 
 
 class LogRotation(Base):
