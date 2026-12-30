@@ -346,6 +346,12 @@ class Permission(Base):
         for forged in (None, "", True, "made-up", {"allow": True}, SimpleNamespace(allow=True)):
             self.assertFalse(self.ok(forged)[0])
 
+    def test_one_permission_is_not_enough_for_two_orders(self):
+        """Review of 30 Dec: two orders that look the same (symbol, side, amount) and one decision. Only one of them may pass."""
+        d = self.ask()[2]["decision_id"]
+        first, second = self.ok(d), self.ok(d)
+        self.assertEqual((first[0], second[0]), (True, False))
+
     def test_refusals_resets_and_other_actors_are_no_permission(self):
         self.q = G.Quote(99.0, 100.0, self.now)
         self.assertEqual(self.ok(self.ask()[2]["decision_id"]), (False, "decision_is_no_permission"))
