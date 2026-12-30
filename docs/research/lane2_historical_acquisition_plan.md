@@ -54,9 +54,13 @@ The paid option stays Massive Developer at $79 a month: it states that [delisted
 | Risk | Check | Status |
 |---|---|---|
 | Disappeared companies | `delisted_coverage` against independent last trading days | built |
-| Survivorship | today's index list is **not** used for past dates; `survivorship_check` needs dated membership | check existed; **the dated membership list is still missing** |
+| Survivorship | today's index list is **not** used for past dates; `survivorship_check` needs dated membership; `research/dataqa/membership.py` rebuilds it backwards from today's list and the published changes | method **built 30 Dec** on invented companies; **the real list of changes is still missing** |
+| A company that came and went between two lists | **corrected after the review of 30 Dec.** Agreement on some days is no proof for the days between. `usable` now demands a **second, independent source of the changes** that names exactly the same ones, plus lists of earlier days. With lists alone it states the longest visit that could stay unseen (quarterly lists: about 91 days), refuses unless that is accepted, and marks the result "not complete" | built on invented companies. **Not proven for any real index.** What both sources forgot stays unseen. **The readiness report demands this proof** (second review of 30 Dec): a plain table, a proof with a blind spot, or one that does not cover the whole window can never be "ready", and the head of the report says so |
 | Ticker changes and reuse | `asof`, `rename_continuity`, `identity_segments` | built |
 | Corporate actions | raw prices against dated actions (`basis_check`); actions fetcher | existed; needs real data |
+| A split applied twice, too early or not at all | `research/dataqa/adjustment.py`: the past is rescaled only by splits that had already happened; a list of actions that contradicts the prices is refused | **built 30 Dec** on fixtures |
+| Dividends | they never change a price level; the owner's real gain is calculated separately (`holding_result`) | **built 30 Dec** on fixtures |
+| 1h and 4h bars | built from 15-minute bars of the regular session; gaps are counted; an unfinished bar is not shown | **built 30 Dec** on fixtures |
 | Missing bars, exchange calendar | `coverage_check` on real sessions, holidays and half days | existed; needs real data |
 | Look-ahead | raw prices; quality flags use only what was known then | existed |
 | Reproducibility | every page stored as received with its SHA-256; altered files are refused; `compare_downloads` finds rewritten history | built |
@@ -79,7 +83,12 @@ The paid option stays Massive Developer at $79 a month: it states that [delisted
 2. A fixed random sample of 150, drawn once with a published seed and frozen for the run.
 3. Keep the first 150 and state that the results apply to them only.
 
+## Limits of the conversion (30 December)
+- Spin-offs, unit splits and mergers are **not converted**. A company with one of them is refused, not guessed; the pilot will show how many are affected.
+- The form of the provider's action list comes from its documentation, not from a real answer.
+- The live scanner takes 1h bars from the provider. Their first bar of the day may contain trades before 9:30; ours never does. The pilot must compare the two.
+
 ## What is needed to continue
 1. Approval of the pilot, with its company list, on Issue #43. It needs the new Alpaca paper keys (A-2.3).
 2. Where it runs. This workspace cannot reach Alpaca, so the pilot would run on the VPS, in a separate folder and at low priority.
-3. A source of dated index membership. Candidates will be compared in the pilot request.
+3. A source of the index changes **and an independent list of an earlier day**. Without the second, the rebuilt past is refused: a forgotten change would go unnoticed. Candidates will be compared in the pilot request.

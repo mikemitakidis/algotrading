@@ -19,7 +19,10 @@ Checks
                 liquidity snapshot is available
   survivorship  point-in-time membership: members without bars FAIL; a
                 universe that records no exits is INCONCLUSIVE; otherwise the
-                survivor-vs-all return gap is quantified
+                survivor-vs-all return gap is quantified. PASS needs a
+                ``membership.Proven`` that is complete for the whole window. A
+                plain table, or a proof with a blind spot, is INCONCLUSIVE, and
+                the report says so in its head
   parity        the lane A scanner replica and labeller agree exactly with the
                 M17 simulator on the converted bars
 
@@ -48,13 +51,14 @@ import math
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from bot.scoring_truth.sessions import SessionCalendar
 from research.dataqa import stamps as ST
+from research.dataqa.membership import Proven
 from research.dataqa.quality import _split_candidates
 from research.economics.model import CorporateActions, SplitEvent, liquidity_asof
 
@@ -272,10 +276,31 @@ def membership_arrays(membership: pd.DataFrame, bars_by_symbol: Mapping[str, pd.
     return out
 
 
-def survivorship_check(membership: Optional[pd.DataFrame], daily_by_symbol: Mapping[str, pd.DataFrame], *,
+def membership_proof(membership: Union[pd.DataFrame, Proven, None], window_start: Optional[date], window_end: Optional[date]) -> Dict:
+    """Is it proven who was in the index on every day of the window? ``why`` says what is missing."""
+    def no(why: str, **kw) -> Dict:
+        return dict(dict(complete=False, why=why, blind_days=None, origins=[]), **kw)
+    if membership is None:
+        return no("no membership given")
+    if not isinstance(membership, Proven):
+        return no("a table without proof")
+    known = dict(blind_days=membership.blind_days, origins=list(membership.origins))
+    if not membership.unchanged():
+        return no("the table was changed after the proof", **known)
+    if window_start is None or window_end is None or window_start < membership.start or window_end > membership.as_of:
+        return no("the proof does not cover the whole window", **known)
+    if not membership.complete:
+        return no("a visit of up to %d days would not be seen" % membership.blind_days, **known)
+    return dict(known, complete=True, why="")
+
+
+def survivorship_check(membership: Union[pd.DataFrame, Proven, None], daily_by_symbol: Mapping[str, pd.DataFrame], *,
                        window_start: date, window_end: date, present: Optional[Iterable[str]] = None) -> Check:
     """``present``: symbols that have any bars at all (defaults to the keys of
     ``daily_by_symbol``). Returns use the converted daily bars."""
+    proof = membership_proof(membership, window_start, window_end)
+    if isinstance(membership, Proven):
+        membership = membership.periods
     if membership is None or len(membership) == 0:
         return Check("survivorship", INCONCLUSIVE, ["no_point_in_time_membership_survivorship_not_assessable"])
     mem = _membership(membership)
@@ -299,13 +324,15 @@ def survivorship_check(membership: Optional[pd.DataFrame], daily_by_symbol: Mapp
     surv_mean = float(np.mean(surv)) if surv else float("nan")
     detail = {"members_in_window": len(syms), "members_without_bars": without, "exited_in_window": exited,
               "annualised_mean_log_return_all": all_mean, "annualised_mean_log_return_survivors": surv_mean,
-              "survivorship_bias_estimate": surv_mean - all_mean if rets and surv else float("nan")}
+              "survivorship_bias_estimate": surv_mean - all_mean if rets and surv else float("nan"), "membership": proof}
     if without:
         return Check("survivorship", FAIL, ["%d_members_have_no_bars_(delisted_data_missing?)" % len(without)],
                      detail)
     if not exited:
         return Check("survivorship", INCONCLUSIVE, ["membership_records_no_exits_survivorship_cannot_be_ruled_out"],
                      detail)
+    if not proof["complete"]:
+        return Check("survivorship", INCONCLUSIVE, ["membership_not_complete:_" + proof["why"].replace(" ", "_")], detail)
     return Check("survivorship", PASS, ["bias_quantified"], detail)
 
 
@@ -351,7 +378,7 @@ def _bucket_grid(ts_utc, convention: str) -> str:
 def assess(bars: Mapping[str, Mapping[str, pd.DataFrame]], cal: SessionCalendar, *, origin: str,
            provider: str, declared_convention: Mapping[str, str], declared_basis: str,
            actions_by_symbol: Optional[Mapping[str, CorporateActions]] = None,
-           membership: Optional[pd.DataFrame] = None, window_start: Optional[date] = None,
+           membership: Union[pd.DataFrame, Proven, None] = None, window_start: Optional[date] = None,
            window_end: Optional[date] = None, run_parity: bool = True, max_missing: float = 0.02,
            min_parity: int = 30) -> Dict:
     """``bars``: {symbol: {timeframe: raw store frame}}. Returns a JSON-able
@@ -400,6 +427,7 @@ def assess(bars: Mapping[str, Mapping[str, pd.DataFrame]], cal: SessionCalendar,
         "provider": provider, "calendar": {"name": cal.name, "source": cal.source,
                                            "coverage": [str(cal.coverage_start), str(cal.coverage_end)]},
         "declared_convention": dict(declared_convention), "declared_basis": declared_basis,
+        "membership": membership_proof(membership, window_start, window_end),
         "overall": overall, "real_data_ready": bool(origin == "real" and overall == PASS),
         "symbols": per, "panel": [asdict(c) for c in panel], "_converted": converted,
     }
@@ -418,6 +446,7 @@ def render_markdown(report: Dict) -> str:
     L += ["- Origin: **%s**; provider: `%s`; calendar: %s (%s .. %s)" % (
         r["origin"], r["provider"], r["calendar"]["name"], *r["calendar"]["coverage"]),
           "- Declared convention: %s; declared basis: `%s`" % (r["declared_convention"], r["declared_basis"]),
+          "- Index membership: **%s**" % ("complete" if r["membership"]["complete"] else "NOT COMPLETE, %s. Results can look better than they were" % r["membership"]["why"]),
           "- **Overall: %s**; real-data ready: **%s**" % (r["overall"], "yes" if r["real_data_ready"] else "no"),
           "", "| Symbol | TF | Verdict | Failing / inconclusive checks |", "|---|---|---|---|"]
     for s, per in r["symbols"].items():
@@ -471,7 +500,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--convention", default="start", choices=("start", "close"),
                     help="provider's documented stamp convention (M16 providers stamp bar starts)")
     ap.add_argument("--actions", help="JSON {SYM: {complete: bool, splits: [[YYYY-MM-DD, ratio], ...]}}")
-    ap.add_argument("--membership", help="CSV symbol,start,end (point-in-time universe)")
+    ap.add_argument("--membership", help="CSV symbol,start,end (point-in-time universe). A file is no proof: the check stays INCONCLUSIVE")
     ap.add_argument("--start")
     ap.add_argument("--end")
     a = ap.parse_args(argv)
