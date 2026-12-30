@@ -195,5 +195,17 @@ class TheGate(unittest.TestCase):
         self.assertEqual(c.detail["exited_in_window"], ["FB", "OLD"])
 
 
+class Readiness(unittest.TestCase):
+    """Second review of 30 Dec: a study may be called ready only with a proven membership."""
+
+    def daily(self):
+        days = pd.date_range(START, AS_OF, freq="B", tz="UTC") + pd.Timedelta(hours=21)
+        return {s: pd.DataFrame(dict(ts_utc=days, close=[100.0 + k % 7 for k in range(len(days))])) for s in ("AAA", "BBB", "NEW", "META", "OLD", "FB")}
+
+    def test_a_table_that_nobody_has_proven_never_passes(self):
+        c = survivorship_check(M.rebuild(NOW, AS_OF, CHANGES, START), self.daily(), window_start=START, window_end=AS_OF)
+        self.assertEqual(c.verdict, "INCONCLUSIVE", c.reasons)
+
+
 if __name__ == "__main__":
     unittest.main()
