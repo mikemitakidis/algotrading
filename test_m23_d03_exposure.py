@@ -115,6 +115,23 @@ class Known(unittest.TestCase):
         self.assertAlmostEqual(rep([pos("AAA", 0.05)], daily_volume={"AAA": 100.0})["exit_days"]["AAA"], 0.5)
 
 
+class Review30December(unittest.TestCase):
+    """The two findings of the independent review of 30 December."""
+
+    def test_long_here_and_short_there_is_not_nothing(self):
+        r = rep([pos("AAA", 0.5), pos("AAA", -0.5, broker="etoro")])
+        self.assertAlmostEqual(r["gross"], 1.0)
+        self.assertAlmostEqual(r["net"], 0.0)
+        self.assertEqual({k: round(v, 6) for k, v in r["shares_by"]["broker"].items()}, {"ibkr_paper": 0.5, "etoro": 0.5})
+        self.assertEqual(r["checks"]["one_symbol"], BREACH)
+
+    def test_the_same_ticker_is_not_the_same_company(self):
+        r = rep([pos("AAA", 0.05), pos("AAA", -0.05, broker="etoro", price=7.0)])
+        self.assertAlmostEqual(r["gross"], 0.10)
+        self.assertEqual(r["status"], UNKNOWN)
+        self.assertTrue(any("AAA" in u for u in r["unknown"]), r["unknown"])
+
+
 class NotKnown(unittest.TestCase):
     def check(self, r, word, *names, status=UNKNOWN):
         self.assertEqual(r["status"], status, r["checks"])
