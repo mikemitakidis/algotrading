@@ -57,6 +57,9 @@ The paid option stays Massive Developer at $79 a month: it states that [delisted
 | Survivorship | today's index list is **not** used for past dates; `survivorship_check` needs dated membership | check existed; **the dated membership list is still missing** |
 | Ticker changes and reuse | `asof`, `rename_continuity`, `identity_segments` | built |
 | Corporate actions | raw prices against dated actions (`basis_check`); actions fetcher | existed; needs real data |
+| A split applied twice, too early or not at all | `research/dataqa/adjustment.py`: the past is rescaled only by splits that had already happened; a list of actions that contradicts the prices is refused | **built 30 Dec** on fixtures |
+| Dividends | they never change a price level; the owner's real gain is calculated separately (`holding_result`) | **built 30 Dec** on fixtures |
+| 1h and 4h bars | built from 15-minute bars of the regular session; gaps are counted; an unfinished bar is not shown | **built 30 Dec** on fixtures |
 | Missing bars, exchange calendar | `coverage_check` on real sessions, holidays and half days | existed; needs real data |
 | Look-ahead | raw prices; quality flags use only what was known then | existed |
 | Reproducibility | every page stored as received with its SHA-256; altered files are refused; `compare_downloads` finds rewritten history | built |
@@ -78,6 +81,11 @@ The paid option stays Massive Developer at $79 a month: it states that [delisted
 1. **Recommended: scan all 536,** if a supervised tick on the server stays well inside the 14-minute limit. No selection means no selection bias.
 2. A fixed random sample of 150, drawn once with a published seed and frozen for the run.
 3. Keep the first 150 and state that the results apply to them only.
+
+## Limits of the conversion (30 December)
+- Spin-offs, unit splits and mergers are **not converted**. A company with one of them is refused, not guessed; the pilot will show how many are affected.
+- The form of the provider's action list comes from its documentation, not from a real answer.
+- The live scanner takes 1h bars from the provider. Their first bar of the day may contain trades before 9:30; ours never does. The pilot must compare the two.
 
 ## What is needed to continue
 1. Approval of the pilot, with its company list, on Issue #43. It needs the new Alpaca paper keys (A-2.3).
