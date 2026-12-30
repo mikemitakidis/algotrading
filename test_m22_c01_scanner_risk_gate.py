@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from contextlib import closing
@@ -22,18 +23,20 @@ from types import SimpleNamespace
 import _test_isolation  # noqa: E402
 _test_isolation.install()
 
-from bot.broker_allocation import save_policy  # noqa: E402
+from bot.broker_allocation import load_policy, save_policy  # noqa: E402
 from bot.brokers.base import OrderIntent  # noqa: E402
 from bot.brokers.paper_broker import PaperBroker  # noqa: E402
 from bot.flywheel import init_flywheel_tables  # noqa: E402
 from bot.risk_authority import Authority  # noqa: E402
 from bot.scanner_risk import gate as G  # noqa: E402
 from bot.scanner_risk import governor_store as S  # noqa: E402
+from bot.scanner_risk import permits as P  # noqa: E402
 from test_m14_f_preflight import _seed_fresh_all_scopes, _valid_policy  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
 UTC = timezone.utc
 SEC = timedelta(seconds=1)
+LEGS = "market DAY; target limit GTC; stop GTC"
 
 
 def market(now, **kw):
@@ -62,6 +65,7 @@ class Base(unittest.TestCase):
             save_policy(c, self.policy())
             _seed_fresh_all_scopes(c)
             S.create(c)
+            P.create(c)
             S.manual_reset(c, "ibkr_paper", Authority.AUTO_ALLOWED, reason="test", actor="operator")
         self.quotes, self.state = [], market(self.now)
         self.q = G.Quote(99.98, 100.02, self.now - SEC)
@@ -83,8 +87,10 @@ class Base(unittest.TestCase):
             return self.q
         return G.ScannerRiskGate(**dict(dict(mode=mode, conn_factory=self.conn, market_state=lambda: self.state, quote=quote, clock=lambda: self.now), **kw))
 
-    def ask(self, mode="enforce", legacy=(True, None), intent=None, **kw):
-        return self.gate(mode, **kw).decide(self.broker, intent or self.intent(), *legacy)
+    def ask(self, mode="enforce", legacy=(True, None), intent=None, terms=None, **kw):
+        self.refs = getattr(self, "refs", 0) + 1                                                   # every order has its own reference
+        t = dict(dict(order_ref="scan-%d" % self.refs, contract="etoro_instrument:1001" if str(self.broker.name).startswith("etoro") else "ibkr_conid:265598", protection=LEGS), **(terms or {}))
+        return self.gate(mode, **kw).decide(self.broker, intent or self.intent(), *legacy, **t)
 
     def rows(self, table="risk_decisions"):
         with closing(self.conn()) as c:
@@ -333,39 +339,205 @@ class Governor(Base):
 
 
 class Permission(Base):
-    def ok(self, decision_id, **kw):
-        with closing(self.conn()) as c:
-            return G.approved(c, decision_id, **dict(dict(scope="ibkr_paper", symbol="AAPL", side="long", amount_usd=1000.2, now=datetime.now(UTC)), **kw))
+    """One decision of M14 lets one order pass, and only this one."""
 
-    def test_only_an_audited_fresh_and_matching_permission_counts(self):
-        d = self.ask()[2]["decision_id"]
-        self.assertEqual(self.ok(d), (True, "approved"))
-        for kw, why in ((dict(scope="ibkr_live"), "another_order"), (dict(symbol="MSFT"), "another_order"), (dict(side="short"), "another_order"), (dict(amount_usd=1000.3), "amount_above"), (dict(amount_usd=None), "amount_above"), (dict(amount_usd=0), "amount_above"), (dict(now=datetime.now(UTC) + 31 * SEC), "too_old"), (dict(now=datetime.now(UTC) - 10 * SEC), "too_old")):
-            r = self.ok(d, **kw)
-            self.assertEqual((r[0], why in r[1]), (False, True), (kw, r))
-        for forged in (None, "", True, "made-up", {"allow": True}, SimpleNamespace(allow=True)):
-            self.assertFalse(self.ok(forged)[0])
+    def order(self, record, intent=None, **kw):
+        o = P.order_from(intent or self.intent(), scope="ibkr_paper", order_ref=record["order_ref"], contract="ibkr_conid:265598", protection=LEGS)
+        return P.Order(**dict(vars(o), **kw))
+
+    def claim(self, decision_id, order, now=None):
+        with closing(self.conn()) as c:
+            return P.claim(c, decision_id, order, claimed_by="adapter", now=now or datetime.now(UTC))
+
+    def refused(self, decision_id, order, why, **kw):
+        r = self.claim(decision_id, order, **kw)
+        self.assertEqual((r.ok, r.first, why in r.reason), (False, False, True), r)
 
     def test_one_permission_is_not_enough_for_two_orders(self):
         """Review of 30 Dec: two orders that look the same (symbol, side, amount) and one decision. Only one of them may pass."""
-        d = self.ask()[2]["decision_id"]
-        first, second = self.ok(d), self.ok(d)
-        self.assertEqual((first[0], second[0]), (True, False))
+        r = self.ask()[2]
+        first, second = self.order(r), self.order(r, order_ref="scan-other")
+        self.assertEqual({k for k in vars(first) if vars(first)[k] != vars(second)[k]}, {"order_ref"})
+        self.assertEqual(self.claim(r["decision_id"], first), P.Claim(True, "claimed", True))
+        self.refused(r["decision_id"], second, "another_order")
+        self.assertEqual(len(self.rows("risk_order_claims")), 1)
+        r = self.ask()[2]                                                                          # also if the wrong one comes first
+        self.refused(r["decision_id"], self.order(r, order_ref="scan-other"), "another_order")
+        self.assertTrue(self.claim(r["decision_id"], self.order(r)).first)
 
-    def test_refusals_resets_and_other_actors_are_no_permission(self):
+    def test_the_same_order_may_ask_again_but_is_told_so(self):
+        r = self.ask()[2]
+        self.assertTrue(self.claim(r["decision_id"], self.order(r)).first)
+        for _ in range(3):
+            self.assertEqual(self.claim(r["decision_id"], self.order(r)), P.Claim(True, "same_order_again", False))
+        self.assertEqual(len(self.rows("risk_order_claims")), 1)
+        self.refused(r["decision_id"], self.order(r), "too_old", now=datetime.now(UTC) + 31 * SEC)
+
+    def test_a_reference_is_used_once_also_with_a_new_decision(self):
+        a = self.ask(terms=dict(order_ref="same"))[2]
+        b = self.ask(terms=dict(order_ref="same"))[2]
+        self.assertNotEqual(a["decision_id"], b["decision_id"])
+        self.assertTrue(self.claim(b["decision_id"], self.order(b)).first)
+        self.refused(a["decision_id"], self.order(a), "reference_already_used")
+
+    def test_nothing_may_be_exchanged(self):
+        r = self.ask()[2]
+        for kw in (dict(scope="ibkr_live"), dict(contract="ibkr_conid:1"), dict(symbol="MSFT"), dict(quantity=9), dict(quantity=11), dict(entry=99.99), dict(stop=95.0), dict(stop=96.01), dict(target=107.0),
+                   dict(protection="market DAY; no stop"), dict(strategy_version=2), dict(side="short", stop=106.0, target=96.0)):
+            self.refused(r["decision_id"], self.order(r, **kw), "another_order")
+        self.assertEqual(self.rows("risk_order_claims"), [])
+        self.assertEqual(self.order(r).digest(), self.order(r, entry=100, stop=96, target=106).digest())                    # 100 and 100.0 are one price
+        self.assertTrue(self.claim(r["decision_id"], self.order(r)).ok)
+
+    def test_two_callers_at_the_same_moment(self):
+        r = self.ask()[2]
+        for orders in ([self.order(r)] * 8, [self.order(r, order_ref="x%d" % k) for k in range(8)]):
+            got, start = [], threading.Barrier(8)
+
+            def one(o):
+                with closing(sqlite3.connect(self.path, timeout=20)) as c:
+                    start.wait()
+                    got.append(P.claim(c, r["decision_id"], o, claimed_by="t", now=datetime.now(UTC)))
+            ts = [threading.Thread(target=one, args=(o,)) for o in orders]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            same = orders[0] == orders[1]
+            self.assertEqual((sum(g.first for g in got), sum(g.ok for g in got)), (1, 8) if same else (0, 0), got)
+        self.assertEqual(len(self.rows("risk_order_claims")), 1)
+
+    def test_the_database_itself_allows_one(self):
+        with closing(self.conn()) as c:
+            c.execute("INSERT INTO risk_order_claims VALUES ('d1','r1','x','a','t')")
+            for row in ("('d1','r2','x','a','t')", "('d2','r1','x','a','t')"):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    c.execute("INSERT INTO risk_order_claims VALUES " + row)
+            c.execute("INSERT INTO risk_order_permits VALUES ('d1','r1','x','{}','p','AUTO_ALLOWED','t')")
+            for t in ("risk_order_claims", "risk_order_permits"):
+                for sql in ("UPDATE %s SET order_ref='z'", "DELETE FROM %s"):
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        c.execute(sql % t)
+
+    def test_changed_rules_end_a_permission(self):
+        r = self.ask()[2]
+        with closing(self.conn()) as c:
+            good = load_policy(c)
+            save_policy(c, self.policy(**{"global.kill_switch": True}))
+        self.refused(r["decision_id"], self.order(r), "policy_changed")
+        with closing(self.conn()) as c:
+            save_policy(c, good)
+            S.manual_reset(c, "ibkr_paper", Authority.PAPER_ONLY, reason="less", actor="operator")
+        self.refused(r["decision_id"], self.order(r), "authority_lowered")
+        with closing(self.conn()) as c, c:
+            c.execute("UPDATE risk_governor_state SET source_decision_id='nobody'")
+        self.refused(r["decision_id"], self.order(r), "authority_lowered")
+        with closing(self.conn()) as c:
+            S.manual_reset(c, "ibkr_paper", Authority.AUTO_ALLOWED, reason="back", actor="operator")
+        self.assertTrue(self.claim(r["decision_id"], self.order(r)).first)
+
+    def test_a_policy_changed_while_m14_decides(self):
+        """The digest is read before the decision: the change is noticed at the claim, whichever version M14 has used."""
+        import bot.risk_authority.preflight as F
+        real = F.run_risk_preflight
+
+        def meanwhile(conn, **kw):
+            res = real(conn, **kw)
+            with closing(self.conn()) as c:
+                save_policy(c, self.policy(**{"ibkr.max_single_trade_amount": 4999.0}))
+            return res
+        with unittest.mock.patch.object(F, "run_risk_preflight", meanwhile):
+            r = self.ask()[2]
+        self.refused(r["decision_id"], self.order(r), "policy_changed")
+
+    def test_age_and_forgery(self):
+        r = self.ask()[2]
+        o = self.order(r)
+        for now in (datetime.now(UTC) + 31 * SEC, datetime.now(UTC) - 10 * SEC):
+            self.refused(r["decision_id"], o, "too_old", now=now)
+        self.refused(r["decision_id"], o, "claim_error", now=datetime.now())
+        for forged in (None, "", True, {"allow": True}, SimpleNamespace(allow=True)):
+            self.refused(forged, o, "no_decision")
+        self.refused("made-up", o, "unknown_decision")
+        for not_an_order in (None, vars(o), SimpleNamespace(**vars(o))):
+            self.refused(r["decision_id"], not_an_order, "no_order")
+        with closing(self.conn()) as c:
+            for who in ("", " ", None):
+                self.assertFalse(P.claim(c, r["decision_id"], o, claimed_by=who, now=datetime.now(UTC)).ok)
+        self.assertEqual(self.rows("risk_order_claims"), [])
+
+    def test_refusals_resets_shadow_runs_and_other_actors_are_no_permission(self):
         self.q = G.Quote(99.0, 100.0, self.now)
-        self.assertEqual(self.ok(self.ask()[2]["decision_id"]), (False, "decision_is_no_permission"))
-        self.assertFalse(self.ok([r for r in self.rows() if r["source"] == "manual_reset"][0]["decision_id"])[0])
+        r = self.ask()[2]
+        self.refused(r["decision_id"], self.order(r), "no_permission")
+        self.assertEqual(self.rows("risk_order_permits"), [])
         self.q = G.Quote(99.98, 100.02, self.now)
-        d = self.ask()[2]["decision_id"]
-        for sql in ("actor='paper_loop'", "source='manual'", "requested_action='trade_close'", "request_json='x'", "request_json='{}'", "taken_at='x'"):
+        r = self.ask("shadow")[2]
+        self.assertTrue(r["allow"])
+        self.refused(r["decision_id"], self.order(r), "no_permit")                                 # watching allows nothing
+        r = self.ask()[2]
+        o, d = self.order(r), r["decision_id"]
+        self.refused([x for x in self.rows() if x["source"] == "manual_reset"][0]["decision_id"], o, "no_permission")
+        req = json.loads([x for x in self.rows() if x["decision_id"] == d][0]["request_json"])
+        for sql in ("actor='paper_loop'", "source='manual'", "requested_action='trade_close'", "request_json='x'", "request_json='{}'", "taken_at='x'", "broker_scope='ibkr_live'",
+                    *("request_json='%s'" % json.dumps(dict(req, **kw)) for kw in (dict(symbol="MSFT"), dict(side="short"), dict(leverage=2), dict(amount_usd=999.0), dict(amount_usd=None)))):
             with closing(self.conn()) as c, c:
-                old = c.execute("SELECT actor, source, requested_action, request_json, taken_at FROM risk_decisions WHERE decision_id=?", (d,)).fetchone()
+                old = c.execute("SELECT actor, source, requested_action, request_json, taken_at, broker_scope FROM risk_decisions WHERE decision_id=?", (d,)).fetchone()
                 c.execute("UPDATE risk_decisions SET %s WHERE decision_id=?" % sql, (d,))
-            self.assertFalse(self.ok(d)[0], sql)
+            self.assertFalse(self.claim(d, o).ok, sql)
             with closing(self.conn()) as c, c:
-                c.execute("UPDATE risk_decisions SET actor=?, source=?, requested_action=?, request_json=?, taken_at=? WHERE decision_id=?", (*old, d))
-        self.assertTrue(self.ok(d)[0])
+                c.execute("UPDATE risk_decisions SET actor=?, source=?, requested_action=?, request_json=?, taken_at=?, broker_scope=? WHERE decision_id=?", (*old, d))
+        self.assertTrue(self.claim(d, o).first)
+
+    def test_the_claim_is_stored_before_it_counts(self):
+        r = self.ask()[2]
+        with closing(self.conn()) as c:
+            c.execute("UPDATE risk_governor_state SET updated_by=updated_by")                      # the caller has an open transaction
+            self.assertEqual(P.claim(c, r["decision_id"], self.order(r), claimed_by="a", now=datetime.now(UTC)), P.Claim(False, "inside_another_transaction"))
+            c.rollback()
+            with closing(sqlite3.connect(self.path, timeout=0)) as other:
+                other.execute("BEGIN IMMEDIATE")                                                   # somebody else holds the lock
+                c.execute("PRAGMA busy_timeout=0")
+                self.assertEqual(P.claim(c, r["decision_id"], self.order(r), claimed_by="a", now=datetime.now(UTC)).reason, "claim_error:OperationalError")
+                other.rollback()
+            self.assertTrue(P.claim(c, r["decision_id"], self.order(r), claimed_by="a", now=datetime.now(UTC)).first)
+            self.assertFalse(c.in_transaction)
+        self.assertEqual(len(self.rows("risk_order_claims")), 1)                                   # seen by another connection
+
+    def test_without_tables_or_policy_nothing_passes(self):
+        r = self.ask()[2]
+        with closing(self.conn()) as c, c:
+            c.execute("DELETE FROM portfolio_risk_state")
+        self.refused(r["decision_id"], self.order(r), "claim_error:PermitError")
+        self.no(self.ask(), "policy_missing")
+        with closing(self.conn()) as c:
+            save_policy(c, self.policy())
+            c.execute("DROP TABLE risk_order_permits")
+        self.no(self.ask(), "scanner_m14_error:OperationalError")
+        self.refused(r["decision_id"], self.order(r), "claim_error:OperationalError")
+
+    def test_an_order_must_be_described_completely(self):
+        for t in (dict(order_ref=None), dict(order_ref=""), dict(order_ref=" x"), dict(order_ref="x" * 41), dict(order_ref=5), dict(protection=None), dict(protection="")):
+            self.no(self.ask(terms=t), "reference_or_text_missing")
+        for c in (None, "", "AAPL", "ibkr_conid:AAPL", "ibkr_conid:0", "ibkr_conid:12x", "ibkr_conid:\u0661", "etoro_instrument:1001", 265598):
+            self.no(self.ask(terms=dict(contract=c)), "contract_not_identified")
+        self.assertEqual(self.ask("shadow", terms=dict(contract=None))[:2], (True, None))
+        r = self.ask()[2]
+        for kw in (dict(quantity=0), dict(quantity=10.0), dict(quantity=True), dict(entry=None), dict(entry=float("nan")), dict(strategy_version=None), dict(stop=101.0), dict(side="buy"), dict(scope="paper"), dict(target=0.0)):
+            with self.assertRaises(P.PermitError):
+                self.order(r, **kw)
+        with self.assertRaises(P.PermitError):
+            P.order_from(self.intent(position_size=None), scope="ibkr_paper", order_ref="x", contract="ibkr_conid:1", protection=LEGS)
+        self.broker = Broker("etoro_paper")
+        self.no(self.ask(terms=dict(contract="ibkr_conid:265598")), "contract_not_identified")
+
+    def test_the_order_is_what_the_adapter_sends(self):
+        src = (REPO / "bot/brokers/ibkr_broker.py").read_text()
+        for line in ("lmtPrice=round(intent.target_price, 2)", "stopPrice=round(intent.stop_loss, 2)", "parent = MarketOrder(action, qty)"):
+            self.assertIn(line, src)
+        i = self.intent(stop_loss=95.994, target_price=106.006, position_size=2.5)
+        r = self.ask(intent=i)[2]
+        o = self.order(r, i)
+        self.assertEqual((o.quantity, o.stop, o.target), (2, 95.99, 106.01))
+        self.assertTrue(self.claim(r["decision_id"], o).first)
 
 
 class NotConnected(unittest.TestCase):
@@ -374,7 +546,7 @@ class NotConnected(unittest.TestCase):
         self.assertEqual(users, [])
 
     def test_it_sends_nothing_and_never_passes_an_assumed_market(self):
-        for f in ("gate", "governor_store"):
+        for f in ("gate", "governor_store", "permits"):
             src = (REPO / ("bot/scanner_risk/%s.py" % f)).read_text()
             self.assertNotRegex(src, r"\.submit\(|placeOrder|os\.environ|getenv|requests|urllib|socket")
         src = (REPO / "bot/scanner_risk/gate.py").read_text()

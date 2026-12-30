@@ -10687,6 +10687,7 @@ class G10_Hygiene(unittest.TestCase):
             "bot/scanner_risk/__init__.py",
             "bot/scanner_risk/gate.py",
             "bot/scanner_risk/governor_store.py",
+            "bot/scanner_risk/permits.py",
             "test_m22_c01_scanner_risk_gate.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
