@@ -255,7 +255,7 @@ class EnvironmentOnlyPolicy(unittest.TestCase):
     """`RiskPolicyView()` and `load_policy_view_from_env()` default to every broker and automatic trading on. They exist for
     tests and scripts without a database. These tests prove that no runtime decision can ever use them."""
     CHAIN = {"decide": {"bot/risk_authority/audit_decisions.py"}, "decide_and_audit": {"bot/risk_authority/preflight.py"},
-             "run_risk_preflight": {"bot/paper_loop_d2/risk_gate.py", "tools/etoro_live_write.py"},
+             "run_risk_preflight": {"bot/paper_loop_d2/risk_gate.py", "bot/scanner_risk/gate.py", "tools/etoro_live_write.py"},
              "load_policy_view_from_env": {"bot/risk_authority/engine.py"}, "RiskPolicyView": {"bot/risk_authority/engine.py"}}
 
     def test_every_use_is_known_and_the_policy_is_always_handed_over(self):

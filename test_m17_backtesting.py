@@ -4519,6 +4519,11 @@ class G10_Hygiene(unittest.TestCase):
             "bot/monitoring/data_states.py",
             "test_m21_paper_f_monitoring_sources.py",
             "test_m22_c02_paper_live_isolation.py",
+            # M22 C01 part 1: M14 for the scanner path; not connected, default off.
+            "bot/scanner_risk/__init__.py",
+            "bot/scanner_risk/gate.py",
+            "bot/scanner_risk/governor_store.py",
+            "test_m22_c01_scanner_risk_gate.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
