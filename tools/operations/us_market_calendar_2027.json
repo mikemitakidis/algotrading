@@ -1,0 +1,27 @@
+{
+ "exchange": "New York Stock Exchange, core trading session",
+ "first": "2027-01-01",
+ "last": "2027-12-31",
+ "open": "09:30",
+ "close": "16:00",
+ "closed": {
+  "2027-01-01": "New Year's Day",
+  "2027-01-18": "Martin Luther King Jr. Day",
+  "2027-02-15": "Washington's Birthday",
+  "2027-03-26": "Good Friday",
+  "2027-05-31": "Memorial Day",
+  "2027-06-18": "Juneteenth (observed)",
+  "2027-07-05": "Independence Day (observed)",
+  "2027-09-06": "Labor Day",
+  "2027-11-25": "Thanksgiving Day",
+  "2027-12-24": "Christmas Day (observed)"
+ },
+ "early_close": {
+  "2027-11-26": "13:00"
+ },
+ "sources": [
+  "https://www.nyse.com/markets/hours-calendars",
+  "https://s2.q4cdn.com/154085107/files/doc_news/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar-2025.pdf"
+ ],
+ "checked": "2026-12-30: identical to exchange_calendars 4.13.4 (XNYS) and pandas_market_calendars 5.7.3 (NYSE)"
+}

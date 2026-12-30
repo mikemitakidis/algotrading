@@ -1,7 +1,7 @@
 [Unit]
 # M21 PR-d (BLK-5): one read-only monitoring run (WP10 checks + risk-data
-# blocks) applied to the persistent alarm state. Writes only
-# data/monitor_alarms.db and logs/monitoring.log; LogSink only. Reads the
+# blocks) applied to the persistent alarm state. Writes only data/monitor_alarms.db,
+# data/day_evidence.db and logs/monitoring.log; LogSink only. Reads the
 # PAPER account's working orders over a separate READ-ONLY connection (port
 # 4002, client id 17); never places, changes or cancels an order. Installed
 # DISABLED; runs only while the operator's allow-file exists.
@@ -18,6 +18,9 @@ Group=root
 WorkingDirectory=/opt/algo-trader
 EnvironmentFile=-/opt/algo-trader/.env
 ExecStart=/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/monitoring/run_checks.py --broker-orders --host-checks
+# M21 C-4: after a run that worked, one record of what is running and whether somebody touched it (no broker, no
+# network). "-": a failed record never makes the monitoring fail; the day is then not proven.
+ExecStartPost=-/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/operations/day_evidence.py record
 # Exit 1 = the run worked and alarms are open (a normal outcome); 2 = the run failed.
 SuccessExitStatus=1
 TimeoutStartSec=120

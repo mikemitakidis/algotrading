@@ -79,6 +79,7 @@ class UnitFiles(unittest.TestCase):
         self.assertEqual(s["ExecStart"], "/opt/algo-trader/venv/bin/python3 -I -B "
                                          "/opt/algo-trader/tools/monitoring/run_checks.py --broker-orders "
                                          "--host-checks")
+        self.assertEqual(s["ExecStartPost"], "-/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/operations/day_evidence.py record")
         self.assertEqual(s["SuccessExitStatus"], "1")
         self.assertFalse(u.has_section("Install"))
 
