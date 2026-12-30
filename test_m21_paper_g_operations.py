@@ -662,10 +662,11 @@ class ALostDatabaseNeverLooksHealthy(Base):
 
     def test_the_journal_is_deleted(self):
         self.journal.unlink()
-        for k in range(3):
-            self.lost(self.next + timedelta(days=k))
+        self.daily(self.next)
         for hours, st in ((25, "OK"), (44, "ALARM")):                # the age belongs to the last COMPLETE backup
             self.assertEqual(self.monitor(NOW + timedelta(hours=hours))["backup_age"], st)
+        for k in range(1, 4):
+            self.lost(self.next + timedelta(days=k))
 
     def test_the_journal_is_deleted_and_the_loop_makes_a_new_empty_one(self):
         self.journal.unlink()
