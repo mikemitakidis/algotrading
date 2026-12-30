@@ -557,6 +557,18 @@ class Permission(Base):
         self.assertTrue(self.claim(r["decision_id"], o).first)
 
 
+class TwoApprovals(Permission):
+    """Second review of 30 Dec: each order alone is within the limit, both together are not. M14 sees an order only after it has become a position."""
+
+    def test_two_good_decisions_must_not_break_a_limit_together(self):
+        with closing(self.conn()) as c:
+            save_policy(c, self.policy(**{"ibkr.max_single_trade_amount": 1500.0, "ibkr.max_auto_trading_capital": 1500.0}))
+        a, b = self.ask()[2], self.ask(intent=self.intent(symbol="MSFT"))[2]
+        self.assertEqual((a["allow"], b["allow"]), (True, True))
+        got = [self.claim(a["decision_id"], self.order(a)).first, self.claim(b["decision_id"], self.order(b, self.intent(symbol="MSFT"))).first]
+        self.assertEqual(got, [True, False])
+
+
 class NotConnected(unittest.TestCase):
     def test_nothing_uses_it_yet(self):
         users = [str(p.relative_to(REPO)) for p in REPO.rglob("*.py") if "scanner_risk" in p.read_text(errors="replace") and "venv" not in p.parts and not p.name.startswith("test_") and p.parent.name != "scanner_risk"]
