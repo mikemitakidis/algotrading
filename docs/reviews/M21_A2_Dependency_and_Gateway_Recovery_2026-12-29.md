@@ -1,6 +1,6 @@
 # Dependency conflict and gateway recovery: diagnostics, correction and procedure
 
-**Date:** 29 December 2026, revised 30 December after ChatGPT's review of `4c15328`. **Builds on:** PR #34 (`76179fa`), whose approved files are unchanged.
+**Date:** 29 December 2026, revised 30 December after ChatGPT's reviews of `4c15328` and `f4eebb8`. **Builds on:** PR #34 (`76179fa`), whose approved files are unchanged.
 The reviewed diagnostic files (`a2_dependency_check.py`, `paper_gateway_evidence.py`, `capture.sh`) are also unchanged.
 
 | Step | What | Changes the VPS? | Status |
@@ -138,12 +138,17 @@ brokers allowed", while `bot/broker_allocation.py` treats it as "none". The othe
 output in parts below the limit that cut the 29 December result. Error text stays on the server; only its line count is shown.
 
 ## 7. Offline evidence
-- `test_m21_a2_dependency_and_gateway.py`: 69 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
+- `test_m21_a2_dependency_and_gateway.py`: 72 tests. The correction runs **real pip** in a throw-away virtualenv, then the rollback restores every
   file byte for byte. The gateway scripts run against fake system commands with planted secrets, none of which may appear in the output.
 - **Full rehearsal with the real packages** in a clean namespace (Python 3.12.3, the pinned requirements, `pandas-ta` 0.4.71b0, the deployed
   source at `/opt/algo-trader`; only `systemctl` was faked): **371 files, the same number as on the VPS**, and 24 folders archived; `pip check` clean; after the
   rollback all 10,759 files and folders are identical in content, mode, owner and time.
 - **C0, C1 and C against real systemd 255, `ss` and `needrestart` 3.6** in a throw-away copy of the system, with a stand-in for the gateway: good start; a foreign
   program on 4002 before and after the start; a LIVE port; a restart from outside; `ss` failing during the watch; a missing, foreign or changed service.
+- **Second review of 30 December (`f4eebb8`).** Two further defects were reported: separators written as backslash-t in C1, and a port without a shown owner being
+  overlooked in C. **Neither is in the published files** (checked byte by byte; the file hashes match): the separators were real TAB characters, which GitHub's
+  interface shows as `\t`, and `\$` inside double quotes reaches `grep` as `$`. Both places were easy to misread, so they are now explicit: a named separator, no
+  invisible character, and a port comparison without a pattern. With the two defects built in on purpose, the tests fail in 26 places. Hidden owners were also
+  tried against real sockets on all four ports. **B and C0 are byte-identical to `f4eebb8`.**
 - Mutation results and the full-suite result are in the PR.
 - **Not provable offline:** where the gateway is installed and the gateway's own login with the stored credentials.

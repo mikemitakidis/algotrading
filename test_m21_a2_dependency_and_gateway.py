@@ -589,6 +589,34 @@ esac""" % (d, d))
             (self.d / "s/group").write_text(group + "\n")
             self.assertEqual(self.go()[0], 3, group)
 
+    def test_a_listener_without_a_shown_owner_is_always_seen(self):
+        """`ss` shows no process when the owner is hidden (another namespace, the kernel). The port must count all the same: before
+        the start and during the watch, alone and among others, on every address form."""
+        for port, what in (("4001", "no LIVE port"), ("7496", "no LIVE port"), ("4002", "no paper port"), ("7497", "no paper port")):
+            for ports in (port + ":", port + ":200", "22: %s: 8080:200" % port):
+                self.setUp()
+                (self.d / "s/ports").write_text(ports + "\n")
+                with self.subTest(before=ports):
+                    self.assertRegex(self.go("check")[1], "NOT MET %s" % what)
+                    rc, out = self.go()
+                    self.assertEqual((rc, self.calls("start")), (2, []), out)
+        for ports, why in (("4001:", "a LIVE port opened"), ("7496:", "a LIVE port opened"), ("4002 4001:", "a LIVE port opened"), ("4002 7496:", "a LIVE port opened"),
+                           ("7497:", "unexpected IBKR port"), ("4002:", "not proven to belong"), ("4002 4002:", "not proven to belong")):
+            self.setUp()
+            self.on_start("echo active > $S/state; echo '%s' > $S/ports" % ports)
+            with self.subTest(after=ports):
+                rc, out = self.go()
+                self.assertEqual(rc, 3, out)
+                self.assertIn(why, out)
+        for line in ("LISTEN 0 50 *:4001 *:*", "LISTEN 0 50 [::]:4001 [::]:*", "LISTEN 0 50 [::ffff:127.0.0.1]:4001 *:*", "LISTEN 0 50 127.0.0.1%lo:4001 0.0.0.0:*", "LISTEN 0      4096         0.0.0.0:4001      0.0.0.0:*          "):
+            self.setUp()
+            exe(self.d / "bin/ss", "echo '%s'" % line)
+            self.assertRegex(self.go("check")[1], "NOT MET no LIVE port", line)
+        for line in ("LISTEN 0 50 *:40010 *:*", "LISTEN 0 50 *:14001 *:*", "LISTEN 0 50 *:22 10.0.0.1:4001", "LISTEN 4001 7496 *:22 *:*"):
+            self.setUp()
+            exe(self.d / "bin/ss", "echo '%s'" % line)
+            self.assertEqual(self.go("check")[0], 0, line)
+
     def test_a_foreign_listener_that_stays_is_state_unknown(self):
         self.on_start("echo active > $S/state; echo 4002:200 > $S/ports; touch $S/stays")
         f = self.d / "bin/systemctl"
@@ -924,6 +952,22 @@ if(-d q(DROP)) { foreach my $fn (sort <DROP/*.conf>) { eval do { local(@ARGV, $/
 
     def files(self):
         return {p.name: p.read_text() for p in (self.d / "conf.d").iterdir()}
+
+    def test_no_invisible_character_separates_the_fields(self):
+        """A reader, a browser or an editor must see exactly what is compared (review of 30 December)."""
+        for f in ("gateway_update_exclusion.sh", "paper_p2_gateway.sh"):
+            self.assertNotRegex((RUN / "paper" / f).read_text(), r"[^\x20-\x7e\n]", f)
+
+    def test_the_answers_come_from_perls_real_output(self):
+        """No text in this test is made up: the script's own functions read what its own Perl program prints from real files."""
+        functions = self.sh[:self.sh.index("NOW=$(load")]
+        ask = 'X=$(load "$DROP"); excluded "$X"; echo "excluded=$?"; conflict "$X"; echo "conflict=$?"; config "$X" | grep -c "^service"; config "$X" | grep -c "^rule"; grep "^service.ibg" <<< "$X"'
+        (self.d / "conf.d/90.conf").write_text(self.SAME % 0)
+        for extra, want in (("", "excluded=0 conflict=1 0 4 service\tibgateway.service\tkeep"),
+                            ("$nrconf{override_rc}{qr(^ibgateway)} = 1;\n", "excluded=1 conflict=0 0 5 service\tibgateway.service\tCONFLICT: rules disagree, the result is random"),
+                            ("$nrconf{override_rc} = {};\n", "excluded=1 conflict=1 0 0 service\tibgateway.service\trestart")):
+            (self.d / "conf.d/95.conf").write_text(extra)
+            self.assertEqual(" ".join(self.go("x", functions + ask)[1].splitlines()), want)
 
     def test_every_competing_rule_is_refused_wherever_it_stands(self):
         """BLOCKER #44-1: the complete configuration, in needrestart's own order, with the new file in its real position."""

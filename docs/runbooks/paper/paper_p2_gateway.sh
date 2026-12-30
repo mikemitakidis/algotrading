@@ -34,7 +34,14 @@ sockets() {
          line = a[n]; rest = $0; while (match(rest, /pid=[0-9]+/)) { line = line " " substr(rest, RSTART + 4, RLENGTH - 4); rest = substr(rest, RSTART + RLENGTH) }
          print line }' <<< "$all"
 }
-has() { grep -qE "^($2)( |\$)" <<< "$1"; }                       # $1 = output of sockets, $2 = ports
+# Is one of the ports $2 ... among the sockets $1? The port is the first field; it counts whether or not an owner is shown.
+has() {
+  local open=$1 port owners want; shift
+  while read -r port owners; do
+    for want in "$@"; do [ "$port" = "$want" ] && return 0; done
+  done <<< "$open"
+  return 1
+}
 # Every listener on 4002 names its processes, and each of them is in the control group of the service.
 ours() {
   local group port pids pid seen=0; group=$(state ControlGroup); [[ "$group" = /*[!/] ]] || return 1
@@ -64,8 +71,8 @@ preconditions() {           # prints each result; returns 1 if any is not met
   need "$([ "$mode" = paper ] && echo ok)" "the IBC settings the start script names say TradingMode=paper"
   need "$([ -z "$port" ] || [ "$port" = 4002 ] && echo ok)" "the API port is 4002 or left at the paper default"
   need "$(! grep -qiE '^[[:space:]]*(export[[:space:]]+)?(BROKER=["'\'']?ibkr_live|IBKR_LIVE_CONFIRMED=["'\'']?yes|IBKR_LIVE_ACCOUNT=["'\'']?[^"'\''[:space:]])' "$APP/.env" && [ -r "$APP/.env" ] && echo ok)" "no LIVE setting in .env"
-  need "$(open=$(sockets) && ! has "$open" '4001|7496' && echo ok)" "no LIVE port (4001, 7496) is open"
-  need "$(open=$(sockets) && ! has "$open" '4002|7497' && echo ok)" "no paper port (4002, 7497) is open yet"
+  need "$(open=$(sockets) && ! has "$open" 4001 7496 && echo ok)" "no LIVE port (4001, 7496) is open"
+  need "$(open=$(sockets) && ! has "$open" 4002 7497 && echo ok)" "no paper port (4002, 7497) is open yet"
   need "$(pgrep -x Xvfb > /dev/null 2>&1 || grep -q Xvfb "$START" 2>/dev/null; [ $? = 0 ] && echo ok)" "a virtual display is available"
   # These two have their own approvals (C0 and C1) and their own scripts, kept next to this one.
   need "$(python3 -I -B "$HERE/paper_gateway_install_check.py" > /dev/null 2>&1 < /dev/null && echo ok)" "the gateway program and everything it needs is installed (C0)"
@@ -105,7 +112,7 @@ start)
   RUN=$(state InvocationID); [ -n "$RUN" ] || halt "systemd did not identify this start"     # changes with every start, whoever asks for it
   while [ $((SECONDS - T0)) -lt "$WAIT" ]; do
     OPEN=$(sockets) || halt "the open ports could not be read"
-    has "$OPEN" '4001|7496' && halt "a LIVE port opened"
+    has "$OPEN" 4001 7496 && halt "a LIVE port opened"
     has "$OPEN" 7497 && halt "an unexpected IBKR port (7497) opened"
     grep -qiE "$REJECTED" "$LOG" 2>/dev/null && halt "IBKR rejected the login"
     [ "$(state ActiveState)/$(state NRestarts)/$(state InvocationID)" = "active/$RESTARTS/$RUN" ] || halt "the gateway program ended or restarted"

@@ -26,6 +26,7 @@ $LINE"
 RULE='(?^:^(?:ibgateway|algo-paper-loop|algo-paper-monitor)\.service$)'       # the same pattern as Perl prints it
 OURS="ibgateway.service algo-paper-loop.service algo-paper-monitor.service"
 SHOWN="$OURS algo-trader.service algo-trader-dashboard.service ssh.service"
+TAB=$'\t'                 # the separator that the Perl program below prints; never typed as an invisible character
 MODE=${1:-}
 refuse() { echo "REFUSED: $*. Nothing was changed."; exit 2; }
 unknown() { echo "STATE UNKNOWN: $*. Run check."; exit 3; }
@@ -61,16 +62,16 @@ load() { files_ok "$1" && MAIN=$MAIN DROP=$DROP FOLDER=$1 perl -MData::Dumper -e
     my %v = map { ($nrconf{override_rc}{$_} ? "restart" : "keep") => 1 } grep { $rc =~ /$_/ } keys %{$nrconf{override_rc}};
     print "service\t$rc\t", (!%v ? ($nrconf{defno} ? "keep, by the general default only" : "restart") : keys %v == 1 ? (keys %v)[0] : "CONFLICT: rules disagree, the result is random"), "\n";
   }' $SHOWN 2> /dev/null; }
-excluded() { local s; for s in $OURS; do grep -qxF "service	$s	keep" <<< "$1" || return 1; done; }
-conflict() { grep -qE "^service	($(sed 's/\./\\./g; s/ /|/g' <<< "$OURS"))	CONFLICT" <<< "$1"; }
-config() { grep -v '^service	' <<< "$1"; }                                    # without the lines derived from it
+excluded() { local s; for s in $OURS; do grep -qxF "service${TAB}$s${TAB}keep" <<< "$1" || return 1; done; }
+conflict() { grep -qE "^service${TAB}($(sed 's/\./\\./g; s/ /|/g' <<< "$OURS"))${TAB}CONFLICT" <<< "$1"; }
+config() { grep -v "^service${TAB}" <<< "$1"; }                                    # without the lines derived from it
 approved() { [[ "${C1_APPROVAL_REF:-}" =~ ^https://github\.com/mikemitakidis/algotrading/issues/3#issuecomment-[0-9]+$ ]] || refuse "C1_APPROVAL_REF must be the Issue #3 approval comment"; }
 
 NOW=$(load "$DROP") || refuse "needrestart's present configuration could not be read completely"
 case "$MODE" in
 check)
-  echo "configuration files read: main file and $(find "$DROP" -maxdepth 1 -name '*.conf' | wc -l) in conf.d; $(grep -c '^rule	' <<< "$NOW") rules"
-  sed -n 's/^service	\(.*\)	\(.*\)$/  \1: \2/p' <<< "$NOW"
+  echo "configuration files read: main file and $(find "$DROP" -maxdepth 1 -name '*.conf' | wc -l) in conf.d; $(grep -c "^rule${TAB}" <<< "$NOW") rules"
+  awk -F "$TAB" '$1 == "service" { print "  " $2 ": " $3 }' <<< "$NOW"
   if excluded "$NOW"; then echo "EXCLUDED: updates will not restart the gateway or the paper-loop services."; exit 0; fi
   if conflict "$NOW"; then echo "NOT EXCLUDED: another rule asks for the opposite, and needrestart picks one at random."
   else echo "NOT EXCLUDED: updates can restart the gateway."; fi; exit 1;;
@@ -89,7 +90,7 @@ apply)
   printf '%s\n' "$BODY" > "$T/conf.d/${FILE##*/}" || refuse "the new file could not be prepared"
   NEW=$(load "$T/conf.d") || refuse "the new rule could not be loaded"
   DIFF=$(diff <(config "$NOW") <(config "$NEW") | grep '^[<>]')
-  [ "$DIFF" = "> rule	$RULE	0" ] || refuse "with the new file, more or less than this one rule would change"
+  [ "$DIFF" = "> rule${TAB}$RULE${TAB}0" ] || refuse "with the new file, more or less than this one rule would change"
   excluded "$NEW" || refuse "another rule asks to restart one of these services, so the exclusion would not be reliable"
   undo() { rm -f -- "$FILE"; local a; a=$(load "$DROP") && [ ! -e "$FILE" ] && [ "$a" = "$NOW" ] || unknown "$1, and taking the file out again could not be confirmed"; refuse "$1; the file was taken out again"; }
   trap 'undo "interrupted"' INT TERM HUP
@@ -105,7 +106,7 @@ remove)
   rm -f -- "$FILE"
   AFTER=$(load "$DROP") && [ ! -e "$FILE" ] || unknown "the file was to be removed, and the configuration cannot be read"
   DIFF=$(diff <(config "$NOW") <(config "$AFTER") | grep '^[<>]')
-  case "$DIFF" in "< rule	$RULE	0"|"") ;; *) unknown "the file is removed, but more than this one rule changed";; esac
+  case "$DIFF" in "< rule${TAB}$RULE${TAB}0"|"") ;; *) unknown "the file is removed, but more than this one rule changed";; esac
   echo "REMOVED: this script's rule is gone. Every other rule and setting is as before.";;
 *) refuse "usage: check | apply | remove";;
 esac
