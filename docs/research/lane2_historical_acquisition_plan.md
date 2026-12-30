@@ -16,7 +16,9 @@ The evidence about companies that disappeared is mixed, and leaving them out mak
 | Source | Alpaca free plan, `/v2/stocks/bars` | history since 2016; the newest 15 minutes are excluded ([plans](https://docs.alpaca.markets/docs/about-market-data-api.md)) |
 | Feed | `sip`, set explicitly | the full US tape. A free account may otherwise default to one exchange, IEX |
 | Prices | `raw` | adjustments come later from dated splits and dividends, so no future knowledge enters a past price |
-| Company | `asof` = the last day wanted | the ticker then means the company it meant on that day |
+| Company | `asof` = the last day wanted, never later than the company's own last day | the ticker then means the company it meant on that day |
+| Days | New York days, sent as exact UTC instants: midnight to 23:59:59 New York time | a bare date leaves the last session open to interpretation; correct in winter, summer and on both clock changes |
+| List | every company with an independent source for its dates, and with companies that have ended | a download with a list of survivors is refused |
 | Timeframes | `1Day`, `15Min` | 1h and 4h bars are built from 15-minute bars, as the scanner does |
 | Limit | 150 calls a minute | the plan allows 200 |
 

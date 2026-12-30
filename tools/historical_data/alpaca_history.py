@@ -5,7 +5,12 @@ What it guarantees, so that a study can rely on the files:
   * A job counts only when its LAST page arrived (no next_page_token). A partial job is discarded and fetched again.
   * Prices are requested raw (``adjustment=raw``) from the full US tape (``feed=sip``). Split and dividend adjustment is
     done later with dated corporate actions, so nothing known only afterwards enters a past price.
-  * The company is pinned by ``asof``: a ticker is resolved on a stated date, not on today's date.
+  * The company is pinned by ``asof``: a ticker is resolved on a stated date inside the company's own dates, never later, so
+    a later owner of the ticker or a later rename cannot enter an earlier history.
+  * Days are New York days with exact limits: from midnight to 23:59:59 New York time, sent as UTC instants. A bare date
+    would leave it to the provider whether the last session is included, and the UTC day ends at 19:00 or 20:00 in New York.
+  * A download needs a list that names an independent source for every company and contains companies that have ended. A
+    list of survivors is refused.
   * Each request leaves at least MIN_AGE between its end and now (free plan: no SIP data younger than 15 minutes).
 
 ``plan`` is offline: jobs, bars, pages, time and disk. ``download`` refuses to start without an approval reference, a
@@ -23,9 +28,11 @@ import re
 import shutil
 import sys
 import time
+from datetime import time as clock
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 URL = "https://data.alpaca.markets/v2/stocks/bars"
@@ -39,6 +46,7 @@ APPROVAL = r"https://github\.com/mikemitakidis/algotrading/issues/(3|43)#issueco
 # Bars per full session with extended hours (upper bound) and in regular hours only.
 BARS_PER_DAY = {"1Day": (1, 1), "15Min": (64, 26), "1Min": (960, 390)}
 STORED_BYTES_PER_BAR = 30                       # gzip JSON estimate; the pilot replaces it with a measured figure
+NEW_YORK = ZoneInfo("America/New_York")
 FIELDS = ("t", "o", "h", "l", "c", "v", "n", "vw")
 
 
@@ -52,6 +60,8 @@ class Instrument:
     first: date          # first and last day wanted for this company
     last: date
     asof: Optional[date] = None      # day on which the ticker meant this company; None = the last day
+    ended: bool = False              # the company stopped trading under this ticker on `last`
+    source: str = ""                 # where the dates come from: not the provider whose coverage is being judged
 
 
 @dataclass(frozen=True)
@@ -63,8 +73,15 @@ class Job:
     asof: str
 
     @property
+    def limits(self) -> Tuple[str, str]:
+        """First and last second of the New York days start..end, in UTC. The provider's `end` is inclusive."""
+        z = lambda d, t: datetime.combine(date.fromisoformat(d), t, NEW_YORK).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        return z(self.start, clock(0, 0, 0)), z(self.end, clock(23, 59, 59))
+
+    @property
     def params(self) -> Dict[str, Any]:
-        return dict(symbols=",".join(self.symbols), timeframe=self.timeframe, start=self.start, end=self.end, asof=self.asof,
+        a, z = self.limits
+        return dict(symbols=",".join(self.symbols), timeframe=self.timeframe, start=a, end=z, asof=self.asof,
                     adjustment="raw", feed="sip", sort="asc", limit=PAGE_LIMIT)
 
     @property
@@ -80,6 +97,8 @@ def make_jobs(instruments: Sequence[Instrument], timeframes: Sequence[str], *, b
             raise ValueError("unusable symbol")
         if i.first > i.last or i.first < FIRST_DAY:
             raise ValueError("%s: dates outside the provider's coverage or reversed" % i.symbol)
+        if i.asof is not None and not i.first <= i.asof <= i.last:
+            raise ValueError("%s: asof lies outside the company's own dates" % i.symbol)
         if (i.symbol, i.first, i.last) in seen:
             raise ValueError("%s is listed twice for the same dates" % i.symbol)
         seen.add((i.symbol, i.first, i.last))
@@ -154,8 +173,7 @@ def _parse_page(body: bytes, job: Job, last: Dict[str, str]) -> Tuple[Dict[str, 
                 raise HistoryError("a bar has a missing or unusable field")
             if t <= last.get(sym, ""):
                 raise HistoryError("bars are repeated or out of order")
-            # New York midnight is 04:00 or 05:00 UTC, so the last evening's bars carry the next UTC date.
-            if not job.start <= t[:10] <= (date.fromisoformat(job.end) + timedelta(1)).isoformat():
+            if not job.limits[0] <= t <= job.limits[1]:
                 raise HistoryError("a bar lies outside the requested dates")
             last[sym] = t
         n[sym] = len(rows)
@@ -193,7 +211,7 @@ def fetch_job(job: Job, store: Path, transport: Transport, limiter: RateLimiter,
         if (folder / "job.json").exists():
             raise HistoryError("a stored job was altered; it is kept for inspection and not replaced")
         shutil.rmtree(folder)                                    # an interrupted job: start again
-    if datetime.combine(date.fromisoformat(job.end), datetime.max.time(), timezone.utc) + timedelta(hours=5) > now() - MIN_AGE:
+    if datetime.fromisoformat(job.limits[1].replace("Z", "+00:00")) > now() - MIN_AGE:
         raise HistoryError("the period has not ended yet")
     folder.mkdir(parents=True)
     pages, counts, last, tokens, token = [], {s: 0 for s in job.symbols}, {}, set(), None
@@ -267,9 +285,21 @@ def http_transport(key: str, secret: str, timeout: float = 60.0) -> Transport:
 
 
 def read_instruments(path: str) -> List[Instrument]:
-    """JSON list of {symbol, first, last, asof?}."""
-    d = lambda v: date.fromisoformat(v) if v else None
-    return [Instrument(r["symbol"], d(r["first"]), d(r["last"]), d(r.get("asof"))) for r in json.loads(Path(path).read_text())]
+    """JSON list of {symbol, first, last, asof?, ended?, source?}."""
+    d = lambda v: date.fromisoformat(v) if v else None  # noqa: E731
+    rows = json.loads(Path(path).read_text())
+    if any(not isinstance(r.get("ended", False), bool) or not isinstance(r.get("source", ""), str) for r in rows):
+        raise ValueError("ended must be true or false, and source a text")
+    return [Instrument(r["symbol"], d(r["first"]), d(r["last"]), d(r.get("asof")), r.get("ended", False), r.get("source", "").strip()) for r in rows]
+
+
+def cohort_problem(instruments: Sequence[Instrument]) -> Optional[str]:
+    """Why this list cannot be used for a study, or None. It cannot prove that the list is complete; the review does that."""
+    if any(not i.source or "alpaca" in i.source.lower() for i in instruments):
+        return "every company needs a source for its dates that is not the provider itself"
+    if not any(i.ended for i in instruments):
+        return "the list holds no company that has ended: a history of survivors looks better than it was"
+    return None
 
 
 def main(argv: Optional[Sequence[str]] = None, *, transport: Optional[Transport] = None, env: Optional[Mapping[str, str]] = None,
@@ -288,15 +318,18 @@ def main(argv: Optional[Sequence[str]] = None, *, transport: Optional[Transport]
         bad = [p for p in folders if verify_job(p) is None]
         print("%d job(s), %d incomplete or altered" % (len(folders), len(bad)))
         return 1 if bad or not folders else 0
-    jobs = make_jobs(read_instruments(a.instruments), a.timeframes.split(","))
+    instruments = read_instruments(a.instruments)
+    jobs = make_jobs(instruments, a.timeframes.split(","))
     est = estimate(jobs)
-    print(json.dumps(est))
+    print(json.dumps(dict(est, companies=len(instruments), ended=sum(i.ended for i in instruments), list_problem=cohort_problem(instruments))))
     if a.action == "plan":
         return 0
     store = Path(a.store or "")
     try:
         if not re.fullmatch(APPROVAL, a.approval_ref):
             raise HistoryError("a download needs --approval-ref <the approval comment>")
+        if cohort_problem(instruments):
+            raise HistoryError(cohort_problem(instruments))
         if not 0 < len(jobs) <= a.max_jobs:
             raise HistoryError("the plan has %d jobs; %d are approved" % (len(jobs), a.max_jobs))
         if not a.store or not store.is_dir():

@@ -46,7 +46,7 @@ class Provider:
             raise f
         if f:
             return f
-        rows = [(s, b) for s in sorted(params["symbols"].split(",")) for b in self.data.get(s, []) if params["start"] <= b["t"][:10] <= params["end"]]
+        rows = [(s, b) for s in sorted(params["symbols"].split(",")) for b in self.data.get(s, []) if params["start"] <= b["t"] <= params["end"]]
         k = int(params.get("page_token") or 0)
         out = {}
         for s, b in rows[k:k + self.size]:
@@ -182,8 +182,38 @@ class Fetch(Base):
     def test_a_period_that_has_not_ended_is_refused(self):
         j = self.job(end="2026-12-28")
         with self.assertRaises(H.HistoryError):
-            self.fetch(Provider(DATA), job=j, now=datetime(2026, 12, 29, 5, 10, tzinfo=timezone.utc))
-        self.assertEqual(self.fetch(Provider(DATA), job=j, now=datetime(2026, 12, 29, 5, 21, tzinfo=timezone.utc))["bars"]["AAA"], 4)
+            self.fetch(Provider(DATA), job=j, now=datetime(2026, 12, 29, 5, 19, 58, tzinfo=timezone.utc))
+        self.assertEqual(self.fetch(Provider(DATA), job=j, now=datetime(2026, 12, 29, 5, 19, 59, tzinfo=timezone.utc))["bars"]["AAA"], 4)
+
+    def test_the_first_and_the_last_session_are_complete(self):
+        """New York days, in winter, in summer and across both changes of the clock. The evening bars of the last day carry the
+        next UTC date; the first bars of the next day must stay out."""
+        ny = H.NEW_YORK
+        for first, last, a, z in (("2025-01-02", "2025-01-31", "2025-01-02T05:00:00Z", "2025-02-01T04:59:59Z"), ("2025-07-01", "2025-07-31", "2025-07-01T04:00:00Z", "2025-08-01T03:59:59Z"),
+                                  ("2025-03-07", "2025-03-10", "2025-03-07T05:00:00Z", "2025-03-11T03:59:59Z"), ("2025-10-31", "2025-11-03", "2025-10-31T04:00:00Z", "2025-11-04T04:59:59Z"),
+                                  ("2025-03-09", "2025-03-09", "2025-03-09T05:00:00Z", "2025-03-10T03:59:59Z"), ("2025-11-02", "2025-11-02", "2025-11-02T04:00:00Z", "2025-11-03T04:59:59Z")):
+            with self.subTest(first=first):
+                self.setUp()
+                f, l = date.fromisoformat(first), date.fromisoformat(last)
+                at = lambda d, h, m=0: datetime(d.year, d.month, d.day, h, m, tzinfo=ny).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+                inside = [at(f, 0), at(f, 4)] + ([at(l, 9, 30)] if l > f else []) + [at(l, 16), at(l, 19, 45), at(l, 23, 59)]
+                outside = [at(f - timedelta(1), 19, 45), at(f - timedelta(1), 23, 59), at(l + timedelta(1), 0), at(l + timedelta(1), 4)]
+                p = Provider({"AAA": [bar(t) for t in sorted(inside + outside)]}, size=2)
+                j = self.job(("AAA",), first, last)
+                rec = self.fetch(p, job=j)
+                self.assertEqual({(c["start"], c["end"]) for c in p.calls}, {(a, z)})
+                self.assertEqual([t.strftime("%Y-%m-%dT%H:%M:%SZ") for t in H.load_job(self.folder(j))["AAA"]["ts_utc"]], sorted(inside))
+                self.assertEqual(rec["bars"], {"AAA": len(inside)})
+                for t in outside:                                                  # a provider that ignores the limits is refused
+                    self.setUp()
+                    with self.assertRaises(H.HistoryError):
+                        self.fetch(lambda _, t=t: (200, json.dumps({"bars": {"AAA": [bar(t)]}, "next_page_token": None}).encode(), None), job=j)
+
+    def test_neighbouring_jobs_neither_overlap_nor_leave_a_gap(self):
+        js = H.make_jobs([H.Instrument("AAA", D(2016, 1, 4), D(2025, 12, 31))], ["1Day"])
+        t = lambda v: datetime.fromisoformat(v.replace("Z", "+00:00"))  # noqa: E731
+        for x, y in zip(js, js[1:]):
+            self.assertEqual(t(y.limits[0]) - t(x.limits[1]), timedelta(seconds=1))
 
     def test_rate(self):
         t, waits = [0.0], []
@@ -215,6 +245,7 @@ class Plan(Base):
     def test_bad_plans(self):
         a, z = D(2020, 1, 2), D(2020, 2, 1)
         for ins, tf in (([self.I("aaa", a, z)], "1Day"), ([self.I("AAA&x=1", a, z)], "1Day"), ([self.I("AAA", z, a)], "1Day"), ([self.I("AAA", D(2015, 1, 2), z)], "1Day"),
+                        ([self.I("AAA", a, z, D(2020, 2, 2))], "1Day"), ([self.I("AAA", a, z, D(2020, 1, 1))], "1Day"), ([self.I("AAA", a, z, D(2026, 1, 1))], "1Day"),
                         ([self.I("AAA", a, z), self.I("AAA", a, z)], "1Day"), ([self.I("AAA", a, z)], "5Min"), ([self.I("AAA", a, z), self.I("AAA", D(2019, 1, 2), z)], "1Day")):
             if len(ins) == 2 and ins[0].first != ins[1].first:
                 continue
@@ -227,9 +258,12 @@ class Plan(Base):
 
 
 class Command(Base):
+    LIST = [{"symbol": "AAA", "first": "2025-01-02", "last": "2025-01-31", "source": "index notices 2025"},
+            {"symbol": "BBB", "first": "2025-01-02", "last": "2025-01-31", "source": "exchange delisting notice", "ended": True}]
+
     def go(self, *a, provider=None, env=None):
         f = self.store.parent / "i.json"
-        f.write_text(json.dumps([{"symbol": "AAA", "first": "2025-01-02", "last": "2025-01-31"}, {"symbol": "BBB", "first": "2025-01-02", "last": "2025-01-31"}]))
+        f.write_text(json.dumps(self.LIST))
         o = io.StringIO()
         with redirect_stdout(o):
             rc = H.main([a[0], "--instruments", str(f), "--timeframes", "1Day", "--store", str(self.store), *a[1:]], transport=provider, env=env or {}, now=lambda: NOW)
@@ -242,6 +276,21 @@ class Command(Base):
         self.assertEqual((p.calls, list(self.store.iterdir())), ([], []))
         self.assertEqual(self.go("plan", provider=p)[0], 0)
         self.assertEqual(p.calls, [])
+
+    def test_a_list_of_survivors_or_without_a_source_is_refused(self):
+        p, a, b = Provider(DATA), *self.LIST
+        for bad, why in (([a, dict(b, ended=False)], "survivors"), ([a, {k: v for k, v in b.items() if k != "ended"}], "survivors"),
+                         ([a, dict(b, source="")], "source"), ([a, dict(b, source="  ")], "source"), ([dict(a, source="Alpaca assets list"), b], "source"),
+                         ([{k: v for k, v in a.items() if k != "source"}, b], "source")):
+            self.LIST = bad
+            rc, out = self.go("download", "--approval-ref", REF, "--max-jobs", "9", provider=p)
+            self.assertEqual((rc, why in out.splitlines()[-1]), (2, True), out)
+            self.assertIn(why, self.go("plan")[1])                               # the plan already says so
+        for bad in (dict(b, ended="yes"), dict(b, ended=1), dict(b, source=7)):
+            self.LIST = [a, bad]
+            with self.assertRaises(ValueError):
+                self.go("plan")
+        self.assertEqual((p.calls, list(self.store.iterdir())), ([], []))
 
     def test_missing_keys_or_disk(self):
         ok = ("--approval-ref", REF, "--max-jobs", "1")
