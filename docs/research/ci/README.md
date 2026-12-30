@@ -23,11 +23,12 @@ To enable it, the operator approves, then a reviewed PR moves the file to `.gith
 | Cost | none for a public repository |
 | Start | only a change of this one file in its own draft PR starts it. No other PR and no schedule ever does |
 | Tested commit | each job checks that it really has the exact commit listed |
-| Result | green only with `failed=0` and exactly one module without tests, as in the author's runs |
+| Result | green only with `failed=0`, exactly one module without tests, and **exactly the number of test modules listed for that commit** |
 
 **To run it, after the operator's explicit approval:**
 1. In the draft PR of branch `ci/independent-suite`: `git mv docs/research/ci/independent-suite.yml.example .github/workflows/independent-suite.yml`, then push. The run starts by itself.
-2. The reviewer compares the commit list with the open PRs and reads the logs.
+   **Push nothing else to that branch afterwards:** every further push would start the run again.
+2. The reviewer compares the commit list with the open PRs and reads the logs of **all 16 jobs**. The gate is passed only if every one is green. Failed, cancelled, skipped, timed out or stopped for lack of disk means **not passed**. A second try needs a new decision.
 3. The PR is closed. **It is never merged,** so nothing stays switched on.
 
 **What it shows and what not:** that the tests pass on a computer the author does not control. The tests themselves were written by the author; whether they check the right things stays a question for the review.
