@@ -10,8 +10,11 @@ Rules
   * An open order counts as if it were filled, in the direction that makes the exposure larger. A sell order never counts as
     protection before it is filled.
   * GROSS and NET are two different things. Long at one broker and short at the other is no bet on the price, but it is twice the
-    money at stake: margin, borrowing, liquidity, and a broker that can fail. All limits on size use gross. Only the questions
-    about direction (moving together, beta, bad day) use net. Every breakdown adds up to gross.
+    money at stake: margin, borrowing, liquidity, and a broker that can fail. All limits on size use gross, every ``one_...``
+    among them. Only the limits on direction (``direction_group``, ``beta``, ``bad_day``) use net.
+  * A group is counted twice, for two dangers. SIZE: papers that move together or exactly against each other, in full. A pair
+    that is long and short belongs here, because its hedge fails when the relation breaks. DIRECTION: only what wins and loses
+    together as it is held, by net. The first is never smaller than the second. Every breakdown adds up to gross.
   * Positions are set against each other only if ``instrument`` proves that they are the same paper (``identity``). Without the
     proof a position counts in full, is never netted, and no limit can be called kept. A ticker is no proof.
   * Only daily closes up to ``as_of`` are used. Prices must be comparable over time (adjusted for splits as known on that day).
@@ -56,7 +59,8 @@ class Limits:
     one_sector: float = 0.30
     one_country: float = 1.00
     foreign_currency: float = 0.30
-    one_group: float = 0.25             # positions that move together
+    one_group: float = 0.30             # gross: papers that move together or against each other, whatever the direction
+    direction_group: float = 0.25       # net: positions that win and lose together
     beta: float = 1.00
     bad_day: float = 0.03               # average loss on the worst 5% of days
     stress: float = 0.15
@@ -96,8 +100,9 @@ def _returns(closes: pd.DataFrame, symbols: Sequence[str], as_of: date, s: Setti
     return both, bad
 
 
-def groups(returns: pd.DataFrame, weight: Mapping[str, float], together: float) -> List[List[str]]:
-    """Positions that win and lose together, by net direction: high correlation in the direction they are held (long and short of twins cancel)."""
+def groups(returns: pd.DataFrame, weight: Mapping[str, float], together: float, *, directed: bool = True) -> List[List[str]]:
+    """``directed``: positions that win and lose together, high correlation in the direction they are held (long and short of twins cancel).
+    Otherwise: papers with a strong relation of either sign, whatever is held."""
     names = [x for x in returns.columns if weight.get(x)]
     if not names:
         return []
@@ -111,7 +116,7 @@ def groups(returns: pd.DataFrame, weight: Mapping[str, float], together: float) 
         return i
     for i in range(len(names)):
         for j in range(i):
-            c = m[i, j] * np.sign(weight[names[i]]) * np.sign(weight[names[j]])
+            c = m[i, j] * np.sign(weight[names[i]]) * np.sign(weight[names[j]]) if directed else abs(m[i, j])
             if np.isnan(m[i, j]) or c >= together:          # a price that never moves has no correlation: assume the worse
                 root[find(i)] = find(j)
     out: Dict[int, List[str]] = {}
@@ -196,13 +201,14 @@ def report(items: Optional[Sequence[Item]], equity: Optional[float], *, as_of: d
     known = [x for x in sorted(size) if x in ret]
     lost = sum(v for x, v in size.items() if x not in ret)
     out: Dict[str, Any] = dict(as_of=as_of.isoformat(), gross=gross, net=net, symbols=dict(sorted(worst.items(), key=lambda t: -abs(t[1]))), gross_by_symbol=dict(sorted(size.items(), key=lambda t: -t[1])), names=label, shares_by=parts, without_history=lost,
-                               groups=None, beta=None, volatility=None, bad_day=None, stress_market=None, stress_all_against=None, exit_days={})
+                               groups=None, clusters=None, beta=None, volatility=None, bad_day=None, stress_market=None, stress_all_against=None, exit_days={})
     if known:
         w = np.array([worst.get(x, 0.0) for x in known])
         r = ret[known].to_numpy()
         day = r @ w
         k = max(1, int(math.ceil(0.05 * len(day))))
         out["groups"] = [dict(symbols=g, share=sum(abs(worst[x]) for x in g), gross=sum(size[x] for x in g)) for g in groups(ret, worst, settings.together)]
+        out["clusters"] = [dict(symbols=g, gross=sum(size[x] for x in g)) for g in groups(ret, size, settings.together, directed=False)]
         out["volatility"] = float(np.std(day, ddof=1))
         out["bad_day"] = float(max(0.0, -np.sort(day)[:k].mean()))
         out["stress_all_against"] = float(np.array([size[x] for x in known]) @ np.std(r, axis=0, ddof=1) * settings.sigmas)
@@ -224,7 +230,8 @@ def report(items: Optional[Sequence[Item]], equity: Optional[float], *, as_of: d
         return OK if have is not None and complete else UNKNOWN
     all_known, history = not doubt, not doubt and not lost
     empty = not size
-    group = None if out["groups"] is None else max((g["share"] for g in out["groups"]), default=0.0)
+    bet = None if out["groups"] is None else max((g["share"] for g in out["groups"]), default=0.0)
+    cluster = out["clusters"][0]["gross"] if out["clusters"] else None
 
     def largest(k: str, skip: Sequence[str] = ()) -> float:
         return max((v for n, v in parts[k].items() if n not in (UNKNOWN, *skip)), default=0.0)
@@ -238,7 +245,9 @@ def report(items: Optional[Sequence[Item]], equity: Optional[float], *, as_of: d
         one_sector=check(largest("sector"), limits.one_sector, all_known and largest("sector") + unsorted["sector"] <= limits.one_sector),
         one_country=check(largest("country"), limits.one_country, all_known and largest("country") + unsorted["country"] <= limits.one_country),
         foreign_currency=check(foreign, limits.foreign_currency, all_known),
-        one_group=check(0.0 if empty else group, limits.one_group, all_known and (empty or group is not None and group + lost <= limits.one_group)),
+        # A paper without history could belong to the largest group.
+        one_group=check(0.0 if empty else cluster, limits.one_group, all_known and (empty or cluster is not None and cluster + lost <= limits.one_group)),
+        direction_group=check(0.0 if empty else bet, limits.direction_group, all_known and (empty or bet is not None and bet + lost <= limits.direction_group)),
         beta=check(0.0 if empty else None if out["beta"] is None else abs(out["beta"]), limits.beta, history),
         bad_day=check(0.0 if empty else out["bad_day"], limits.bad_day, history),
         stress=check(0.0 if empty else None if out["stress_all_against"] is None else max(out["stress_all_against"], out["stress_market"] or 0.0), limits.stress, history and (empty or out["stress_market"] is not None)),

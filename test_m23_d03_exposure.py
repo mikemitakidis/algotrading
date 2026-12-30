@@ -35,7 +35,7 @@ CLOSES = pd.DataFrame({"SPY": path(MKT), "AAA": path(1.5 * MKT + G.normal(0, 0.0
                        "IND": path(G.normal(0, 0.012, len(DAYS))), "EUR1": path(G.normal(0, 0.01, len(DAYS)))}, index=DAYS)
 META = {"SPY": dict(sector="Fund", country="US"), "AAA": dict(sector="Tech", country="US"), "AAB": dict(sector="Tech", country="US"), "IND": dict(sector="Energy", country="US"), "EUR1": dict(sector="Banks", country="DE")}
 VOL = {k: 1e6 for k in META}
-WIDE = Limits(gross=9, one_symbol=9, one_sector=9, one_country=9, foreign_currency=9, one_group=9, beta=9, bad_day=9, stress=9, exit_days=9)
+WIDE = Limits(gross=9, one_symbol=9, one_sector=9, one_country=9, foreign_currency=9, one_group=9, direction_group=9, beta=9, bad_day=9, stress=9, exit_days=9)
 
 
 def isin(body):
@@ -60,7 +60,8 @@ def rep(items, equity=10000.0, **kw):
     for k in ("symbols", "gross_by_symbol", "exit_days"):
         if k in out:
             out[k] = {back.get(x, x): v for x, v in out[k].items()}
-    out["groups"] = out.get("groups") and [dict(g, symbols=sorted(back[x] for x in g["symbols"])) for g in out["groups"]]
+    for k in ("groups", "clusters"):
+        out[k] = out.get(k) and [dict(g, symbols=sorted(back[x] for x in g["symbols"])) for g in out[k]]
     for x, name in back.items():
         out["unknown"] = [u.replace(" (%s)" % x, "").replace(x, name) for u in out["unknown"]]
     if out["status"] == OK or "gross" in out:                                       # always true, whatever the test is about
@@ -104,7 +105,7 @@ class Known(unittest.TestCase):
         base = [pos("AAA", 0.05)]
         self.assertEqual(rep(base)["status"], OK)
         for name, items, kw in (("gross", [pos("AAA", 1.2)], {}), ("one_symbol", [pos("AAA", 0.11)], {}), ("one_sector", [pos("AAA", 0.16), pos("AAB", 0.16)], {}), ("one_country", [pos("AAA", 0.6), pos("IND", 0.5)], {}),
-                                ("foreign_currency", [pos("EUR1", 0.31, currency="EUR")], {}), ("one_group", [pos("AAA", 0.13), pos("AAB", 0.13)], {}), ("beta", [pos("AAA", 0.8)], {}), ("bad_day", [pos("AAA", 1.2)], {}),
+                                ("foreign_currency", [pos("EUR1", 0.31, currency="EUR")], {}), ("one_group", [pos("AAA", 0.16), pos("AAB", -0.16)], {}), ("direction_group", [pos("AAA", 0.13), pos("AAB", 0.13)], {}), ("beta", [pos("AAA", 0.8)], {}), ("bad_day", [pos("AAA", 1.2)], {}),
                                 ("stress", [pos("AAA", 1.0), pos("IND", -1.0)], {}), ("exit_days", base, dict(daily_volume={"AAA": 10.0}))):
             r = rep(items, **kw)
             self.assertEqual((r["checks"][name], r["status"]), (BREACH, BREACH), name)
@@ -151,9 +152,9 @@ class Review30December(unittest.TestCase):
         r = rep([pos("AAA", 0.5), pos("AAA", -0.5, broker="etoro")])
         self.assertEqual((r["symbols"], r["groups"]), ({}, []))
         self.assertAlmostEqual(r["gross_by_symbol"]["AAA"], 1.0)
-        self.assertEqual({k for k, v in r["checks"].items() if v == BREACH}, {"one_symbol", "one_sector"})                  # size
+        self.assertEqual({k for k, v in r["checks"].items() if v == BREACH}, {"one_symbol", "one_sector", "one_group"})                  # size
         self.assertAlmostEqual(r["stress_all_against"], rep([pos("AAA", 1.0)])["stress_all_against"])                        # a crisis is not trusted to spare the hedge
-        self.assertEqual([r["checks"][k] for k in ("one_group", "beta", "bad_day")], [OK] * 3)                               # no direction, no bet on the price
+        self.assertEqual([r["checks"][k] for k in ("direction_group", "beta", "bad_day")], [OK] * 3)                               # no direction, no bet on the price
         self.assertEqual((r["beta"], r["bad_day"], r["volatility"]), (0.0, 0.0, 0.0))
         self.assertEqual(rep([pos("AAA", 0.5), pos("AAA", -0.5, broker="etoro")], limits=Limits(**dict(vars(WIDE), stress=0.01)))["checks"]["stress"], BREACH)
         self.assertAlmostEqual(r["exit_days"]["AAA"], 100 / 1e5)                                                             # both sides have to be closed
@@ -166,8 +167,23 @@ class Review30December(unittest.TestCase):
     def test_a_group_can_be_too_large_without_any_direction(self):
         """Second review of 30 Dec: 50% long and 50% short of one paper, or of two twins, is 100% in one group. ``one_group`` is a limit on size."""
         for other in ("AAA", "AAB"):
-            r = rep([pos("AAA", 0.5), pos(other, -0.5, broker="etoro")], limits=Limits(**dict(vars(WIDE), one_group=0.25)))
+            r = rep([pos("AAA", 0.5), pos(other, -0.5, broker="etoro")], limits=Limits(**dict(vars(WIDE), one_group=0.25, direction_group=0.25)))
             self.assertEqual((r["checks"]["one_group"], r["status"]), (BREACH, BREACH), other)
+            self.assertEqual((r["checks"]["direction_group"], round(r["clusters"][0]["gross"], 6)), (OK if other == "AAA" else BREACH, 1.0))     # twins held against each other: two single bets of 50%
+
+    def test_two_groups_for_two_dangers(self):
+        r = rep([pos("AAA", 0.05), pos("AAB", -0.04), pos("IND", 0.03)])
+        self.assertEqual([(c["symbols"], round(c["gross"], 6)) for c in r["clusters"]], [(["AAA", "AAB"], 0.09), (["IND"], 0.03)])
+        self.assertEqual(sorted(g["symbols"] for g in r["groups"]), [["AAA"], ["AAB"], ["IND"]])
+        mirror = CLOSES.assign(IND=1e4 / CLOSES["AAA"])                                         # falls when AAA rises
+        r = rep([pos("AAA", 0.05), pos("IND", 0.04)], closes=mirror)
+        self.assertEqual(([c["symbols"] for c in r["clusters"]], sorted(g["symbols"] for g in r["groups"])), ([["AAA", "IND"]], [["AAA"], ["IND"]]))
+        r = rep([pos("AAA", 0.05), pos("IND", -0.04)], closes=mirror)
+        self.assertEqual([g["symbols"] for g in r["groups"]], [["AAA", "IND"]])                 # held so that both win together
+        r = rep([pos("AAA", 0.05), pos("IND", 0.22)], closes=CLOSES.drop(columns="IND"), limits=Limits(**dict(vars(WIDE), one_group=0.25)))
+        self.assertEqual((r["checks"]["one_group"], r["checks"]["direction_group"]), (UNKNOWN, OK))      # IND might belong to it
+        r = rep([pos("AAA", 0.05), pos("IND", 0.22)], closes=CLOSES.drop(columns="IND"), limits=Limits(**dict(vars(WIDE), direction_group=0.25)))
+        self.assertEqual(r["checks"]["direction_group"], UNKNOWN)
 
     def test_an_order_works_only_at_its_own_broker(self):
         sell = lambda broker, share=-0.06, **kw: pos("AAA", share, broker=broker, is_order=True, **kw)                       # noqa: E731
@@ -218,6 +234,12 @@ class Review30December(unittest.TestCase):
             every = sum(abs(i.qty) * i.price / 10000 for i in items)
             self.assertTrue(held_ - 1e-9 <= r["gross"] <= every + 1e-9, (held_, r["gross"], every))
             self.assertEqual(r["status"] == OK, all(i.instrument for i in items))
+            for bet in r["groups"] or []:                                                       # every group by direction lies inside one group by size, and is never larger
+                around = [c for c in r["clusters"] if set(bet["symbols"]) <= set(c["symbols"])]
+                self.assertEqual(len(around), 1)
+                self.assertLessEqual(bet["share"], around[0]["gross"] + 1e-9)
+            if r["clusters"]:
+                self.assertAlmostEqual(sum(c["gross"] for c in r["clusters"]), r["gross"] - r["without_history"])
 
 
 class Identity(unittest.TestCase):

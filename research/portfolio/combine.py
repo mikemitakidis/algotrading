@@ -8,7 +8,7 @@ A position or order without a proven identity (``identity``) keeps its amount, b
 no limit kept.
 
 Input rows are plain dictionaries in the form that the existing read-only readers produce, plus ``broker_id``, the broker's own number of the
-paper. **The readers do not deliver that number yet**, so with today's data every position is unidentified.
+paper. The eToro reader delivers it (``instrument_id``), **the IBKR reader does not**. The checked list does not exist yet.
   positions   symbol, side (long/short), qty, mark_price, currency, exposure_usd          (bot/risk_authority readers)
   orders      symbol, side (buy/sell), qty, filled, price, currency, group (orders of which only one can fill), opens (never closes a position)
   trades      client_ref, symbol, direction, qty, state, strategy_id                       (loop_orders)
