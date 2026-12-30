@@ -175,6 +175,8 @@ class Review30December(unittest.TestCase):
         r = rep([pos("AAA", 0.05), pos("AAB", -0.04), pos("IND", 0.03)])
         self.assertEqual([(c["symbols"], round(c["gross"], 6)) for c in r["clusters"]], [(["AAA", "AAB"], 0.09), (["IND"], 0.03)])
         self.assertEqual(sorted(g["symbols"] for g in r["groups"]), [["AAA"], ["AAB"], ["IND"]])
+        r = rep([pos("AAA", 0.05), pos("IND", 0.20)], limits=Limits(**dict(vars(WIDE), one_group=0.15)))
+        self.assertEqual(([c["symbols"] for c in r["clusters"]], r["checks"]["one_group"]), ([["IND"], ["AAA"]], BREACH))      # the largest group decides
         mirror = CLOSES.assign(IND=1e4 / CLOSES["AAA"])                                         # falls when AAA rises
         r = rep([pos("AAA", 0.05), pos("IND", 0.04)], closes=mirror)
         self.assertEqual(([c["symbols"] for c in r["clusters"]], sorted(g["symbols"] for g in r["groups"])), ([["AAA", "IND"]], [["AAA"], ["IND"]]))
