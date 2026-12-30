@@ -3,14 +3,17 @@
   venv/bin/python3 -I -B tools/paper_loop/paper_live_isolation.py check
       READ-ONLY. Run it before P4 and on every activation day. Each line is one independent
       condition; every one must hold. A condition that cannot be read does not hold.
+  ... preview-routing
+      READ-ONLY. Every value of the complete stored policy that restrict-routing would change, before -> after.
   C02_APPROVAL_REF='<Issue #3 approval URL>' venv/bin/python3 -I -B \\
       tools/paper_loop/paper_live_isolation.py restrict-routing
       Changes ONE thing in the stored broker policy: routing allows only `paper` and
       `ibkr_paper`, with no other route. Caps, kill switches and lanes are not changed. The
-      previous policy is saved next to the database first (mode 0600).
-  ... restore-routing <that file>     puts the previous routing block back.
+      previous policy is saved next to the database first (mode 0600). Prints the complete before -> after record.
+  ... restore-routing <that file>     puts the previous routing block back and prints the same record.
+Both changes are database writes on the VPS: each needs its own approval, after the preview has been seen.
 
-Prints yes/no and fixed words only: never a value from .env, an account or a policy amount.
+Prints yes/no, fixed words and the changed routing values: never a value from .env, an account or a policy amount.
 Exit 0 = isolated / done; 1 = NOT isolated; 2 = refused or failed (nothing changed).
 """
 from __future__ import annotations
@@ -146,10 +149,33 @@ def write_routing(db: str, change: Callable[[dict], dict]) -> Tuple[dict, dict]:
     return old, new
 
 
+def paper_routing(old: dict) -> dict:
+    """The routing block that allows paper only. Every other key of the block stays."""
+    return dict(old["routing"], default_broker="paper", route_overrides={}, allowed_brokers=list(PAPER_ONLY), etoro_live_enabled=False)
+
+
+def differences(old: Any, new: Any, path: str = "") -> List[str]:
+    """Every value that differs between two policies, with its full path: the complete before/after record of a change."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return [line for k in sorted(set(old) | set(new)) for line in
+                (differences(old[k], new[k], path + "." + k if path else k) if k in old and k in new else
+                 ["%s: %s -> %s" % (path + "." + k if path else k, json.dumps(old[k], sort_keys=True) if k in old else "(absent)",
+                                    json.dumps(new[k], sort_keys=True) if k in new else "(absent)")])]
+    return [] if json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True) else [
+        "%s: %s -> %s" % (path, json.dumps(old, sort_keys=True), json.dumps(new, sort_keys=True))]
+
+
+def show(old: dict, new: dict) -> None:
+    d = differences(old, new)
+    print("changed values in the complete stored policy: %d" % len(d))
+    for line in d:
+        print("  " + line)
+
+
 def main(argv: Optional[List[str]] = None, *, app: Path = REPO, ports: Callable[[], Set[int]] = listening_ports,
          health: Optional[Callable[[], Any]] = None, process_env: Optional[Mapping[str, str]] = None) -> int:
     ap = argparse.ArgumentParser(description="paper/live isolation")
-    ap.add_argument("action", choices=("check", "restrict-routing", "restore-routing"))
+    ap.add_argument("action", choices=("check", "preview-routing", "restrict-routing", "restore-routing"))
     ap.add_argument("file", nargs="?")
     args = ap.parse_args(argv)
     pe = os.environ if process_env is None else process_env
@@ -165,13 +191,22 @@ def main(argv: Optional[List[str]] = None, *, app: Path = REPO, ports: Callable[
         print("ISOLATED: LIVE trading is unreachable (%d conditions). Nothing was changed." % len(rs) if not bad else
               "NOT ISOLATED: %d of %d conditions are not met. Do not activate. Nothing was changed." % (bad, len(rs)))
         return 1 if bad else 0
+    if args.action == "preview-routing":
+        try:
+            old = stored_policy(db)
+            show(old, dict(old, routing=paper_routing(old)))
+            print("PREVIEW of restrict-routing. Nothing was changed.")
+            return 0
+        except Exception as e:
+            print("FAILED (%s): the stored policy could not be read. Nothing was changed." % type(e).__name__)
+            return 2
     if not re.fullmatch(APPROVAL, pe.get("C02_APPROVAL_REF", "")):
         print("REFUSED: C02_APPROVAL_REF must be the Issue #3 approval comment. Nothing was changed.")
         return 2
     try:
         if args.action == "restore-routing":
             saved = json.loads(Path(args.file or "").read_text())["routing"]
-            write_routing(db, lambda old: saved)
+            show(*write_routing(db, lambda old: saved))
             print("RESTORED: the previous routing block. Run check.")
             return 0
         before = stored_policy(db)
@@ -179,9 +214,9 @@ def main(argv: Optional[List[str]] = None, *, app: Path = REPO, ports: Callable[
         fd = os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(before, f, sort_keys=True)
-        old, new = write_routing(db, lambda old: dict(old["routing"], default_broker="paper", route_overrides={},
-                                                      allowed_brokers=list(PAPER_ONLY), etoro_live_enabled=False))
+        old, new = write_routing(db, paper_routing)
         assert old == before and {k: v for k, v in old.items() if k != "routing"} == {k: v for k, v in new.items() if k != "routing"}
+        show(old, new)
         print("DONE: only paper and ibkr_paper are allowed; nothing else changed. Previous policy: data/%s. Run check." % keep.name)
         return 0
     except Exception as e:

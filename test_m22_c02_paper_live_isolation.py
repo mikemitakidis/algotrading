@@ -6,6 +6,7 @@
   C. The paper loop cannot be pointed at LIVE by any setting, port, account or session.
   D. Paper authorisation (D0) never enables LIVE and never widens the allowed brokers.
   E. M14 reads an empty, missing or malformed broker list as "none" (it used to read it as "all").
+     The engine's environment-only policy (its defaults allow every broker) is unreachable for runtime code.
   F. The isolation check and the routing restriction, on temporary files.
 
 OFFLINE: no broker, no network. LIVE is never contacted; the matrix proves that the connection is not attempted.
@@ -250,6 +251,65 @@ class EmptyListAllowsNothing(unittest.TestCase):
         self.assertEqual(v.allowed_brokers, ("ibkr_paper",))
 
 
+class EnvironmentOnlyPolicy(unittest.TestCase):
+    """`RiskPolicyView()` and `load_policy_view_from_env()` default to every broker and automatic trading on. They exist for
+    tests and scripts without a database. These tests prove that no runtime decision can ever use them."""
+    CHAIN = {"decide": {"bot/risk_authority/audit_decisions.py"}, "decide_and_audit": {"bot/risk_authority/preflight.py"},
+             "run_risk_preflight": {"bot/paper_loop_d2/risk_gate.py", "tools/etoro_live_write.py"},
+             "load_policy_view_from_env": {"bot/risk_authority/engine.py"}, "RiskPolicyView": {"bot/risk_authority/engine.py"}}
+
+    def test_every_use_is_known_and_the_policy_is_always_handed_over(self):
+        """By name, in every runtime file: calls, imports and plain mentions (an alias or getattr would be a mention)."""
+        calls, mentions = {k: set() for k in self.CHAIN}, {k: set() for k in self.CHAIN}
+        for f in runtime_files():
+            rel, tree = str(f.relative_to(REPO)), ast.parse(f.read_text(encoding="utf-8"))
+            other_decide = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and "risk_authority" not in (n.module or "") for a in n.names} \
+                | ({n.name for n in tree.body if isinstance(n, ast.FunctionDef)} if not rel.startswith("bot/risk_authority/") else set())
+            for n in ast.walk(tree):
+                name = getattr(n, "id", None) or getattr(n, "attr", None) if isinstance(n, (ast.Name, ast.Attribute)) else None
+                if name in self.CHAIN and not (name == "decide" and name in other_decide):
+                    mentions[name].add(rel)
+                if isinstance(n, (ast.Import, ast.ImportFrom)):
+                    for a in n.names:
+                        if a.name in self.CHAIN and "risk_authority" in (getattr(n, "module", None) or ""):
+                            mentions[a.name].add(rel)
+                if isinstance(n, ast.Constant) and n.value in self.CHAIN and n.value != "decide":
+                    mentions[n.value].add(rel)
+                if isinstance(n, ast.Call) and name is None:
+                    fn = getattr(n.func, "id", None) or getattr(n.func, "attr", None)
+                    if fn in self.CHAIN and not (fn == "decide" and fn in other_decide):
+                        calls[fn].add(rel)
+                        if fn in ("decide", "decide_and_audit"):
+                            self.assertIn("policy", [k.arg for k in n.keywords], rel)
+        self.assertEqual(calls, self.CHAIN)
+        package = {"bot/risk_authority/__init__.py", "bot/risk_authority/engine.py", "bot/risk_authority/audit_decisions.py", "bot/risk_authority/preflight.py"}
+        for name, files in mentions.items():
+            self.assertLessEqual(files, self.CHAIN[name] | package, name)
+
+    def test_the_real_decision_never_reads_it_and_the_environment_cannot_open_live(self):
+        """The real preflight on a real database, with every environment switch in favour of LIVE."""
+        from bot.flywheel import init_flywheel_tables
+        from bot.risk_authority import Authority, run_risk_preflight
+        env = {"RISK_GLOBAL_AUTO_ENABLED": "true", "RISK_GLOBAL_KILL_SWITCH": "false", "ETORO_ROUTING_LIVE_ENABLED": "true", "ETORO_LIVE_ENABLED": "true",
+               "IBKR_LIVE_CONFIRMED": "yes", "IBKR_LIVE_ACCOUNT": "U0000001", "BROKER": "ibkr_live"}
+        never = mock.Mock(side_effect=AssertionError("the environment-only policy was used"))
+        stored = {"nothing stored": None, "damaged": "{", "not a policy": "[]", "no broker list": json.dumps({k: v for k, v in policy().items() if k != "routing"}),
+                  "paper only": json.dumps(policy(allowed_brokers=["paper", "ibkr_paper"]))}
+        for name, value in stored.items():
+            for scope in ("ibkr_live", "etoro_real"):
+                with self.subTest(stored=name, scope=scope), tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, env), \
+                        mock.patch("bot.risk_authority.engine.load_policy_view_from_env", never):
+                    c = sqlite3.connect(os.path.join(t, "s.db"))
+                    init_flywheel_tables(c)
+                    load_policy(c)                                                        # creates the table
+                    if value is not None:
+                        c.execute("INSERT OR REPLACE INTO portfolio_risk_state (key, value, updated_at) VALUES (?,?,'x')", (POLICY_KEY, value))
+                    r = run_risk_preflight(c, broker_scope=scope, request=E._req(), current_authority=Authority.AUTO_ALLOWED, audit_source="auto", quote_age_sec=1.0, spread_bps=1.0)
+                    c.close()
+                    self.assertFalse(r.allowed)
+        never.assert_not_called()
+
+
 # ─── F. the tool ────────────────────────────────────────────────────────────
 class IsolationTool(unittest.TestCase):
     HEALTH = {"mode": "paper", "expected_port": 4002}
@@ -288,7 +348,15 @@ class IsolationTool(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual([l[11:] for l in out.splitlines() if "NOT MET" in l], ["only paper brokers are allowed", "no route leads elsewhere"])
         before = ISO.stored_policy(str(self.db))
-        self.restrict()
+        r = before["routing"]
+        record = ["changed values in the complete stored policy: %d" % (1 + len(r["route_overrides"])),
+                  '  routing.allowed_brokers: %s -> ["paper", "ibkr_paper"]' % json.dumps(r["allowed_brokers"])] + \
+                 ['  routing.route_overrides.%s: "%s" -> (absent)' % kv for kv in sorted(r["route_overrides"].items())]
+        raw = self.db.read_bytes()
+        rc, out = self.go("preview-routing", env={})
+        self.assertEqual((rc, out.splitlines()[:-1], self.db.read_bytes() == raw), (0, record, True), out)
+        rc, out = self.go("restrict-routing")
+        self.assertEqual((rc, out.splitlines()[:-1]), (0, record), out)
         after = ISO.stored_policy(str(self.db))
         self.assertEqual(after.pop("routing"), {"allowed_brokers": ["paper", "ibkr_paper"], "default_broker": "paper", "route_overrides": {}, "etoro_live_enabled": False})
         self.assertEqual({k: v for k, v in before.items() if k != "routing"}, after)
@@ -296,7 +364,8 @@ class IsolationTool(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         saved = list((self.app / "data").glob("broker_policy_before_*.json"))
         self.assertEqual((len(saved), stat.S_IMODE(saved[0].stat().st_mode), json.loads(saved[0].read_text())), (1, 0o600, before))
-        self.assertEqual(self.go("restore-routing", str(saved[0]))[0], 0)
+        rc, out = self.go("restore-routing", str(saved[0]))
+        self.assertEqual((rc, record[0] in out), (0, True), out)
         self.assertEqual(ISO.stored_policy(str(self.db)), before)
 
     def test_the_restriction_survives_the_daily_authorisation(self):
@@ -367,6 +436,15 @@ class IsolationTool(unittest.TestCase):
             before = ISO.sqlite3.connect(self.db).execute("SELECT value FROM portfolio_risk_state").fetchall()
             self.assertEqual(self.go("restrict-routing")[0], 2)
             self.assertEqual(ISO.sqlite3.connect(self.db).execute("SELECT value FROM portfolio_risk_state").fetchall(), before)
+
+    def test_the_record_names_every_difference(self):
+        a = {"x": 1, "r": {"l": [1], "gone": None, "same": {}}, "t": True}
+        b = {"x": 1.0, "r": {"l": [1, 2], "same": {}, "new": 0}, "t": 1}
+        self.assertEqual(ISO.differences(a, b), ["r.gone: null -> (absent)", "r.l: [1] -> [1, 2]", "r.new: (absent) -> 0", "t: true -> 1", "x: 1 -> 1.0"])
+        self.assertEqual(ISO.differences(a, json.loads(json.dumps(a))), [])
+        self.db.unlink()
+        self.assertEqual(self.go("preview-routing", env={})[0], 2)
+        self.assertFalse(self.db.exists())
 
     def test_ports_are_read_from_the_system(self):
         f = self.app / "tcp"
