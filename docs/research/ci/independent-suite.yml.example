@@ -1,0 +1,66 @@
+# INACTIVE EXAMPLE: not in .github/workflows, so GitHub never runs it. Switching it on needs the operator's explicit approval (E09).
+#
+# Purpose: run the complete test suite of every open M21/M22 branch once, on GitHub's own machines, so that the result does
+# not come from the author's computer. Read-only, no secrets, no deployment, nothing is stored or published except the log.
+# It is meant for ONE run in the draft PR of the branch ci/independent-suite. That PR is closed afterwards and never merged.
+name: independent-suite
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/independent-suite.yml"]      # only a change of this file starts it, so no other PR ever does
+permissions:
+  contents: read
+concurrency:
+  group: independent-suite
+  cancel-in-progress: true
+jobs:
+  suite:
+    name: ${{ matrix.head.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        head:
+          - {name: "PR 34 roadmap", sha: 76179faa4d1406c0f454a01033754efc8a5a8be6}
+          - {name: "PR 36 M14 domains", sha: dc39c2e6598af141dd034b415644dd0305c5fc03}
+          - {name: "PR 37 paper P&L", sha: 2b51d66d860e8ff4824f77fda5a3df4487c4e23d}
+          - {name: "PR 38 fresh risk data", sha: f09543b7d2d0c32539db7e933b12799cb7f2e7cf}
+          - {name: "PR 39 services", sha: b3207fdc9fadd38bcb94aa64d9751b34a23e98cb}
+          - {name: "PR 40 dashboard", sha: 5f23352e7bd3fffc6747acc3b630b4f581d8b5b5}
+          - {name: "PR 41 end to end", sha: 187e787b90fda7c44203cf56943d232446c0ce3c}
+          - {name: "PR 42 monitoring", sha: a8a53fe3887313543e88b6654d04db3899f40c84}
+          - {name: "PR 44 server steps", sha: 5dd7d21aa27bab8dbc0716a44b897244bbb4c045}
+          - {name: "PR 45 paper and live apart", sha: 08bb84408c1c81838e68e012cf9b7df8fc666eb2}
+          - {name: "PR 46 historical plan", sha: 31ebed8b1603ef3127546afc901b88047dd73d62}
+          - {name: "PR 47 backups", sha: 2e7212df1e1b3c185bd95167bf641a93bee6a661}
+          - {name: "PR 49 day rule", sha: 508c7a7a21c310a28504c5e725c1f969d65fa244}
+          - {name: "PR 51 historical prices", sha: a93b4b5aa8362da4519bec0d47e3d31b7d9b77a9}
+          - {name: "PR 53 portfolio exposure", sha: 1b9d9c808e53d735082c52d620bb140b25d51863}
+          - {name: "ALL TOGETHER", sha: b3ac4638789d323bc616b78f78e9b65602f074fd}
+    env: {IBKR_PORT: "", IBKR_ACCOUNT: "", BROKER: "", OMP_NUM_THREADS: "1"}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10          # v6.0.3
+        with:
+          ref: ${{ matrix.head.sha }}
+          fetch-depth: 0                       # the tests compare with older commits
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1      # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Install exactly what requirements.txt asks for
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+      - name: Complete isolated suite
+        env:
+          WANT: ${{ matrix.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$WANT"
+          test -z "$(git status --porcelain)"
+          python --version; python -m pip freeze
+          python _test_isolation.py --all 2>&1 | tee "$RUNNER_TEMP/suite.txt"
+          line=$(grep '^ISOLATED_RUN ' "$RUNNER_TEMP/suite.txt" | tail -n 1)
+          echo "$WANT $line" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$line" =~ ^ISOLATED_RUN\ modules=[1-9][0-9]*\ failed=0\ no_tests=1\ *$ ]]
