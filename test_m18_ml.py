@@ -10420,6 +10420,7 @@ class G10_Hygiene(unittest.TestCase):
             "tools/universe_quality/",                      # M21.UQ quality
             "tools/signal_scoring/",                        # M21.1 scoring bridge
             "tools/paper_loop/",                            # M21.1extra paper loop
+            "tools/historical_data/",                       # M21 B01 research data acquisition
             "bot/market_clock/",                            # M21.1extra-D1 market clock
             "bot/paper_loop_d2/",                           # M21.1extra-D2 loop
             "bot/scoring_truth/",                           # M21.1 A01 truth contract
@@ -10444,6 +10445,7 @@ class G10_Hygiene(unittest.TestCase):
             # content additionally pinned in _protected_baselines.py).
             "bot/gateway_watchdog.py",
             "test_m21_a18_gw_watchdog.py",
+            "test_m21_lane2_historical_acquisition.py",
             "test_m18_ml.py",
             "MILESTONE_STATUS.md",
             "ROADMAP.md",
