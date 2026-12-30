@@ -105,6 +105,13 @@ def _derive_position(raw: dict) -> tuple[Optional[Position], Optional[str]]:
         else:
             return None, ("position_no_mark_or_avg_price")
 
+    # A short uses capital, it frees none. IBKR reports the value of a short
+    # below zero, so the size is taken without its sign. A LONG position worth
+    # less than zero is a contradiction: the whole reading is UNKNOWN.
+    if exposure_val < 0 and side == "long":
+        return None, "position_value_negative_for_long"
+    exposure_val = abs(exposure_val)
+
     pos = Position(
         symbol=sym,
         side=side,
