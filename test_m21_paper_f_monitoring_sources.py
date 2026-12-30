@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -239,6 +240,42 @@ class LegAwareCheck(unittest.TestCase):
 
     def test_a_contradiction_is_not_hidden_by_a_doubt(self):
         self.expect(check([row()], order("2", "BUY"), order("3", "SELL", "STP", qty=1.0)), ALARM, "wrong side", "smaller than the trade")
+
+    def test_no_single_or_double_fault_ever_gives_ok(self):
+        """An independent, deliberately simple rule written for this test decides what is right; the check may never say OK where
+        this rule does not. Every value of the list goes into every field of every order, alone and in pairs."""
+        wanted = {"1": ("entry", "BUY", ("MKT",)), "2": ("tp", "SELL", ("LMT",)), "3": ("sl", "SELL", ("STP", "STP LMT")), "7": ("flat", "SELL", ("MKT",))}
+
+        def right(orders, state):
+            ids = [o.perm_id for o in orders]
+            if len(set(ids)) != len(ids) or any(i not in wanted for i in ids) or {"1", "7"} <= set(ids) or (state == "CLOSED" and orders):
+                return False
+            for o in orders:
+                leg, side, kinds = wanted[o.perm_id]
+                ref = flatten_ref(REF) if leg == "flat" else REF
+                if (o.side, o.symbol, o.con_id, o.account) != (side, "AAA", "111", ACCT) or (o.order_type or "").upper() not in kinds or o.order_ref not in (ref, None, ""):
+                    return False
+                if o.qty != 10.0 and not (leg == "flat" and o.qty is not None and 0 < o.qty < 10):
+                    return False
+            return True
+        values = dict(side=("BUY", "SELL", "", None), order_type=("MKT", "LMT", "STP", "STP LMT", "TRAIL", "", None), symbol=("AAA", "BBB", ""), con_id=("111", "999"),
+                      order_ref=(REF, flatten_ref(REF), "M21L:x", "manual", None), qty=(10.0, 9.0, 11.0, 0.0, -10.0, float("nan"), None), perm_id=("1", "2", "3", "7", "8", ""),
+                      account=(ACCT, "DU7654321", "U1234567"))
+        single = [(k, v) for k, vs in values.items() for v in vs]
+        flat = order("7", "SELL", "MKT", ref=flatten_ref(REF))
+        seen = {True: 0, False: 0}
+        for state, base in (("SUBMITTED", (ENTRY, TP, SL)), ("OPEN", (TP, SL)), ("OPEN", (TP, SL, flat)), ("CLOSED", (TP, SL)), ("CLOSED", ())):
+            r = row(state, flatten_perm_id="7")
+            for i in range(len(base) or 1):
+                for faults in [()] + [(a,) for a in single] + list(itertools.combinations(single, 2)):
+                    orders = list(base)
+                    if base:
+                        orders[i] = replace(orders[i], **dict(faults))
+                    ok = check([r], *orders).status == OK
+                    seen[ok] += 1
+                    if ok:
+                        self.assertTrue(right(orders, state), (state, i, faults))
+        self.assertGreater(min(seen.values()), 40, seen)                    # both answers really occur
 
     def test_expected_types_are_those_the_bot_sends(self):
         from bot.brokers.ibkr_broker import IBKRBroker

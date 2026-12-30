@@ -109,6 +109,8 @@ def check_broker_orders(journal_orders: Iterable[Mapping[str, Any]],
     rows = list(journal_orders)
     if any(not o.perm_id for o in reading.orders):
         return result(UNKNOWN, "broker order without a permanent id")
+    if any(not o.symbol for o in reading.orders):
+        return result(UNKNOWN, "broker order without a symbol")        # the reader refuses it too
     orders, twice = _unique(reading.orders)
     alarms, unclear, claimed, refs = [], [], set(), set()
     if twice:
