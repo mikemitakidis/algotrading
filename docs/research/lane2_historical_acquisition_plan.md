@@ -54,7 +54,7 @@ The paid option stays Massive Developer at $79 a month: it states that [delisted
 | Risk | Check | Status |
 |---|---|---|
 | Disappeared companies | `delisted_coverage` against independent last trading days | built |
-| Survivorship | today's index list is **not** used for past dates; `survivorship_check` needs dated membership | check existed; **the dated membership list is still missing** |
+| Survivorship | today's index list is **not** used for past dates; `survivorship_check` needs dated membership; `research/dataqa/membership.py` rebuilds it backwards from today's list and the published changes | method **built 30 Dec** on invented companies; **the real list of changes is still missing** |
 | Ticker changes and reuse | `asof`, `rename_continuity`, `identity_segments` | built |
 | Corporate actions | raw prices against dated actions (`basis_check`); actions fetcher | existed; needs real data |
 | A split applied twice, too early or not at all | `research/dataqa/adjustment.py`: the past is rescaled only by splits that had already happened; a list of actions that contradicts the prices is refused | **built 30 Dec** on fixtures |
@@ -90,4 +90,4 @@ The paid option stays Massive Developer at $79 a month: it states that [delisted
 ## What is needed to continue
 1. Approval of the pilot, with its company list, on Issue #43. It needs the new Alpaca paper keys (A-2.3).
 2. Where it runs. This workspace cannot reach Alpaca, so the pilot would run on the VPS, in a separate folder and at low priority.
-3. A source of dated index membership. Candidates will be compared in the pilot request.
+3. A source of the index changes **and an independent list of an earlier day**. Without the second, the rebuilt past is refused: a forgotten change would go unnoticed. Candidates will be compared in the pilot request.
