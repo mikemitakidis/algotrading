@@ -1,28 +1,30 @@
 """tools/operations/day_rule.py — M21 C-4/B-3 (RD-11): which paper-trading days count, decided by a rule fixed BEFORE day 1.
 
-PROPOSAL, not yet agreed. The numbers in ``Rule`` are decisions for the operator and the reviewer. Once agreed, the digest
-printed by ``register`` is posted on GitHub before the first day; its server time proves that the rule came first.
+PROPOSAL, not yet agreed. The numbers in ``Rule`` are decisions for the operator and the reviewer. ``register`` freezes them
+together with the calendar, the running system and the question about profit; its digest is posted on GitHub before the first day.
 
 A day QUALIFIES only if every point holds; what cannot be read is UNKNOWN and does not count:
-  1. it is a US trading day of the exchange calendar (half days count with their own hours);
+  1. it is a trading day of the frozen exchange calendar (half days count with their own hours). A missing entry in the calendar
+     shows up as a day without scans; a wrong "closed" is found because the loop's own market clock said "open";
   2. the loop ran in nearly every 15-minute slot of the session, and none of its runs was interrupted;
   3. it was able to trade: almost no slot was blocked for a technical reason (no authorisation, no data, no broker, open review).
      "No good candidate" and "a trade is already open" are normal results, not failures. An unknown reason counts as technical;
   4. the monitor is PROVEN to have run through the session (a dead monitor raises no alarm);
   5. no critical alarm was open or raised in the session, planned drills included: do drills on other days;
-  6. the running system is the registered one. A change starts both counts again from zero.
-The 10 unattended days in a row may be among the 20 qualifying days (RD-11). Profit or loss never decides whether a day counts.
+  6. every record of the session shows the registered system. A change starts both counts again from zero.
+A qualifying day is also UNATTENDED if nobody had to touch the system, from the end of the previous session to the end of this
+one. Allowed by hand: the paper authorisation before the session, and one gateway login between two trading weeks. See ``touched``.
+Targets: 20 qualifying days, and among them 10 unattended ones in a row (RD-11). Profit or loss never decides whether a day counts.
 
-  python -m tools.operations.day_rule register --setup <digest> --start YYYY-MM-DD
-  python -m tools.operations.day_rule judge --data data --monitor-log logs/monitoring.log --calendar rows.json --setups setups.json --setup <digest> --start YYYY-MM-DD
-Read-only. No broker, no network. Exit 0 = both targets reached; 1 = not yet; 2 = could not run.
+  python -m tools.operations.day_rule register --start YYYY-MM-DD     freeze everything; prints the text to post
+  python -m tools.operations.day_rule judge                           the days so far
+``judge`` is read-only. No broker, no network. Exit 0 = both targets reached (or registered); 1 = not yet; 2 = could not run.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import re
+import os
 import sqlite3
 import sys
 from dataclasses import asdict, dataclass
@@ -30,6 +32,14 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
+
+REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from tools.operations import day_evidence, market_calendar  # noqa: E402
+from tools.operations.day_evidence import digest  # noqa: E402
+from tools.operations.result_plan import Plan, answer_once, as_dict, evaluate  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
 QUALIFIES, FAILS, UNKNOWN = "QUALIFIES", "DOES NOT QUALIFY", "UNKNOWN"
@@ -43,31 +53,22 @@ RISK_LIMITS = ("amount_below_min", "broker_capital_cap_exceeded", "broker_daily_
 
 @dataclass(frozen=True)
 class Rule:
-    version: int = 1
+    version: int = 2
     slot_minutes: int = 15
     max_missing_slots: int = 1             # of 26 on a full day
     max_technical_slots: int = 2           # half an hour
     max_monitor_gap_minutes: int = 15      # it runs every 5 minutes
-    days_in_a_row: int = 10
+    days_in_a_row: int = 10                # unattended
     qualifying_days: int = 20
-    # The question about the result. It is asked once, and only when there is enough evidence.
-    metric: str = "lower 95% confidence limit of the mean net result per trade in R, after all fees"
-    better_than: float = 0.0
-    min_closed_trades: int = 200
-
-    @property
-    def digest(self) -> str:
-        return digest(asdict(self))
 
 
-def digest(obj: Any) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+REGISTRATION = "paper_registration.json"
+CLOSURES = "unscheduled_closures.json"
 
 
-def registration(rule: Rule, setup: str, start: date) -> Dict[str, Any]:
-    if not re.fullmatch(r"[0-9a-f]{64}", setup):
-        raise ValueError("setup must be a sha256 digest")
-    body = dict(rule=asdict(rule), normal_reasons=list(NORMAL), risk_limits=list(RISK_LIMITS), setup=setup, first_day=start.isoformat())
+def registration(rule: Rule, plan: Plan, parts: Mapping[str, Any], calendar: str, start: date) -> Dict[str, Any]:
+    body = dict(rule=asdict(rule), plan=as_dict(plan), normal_reasons=list(NORMAL), risk_limits=list(RISK_LIMITS), system=dict(parts), setup=digest(parts),
+                calendar=calendar, first_day=start.isoformat())
     return dict(body, digest=digest(body))
 
 
@@ -102,24 +103,68 @@ def technical(outcome: Any, reason: Any) -> bool:
     return kind not in NORMAL
 
 
-def _t(v: Any) -> datetime:
+def day_time(v: Any) -> datetime:
     t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
     if t.tzinfo is None:
         raise ValueError("a time without a zone")
     return t.astimezone(timezone.utc)
 
 
+def window(records: Sequence[Mapping[str, Any]], a: datetime, z: datetime, gap: timedelta) -> Optional[List[Mapping[str, Any]]]:
+    """The service's records from the last one before the open to the first one after the close; None = a gap, so nothing is proven."""
+    r = [x for x in records if x["by_service"] is True and a - gap <= x["at"] <= z + gap]
+    first, last = [k for k, x in enumerate(r) if x["at"] <= a], [k for k, x in enumerate(r) if x["at"] >= z]
+    if not first or not last:
+        return None
+    r = r[first[-1]:last[0] + 1]
+    return None if any(y["at"] - x["at"] > gap for x, y in zip(r, r[1:])) else r
+
+
+def touched(records: Sequence[Mapping[str, Any]], before: Optional[datetime], a: datetime, z: datetime, new_week: bool) -> Tuple[List[str], List[str]]:
+    """Traces of manual work from the previous close (``before``) to this close, and what could not be read."""
+    r = [x for x in records if x["by_service"] is True]
+    begin = [k for k, x in enumerate(r) if x["at"] <= (before or a)]
+    end = [k for k, x in enumerate(r) if x["at"] >= z]
+    if not begin or not end:
+        return [], ["the time between the sessions is not recorded"]
+    r = r[begin[-1]:end[0] + 1]
+    found, unknown, by_hand = [], [], 0
+    lost = sorted({k for x in r for k in ("boot", "gateway", "allow", "kill_file", "timers", "policy", "logins", "sessions") if x["operation"].get(k) is None})
+    if lost:
+        unknown.append("not readable: " + ", ".join(lost))
+    for x, y in zip(r, r[1:]):
+        o, n = x["operation"], y["operation"]
+
+        def differs(k: str) -> bool:
+            return o.get(k) is not None and n.get(k) is not None and o[k] != n[k]
+        if differs("boot"):
+            found.append("the server was restarted")
+        elif differs("gateway") and o["gateway"]["start"] != n["gateway"]["start"] and not n["gateway"]["automatic"] > o["gateway"]["automatic"]:
+            by_hand += 1
+            if not (new_week and y["at"] <= a):
+                found.append("the gateway was started by hand")
+        if differs("timers") and not differs("boot"):
+            found.append("a timer was started or stopped")
+        if differs("allow"):
+            found.append("an allow-file was changed")
+        if differs("kill_file") or (differs("policy") and any(o["policy"].get(k) != n["policy"].get(k) for k in set(o["policy"]) | set(n["policy"]) if k.endswith("kill_switch"))):
+            found.append("a kill switch was used")
+        if differs("policy") and y["at"] > a and any(o["policy"].get(k) != n["policy"].get(k) for k in set(o["policy"]) | set(n["policy"]) if not k.endswith("kill_switch")):
+            found.append("the authorisation was changed during the session")
+    if by_hand > 1:
+        found.append("the gateway was started by hand more than once")
+    if any(a <= day_time(t) <= z for x in r for t in x["operation"].get("logins") or []) or any((x["operation"].get("sessions") or 0) > 0 for x in r if a <= x["at"] <= z):
+        found.append("somebody was logged in during the session")
+    return sorted(set(found)), unknown
+
+
 def judge_day(row: Mapping[str, str], *, rule: Rule, now: datetime, cycles: Optional[Sequence[Mapping[str, Any]]], alarms: Optional[Sequence[Mapping[str, Any]]],
-              monitor_runs: Optional[Sequence[datetime]], setup: Optional[str], registered: str) -> Dict[str, Any]:
-    """One day. ``cycles``: loop_cycles; ``alarms``: monitor_alarms; ``monitor_runs``: times of finished runs; None = unreadable."""
+              records: Optional[Sequence[Mapping[str, Any]]], registered: str, before: Optional[datetime] = None, new_week: bool = False) -> Dict[str, Any]:
+    """One day. ``cycles``: loop_cycles; ``alarms``: monitor_alarms; ``records``: day_evidence; ``before``: the previous close. None = unreadable."""
     a, z = session(row)
-    bad, unknown = [], []
+    bad, unknown, changed = [], [], False
     if now < z:
         unknown.append("the session is not over")
-    if setup is None:
-        unknown.append("the running system was not recorded")
-    elif setup != registered:
-        bad.append("the system was changed")
     want = slots(a, z, rule.slot_minutes)
     if cycles is None:
         unknown.append("the trade journal cannot be read")
@@ -135,23 +180,32 @@ def judge_day(row: Mapping[str, str], *, rule: Rule, now: datetime, cycles: Opti
         if len(stuck) > rule.max_technical_slots:
             why = sorted({str(c["reason"]).split(":")[0] for c in stuck})
             bad.append("%d scans could not trade (%s)" % (len(stuck), ", ".join(why[:4])))
-    if monitor_runs is None:
-        unknown.append("the monitor's log cannot be read")
+    if records is None:
+        unknown.append("the evidence of the running system cannot be read")
     else:
-        gap = timedelta(minutes=rule.max_monitor_gap_minutes)
-        seen = [a - gap] + sorted(t for t in monitor_runs if a - gap <= t <= z + gap) + [z + gap]
-        if len(seen) == 2 or seen[1] > a or seen[-2] < z or any(y - x > gap for x, y in zip(seen[1:-1], seen[2:-1])):
+        inside = window(records, a, z, timedelta(minutes=rule.max_monitor_gap_minutes))
+        # A change is looked for in every record since the previous close, also if the records have a gap.
+        changed = any(x["setup"] not in (None, registered) or x.get("altered") is not False for x in records if (before or a - timedelta(minutes=rule.max_monitor_gap_minutes)) <= x["at"] <= z + timedelta(minutes=rule.max_monitor_gap_minutes))
+        if changed:
+            bad.append("the system was changed")
+        if inside is None:
             bad.append("the monitor is not proven for the whole session")
+        else:
+            lost = sorted({x["why"] or "no reason" for x in inside if x["setup"] is None})
+            if lost:
+                unknown.append("the running system is not proven (%s)" % lost[0])
     if alarms is None:
         unknown.append("the alarms cannot be read")
     else:
         try:
-            hot = sorted({x["check_name"] for x in alarms if x["severity"] == "CRITICAL" and _t(x["raised_at_utc"]) <= z and (x["closed_at_utc"] is None or _t(x["closed_at_utc"]) >= a)})
+            hot = sorted({x["check_name"] for x in alarms if x["severity"] == "CRITICAL" and day_time(x["raised_at_utc"]) <= z and (x["closed_at_utc"] is None or day_time(x["closed_at_utc"]) >= a)})
             if hot:
                 bad.append("critical alarm: " + ", ".join(hot))
         except (KeyError, ValueError):
             unknown.append("the alarms cannot be read")
-    return dict(day=row["date"], verdict=FAILS if bad else UNKNOWN if unknown else QUALIFIES, reasons=bad + unknown, changed=setup is not None and setup != registered)
+    hands, dark = touched(records, before, a, z, new_week) if records is not None else ([], ["no evidence"])
+    return dict(day=row["date"], verdict=FAILS if bad else UNKNOWN if unknown else QUALIFIES, reasons=bad + unknown, changed=changed,
+                unattended=not hands and not dark, touched=hands + dark)
 
 
 def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optional[int]) -> Dict[str, Any]:
@@ -161,11 +215,36 @@ def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optio
         if d["changed"]:
             total = row = best = 0
         ok = d["verdict"] == QUALIFIES
-        total, row = total + ok, row + 1 if ok else 0
+        total, row = total + ok, row + 1 if ok and d["unattended"] is True else 0
         best = max(best, row)
     settled = open_reviews == 0
     return dict(qualifying=total, in_a_row=best, reached=settled and total >= rule.qualifying_days and best >= rule.days_in_a_row,
                 note="" if settled else "trades that need review, or an unreadable journal: nothing is final")
+
+
+def check_calendar(cal: Mapping[str, Any], start: date, now: datetime, cycles: Optional[Sequence[Mapping[str, Any]]], closures: Sequence[Mapping[str, str]], rule: Rule) -> List[Dict[str, str]]:
+    """The trading days so far. The loop asks the exchange's clock on every scan, which is a second, independent source:
+    a "closed" day on which it found the market open stops everything. An unscheduled closure (for example a day of mourning)
+    is accepted only with a source, and only if that clock said "closed" in every scan of the day."""
+    end = now.astimezone(NY).date()
+    regular = {r["date"]: r for r in market_calendar.sessions(cal, start, end)}
+    by_day: Dict[str, List[Mapping[str, Any]]] = {}
+    for c in cycles or []:
+        if str(c["cycle_key"]).startswith("slot:"):
+            by_day.setdefault(day_time(str(c["cycle_key"])[5:]).astimezone(NY).date().isoformat(), []).append(c)
+    for d, cs in by_day.items():
+        if start.isoformat() <= d <= end.isoformat() and d not in regular and any(c["outcome"] == "entry_submitted" or str(c["reason"]).split(":")[0] in NORMAL for c in cs):
+            raise ValueError("the calendar says closed on %s, but the market was open" % d)
+    for x in closures:
+        d = x["date"]
+        if d not in regular or not str(x["reason"]).strip() or not str(x["source"]).startswith("https://"):
+            raise ValueError("an unscheduled closure needs a trading day, a reason and a source")
+        want = set(slots(*session(regular[d]), rule.slot_minutes))
+        said = [c for c in by_day.get(d, []) if c["cycle_key"] in want]
+        if len(want) - len(said) > rule.max_missing_slots or any(c["state"] != "DONE" or c["reason"] != "d1_blocked:market_closed" for c in said):
+            raise ValueError("the loop's market clock does not confirm the closure on %s" % d)
+        del regular[d]
+    return [r for _, r in sorted(regular.items()) if session(r)[0] <= now]
 
 
 def _rows(db: Path, sql: str) -> Optional[List[Dict[str, Any]]]:
@@ -182,56 +261,92 @@ def _rows(db: Path, sql: str) -> Optional[List[Dict[str, Any]]]:
         return None
 
 
-def monitor_runs(logs: Sequence[Path]) -> Optional[List[datetime]]:
-    """Times of the runs that finished. The log is written in UTC, as the server runs. Rotated logs may be given too."""
-    out = []
-    try:
-        for p in logs:
-            for line in p.read_text(errors="replace").splitlines():
-                m = re.match(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d).*\brun done: ", line)
-                if m:
-                    out.append(datetime.fromisoformat("%sT%s+00:00" % m.groups()))
-    except OSError:
-        return None
-    return sorted(out)
+def load_registration(data: Path) -> Dict[str, Any]:
+    """The frozen registration, checked against its own digest and against the numbers in this program."""
+    reg = json.loads((data / REGISTRATION).read_text())
+    if registration(Rule(), Plan(), reg["system"], market_calendar.load()[1], date.fromisoformat(reg["first_day"])) != reg:
+        raise ValueError("the registration does not fit this program or was altered")
+    return reg
 
 
-def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None) -> int:
-    ap = argparse.ArgumentParser(description="which paper days count (proposal)")
-    ap.add_argument("action", choices=("register", "judge"))
-    ap.add_argument("--setup", required=True, help="digest of the registered system")
-    ap.add_argument("--start", required=True)
-    ap.add_argument("--data", default="data")
-    ap.add_argument("--monitor-log", action="append", default=[])
-    ap.add_argument("--calendar", help="JSON rows {date, open, close} of the exchange calendar")
-    ap.add_argument("--setups", help="JSON {day: digest} recorded each day")
-    a = ap.parse_args(argv)
-    now, rule = now or datetime.now(timezone.utc), Rule()
-    try:
-        start = date.fromisoformat(a.start)
-        reg = registration(rule, a.setup, start)
-        if a.action == "register":
-            print(json.dumps(reg, indent=1, sort_keys=True))
-            return 0
-        rows = sorted((r for r in json.loads(Path(a.calendar or "").read_text()) if start.isoformat() <= r["date"] and session(r)[0] <= now), key=lambda r: r["date"])
-        if len({r["date"] for r in rows}) != len(rows):
-            raise ValueError("a day is listed twice")
-        setups = json.loads(Path(a.setups or "").read_text())
-        data = Path(a.data)
-        cycles = _rows(data / "paper_lifecycles.db", "SELECT cycle_key, state, outcome, reason FROM loop_cycles")
-        review = _rows(data / "paper_lifecycles.db", "SELECT 1 FROM loop_orders WHERE state='NEEDS_REVIEW'")
-        alarms = _rows(data / "monitor_alarms.db", "SELECT check_name, severity, raised_at_utc, closed_at_utc FROM monitor_alarms")
-        runs = monitor_runs([Path(p) for p in a.monitor_log]) if a.monitor_log else None
-        days = [judge_day(r, rule=rule, now=now, cycles=cycles, alarms=alarms, monitor_runs=runs, setup=setups.get(r["date"]), registered=a.setup) for r in rows]
-        res = judge_run(days, rule, None if review is None else len(review))
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        print("COULD NOT JUDGE (%s)" % type(e).__name__)
-        return 2
-    print("registration %s" % reg["digest"])
+def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
+    reg, rule = load_registration(data), Rule()
+    start, (cal, _) = date.fromisoformat(reg["first_day"]), market_calendar.load()
+    cycles = _rows(data / "paper_lifecycles.db", "SELECT cycle_key, state, outcome, reason FROM loop_cycles")
+    orders = _rows(data / "paper_lifecycles.db", "SELECT * FROM loop_orders")
+    alarms = _rows(data / "monitor_alarms.db", "SELECT check_name, severity, raised_at_utc, closed_at_utc FROM monitor_alarms")
+    ev = day_evidence.read(data / "day_evidence.db")
+    closures = json.loads((data / CLOSURES).read_text()) if (data / CLOSURES).exists() else []
+    rows, days, before = check_calendar(cal, start, now, cycles, closures, rule), [], None
+    for k, r in enumerate(rows):
+        week = lambda x: date.fromisoformat(x["date"]).isocalendar()[:2]                                       # noqa: E731
+        days.append(judge_day(r, rule=rule, now=now, cycles=cycles, alarms=alarms, records=None if ev is None else ev[0], registered=reg["setup"], before=before,
+                              new_week=k > 0 and week(rows[k - 1]) != week(r)))
+        before = session(r)[1]
+    res = judge_run(days, rule, None if orders is None else sum(o["state"] == "NEEDS_REVIEW" for o in orders))
+    first = session(dict(date=start.isoformat(), open=cal["open"], close=cal["close"]))[0]
+    profit = evaluate(orders, Plan(), first, now)
+    out = ["registration %s, first day %s" % (reg["digest"], reg["first_day"])]
+    out += ["unscheduled closure: %s (%s, %s)" % (x["date"], x["reason"], x["source"]) for x in closures]
     for d in days:
-        print("%s  %-17s %s" % (d["day"], d["verdict"], "; ".join(d["reasons"])))
-    print("qualifying days: %d of %d; longest run without a break: %d of %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
-                                                                                       "BOTH TARGETS REACHED" if res["reached"] else "NOT YET" + (": " + res["note"] if res["note"] else "")))
+        out.append("%s  %-17s %s" % (d["day"], d["verdict"], "; ".join(d["reasons"]) or ("unattended" if d["unattended"] else "attended: " + "; ".join(d["touched"]))))
+    out.append("qualifying days: %d of %d; unattended days in a row: %d of %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
+                                                                                    "BOTH TARGETS REACHED" if res["reached"] else "NOT YET" + (": " + res["note"] if res["note"] else "")))
+    out.append("profit question: %s" % (profit["text"] if profit["status"] in ("NOT YET", "UNKNOWN") else "ready to be answered once (day_rule answer)"))
+    out.append("end of the evidence chain: %s" % (ev[1] or "empty" if ev else "UNKNOWN"))
+    return dict(res, days=days, profit=profit, registration=reg["digest"]), out
+
+
+def register(data: Path, start: date, now: datetime, run: day_evidence.Run) -> Dict[str, Any]:
+    """Freeze rule, plan, calendar and the system that the monitor service recorded last. Never replaces an earlier registration."""
+    rule, plan, (cal, cal_digest) = Rule(), Plan(), market_calendar.load()
+    ev = day_evidence.read(data / "day_evidence.db")
+    last = ev[0][-1] if ev and ev[0] else None
+    if last is None or last["by_service"] is not True or not timedelta(0) <= now - last["at"] <= timedelta(minutes=rule.max_monitor_gap_minutes):
+        raise ValueError("there is no fresh record of the monitor service")
+    if last["setup"] is None:
+        raise ValueError("the running system is not proven: %s" % last["why"])
+    lost = sorted(k for k, v in last["operation"].items() if v is None)
+    if lost:
+        raise ValueError("traces of manual work cannot be read: %s" % ", ".join(lost))
+    if not day_evidence.remote_logins(run, now - timedelta(days=30), now):
+        raise ValueError("no login of the last 30 days is visible, so the login log proves nothing")
+    row = market_calendar.sessions(cal, start, start)
+    if not row or now >= session(row[0])[0]:
+        raise ValueError("the first day must be a trading day that has not begun")
+    if len(market_calendar.sessions(cal, start, date.fromisoformat(cal["last"]))) < 3 * rule.qualifying_days:
+        raise ValueError("the calendar ends too early")
+    reg = registration(rule, plan, last["parts"], cal_digest, start)
+    if reg["setup"] != last["setup"]:
+        raise ValueError("the record of the system contradicts itself")
+    with os.fdopen(os.open(data / REGISTRATION, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+        f.write(json.dumps(reg, indent=1, sort_keys=True))
+    return reg
+
+
+def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None, run: day_evidence.Run = day_evidence.run) -> int:
+    ap = argparse.ArgumentParser(description="which paper days count (proposal)")
+    ap.add_argument("action", choices=("register", "judge", "answer"))
+    ap.add_argument("--start", help="register: the first day")
+    ap.add_argument("--data", default=str(REPO / "data"))
+    a = ap.parse_args(argv)
+    now, data = now or datetime.now(timezone.utc), Path(a.data)
+    try:
+        if a.action == "register":
+            print(json.dumps(register(data, date.fromisoformat(a.start or ""), now, run), indent=1, sort_keys=True))
+            return 0
+        res, out = judge(data, now)
+        if a.action == "answer":
+            got = answer_once(res["profit"], res["registration"], data / "paper_result.json", now)
+            print("%s: %s" % (got["status"], got["text"]))
+            return 0 if got["status"] in ("YES", "NOT SHOWN", "NO ANSWER") else 1
+    except FileExistsError:
+        print("REFUSED: a registration exists already")
+        return 2
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print("COULD NOT %s: %s" % (a.action.upper(), e if type(e) is ValueError else type(e).__name__))
+        return 2
+    print("\n".join(out))
     return 0 if res["reached"] else 1
 
 

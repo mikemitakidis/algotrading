@@ -149,6 +149,22 @@ def summary(day: date, now: datetime, *, data: Path, store: Path, free_bytes: Op
     return dict(day=day.isoformat(), clean=not dirty and not unknown, unknown=unknown, dirty=dirty, text=text)
 
 
+def counts(data: Path, now: datetime) -> str:
+    """Which days count so far. Nothing before the rule is registered; a failure is said, never hidden."""
+    from tools.operations import day_rule
+    if not (data / day_rule.REGISTRATION).exists():
+        return ""
+    try:
+        return "\nWhich days count (last 5 shown)\n%s\n" % "\n".join(short(day_rule.judge(data, now)[1]))
+    except Exception as e:
+        return "\nWhich days count: UNKNOWN (%s)\n" % (e if type(e) is ValueError else type(e).__name__)
+
+
+def short(lines: List[str]) -> List[str]:
+    days = [x for x in lines if x[:4].isdigit()]
+    return [x for x in lines if x not in days[:-5]]
+
+
 def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None) -> int:
     from tools.operations import backup
     ap = argparse.ArgumentParser(description="daily backup and summary")
@@ -169,6 +185,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
         except OSError:
             free = None
         r = summary(day, now, data=Path(a.data), store=Path(a.store), free_bytes=free, backup_failed=rc != 0)
+        r["text"] += counts(Path(a.data), now)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / ("%s.txt" % r["day"])).write_text(r["text"])
         print(r["text"], end="")
