@@ -1,17 +1,21 @@
-"""bot/scanner_risk/permits.py — M22 C01 (IP-7): one permission, one order.
+"""bot/scanner_risk/permits.py — M22 C01 (IP-7): one permission, one order, and room for it is reserved.
 
 An "allow" of M14 is written down together with the ONE order it was given for (``grant``, by the gate). Before anything is sent,
 the broker's side must ``claim`` it with the order that it is really about to send:
   * the order must be the same in every part: its own reference, scope, contract number, symbol, side, whole shares, entry, stop
     and target as sent, kind of protection, strategy version. One difference refuses;
   * the rules must be the same: a policy that was changed since, or an authority that was lowered, refuses;
+  * **there must still be room.** M14 sees an order only after it has become a position. So M14's own rules are asked once more
+    here, with every order added that was claimed and is not yet settled. Two good decisions cannot break a limit together;
   * the claim is written in one locked transaction, and the database allows one per decision and one per order reference. Of
-    two callers at the same moment only one is first. The same order may ask again and hears ``first=False``: **it may already
-    be at the broker. The caller has to look for the reference there and must not simply send again.** Another order never passes.
-A permission lives 30 seconds, also for asking again. Any error refuses. Rows are never changed or deleted.
+    two callers at the same moment only one gets ``may_send=True``.
+``may_send`` is the only permission, and it is given ONCE per order. The same order asking again hears ``known=True`` and may
+NOT send: it may already be at the broker. ``admission.resolve`` finds out, by looking for the reference.
+A permission lives 30 seconds. Any error refuses. Rows are never changed or deleted.
 
-A claim says "may be sent once", not "was sent". A claimed order that was never sent stays claimed; a new one needs a new
-reference and a new decision. The tables are created only by ``create`` (a deployment step with its own approval).
+A claim says "may be sent once", not "was sent". Its room stays reserved until the broker's answer proves that the order never
+arrived, was rejected, is closed again, or is counted as a position. An order that was claimed and never sent is over: a new one
+needs a new reference and a new decision. The tables are created only by ``create`` (a deployment step with its own approval).
 """
 from __future__ import annotations
 
@@ -20,12 +24,14 @@ import json
 import math
 import re
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
-from bot.broker_allocation import POLICY_KEY
+from bot.broker_allocation import POLICY_KEY, load_policy
 from bot.risk_authority.authority import Authority
+from bot.risk_authority.engine import RiskContext, TradeRequest, decide, policy_view_from_allocation_policy
+from bot.risk_authority.snapshot import RiskSnapshot, _build_global_view, assemble_snapshot
 from bot.scanner_risk import governor_store
 
 ACTOR = "scanner"
@@ -47,10 +53,25 @@ CREATE TABLE IF NOT EXISTS risk_order_claims (
   order_ref TEXT NOT NULL UNIQUE,
   order_digest TEXT NOT NULL,
   claimed_by TEXT NOT NULL,
-  claimed_at_utc TEXT NOT NULL
+  claimed_at_utc TEXT NOT NULL,
+  broker_scope TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('long','short')),
+  quantity INTEGER NOT NULL CHECK (quantity >= 1),
+  amount_usd REAL NOT NULL CHECK (amount_usd > 0)
+);
+CREATE TABLE IF NOT EXISTS risk_order_events (
+  n INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_ref TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('arrived','not_arrived','rejected','counted','closed')),
+  evidence TEXT NOT NULL,
+  at_utc TEXT NOT NULL
 );
 """ + "".join("CREATE TRIGGER IF NOT EXISTS %s_keep_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'append-only'); END;\n" % (t, a[0].lower(), a, t)
-              for t in ("risk_order_permits", "risk_order_claims") for a in ("UPDATE", "DELETE"))
+              for t in ("risk_order_permits", "risk_order_claims", "risk_order_events") for a in ("UPDATE", "DELETE"))
+
+
+SETTLED = ("not_arrived", "rejected", "counted", "closed")      # the last event decides: an order that turns up later is open again
 
 
 class PermitError(ValueError):
@@ -130,13 +151,31 @@ def grant(conn: sqlite3.Connection, decision_id: str, order: Order, *, policy: s
 
 @dataclass(frozen=True)
 class Claim:
-    ok: bool
+    may_send: bool                       # True once in the life of an order, never again
     reason: str
-    first: bool = False                  # only then may the order be sent without looking for it at the broker
+    known: bool = False                  # this same order was claimed before. It may be at the broker: look for it, do not send
+
+
+def unsettled(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """Every claimed order whose end is not proven, of all brokers."""
+    rows = conn.execute("SELECT c.order_ref, c.broker_scope, c.symbol, c.side, c.quantity, c.amount_usd, c.claimed_at_utc,"
+                        " (SELECT kind FROM risk_order_events e WHERE e.order_ref=c.order_ref ORDER BY n DESC LIMIT 1) FROM risk_order_claims c ORDER BY c.claimed_at_utc, c.order_ref").fetchall()
+    names = ("order_ref", "scope", "symbol", "side", "quantity", "amount_usd", "claimed_at_utc", "last")
+    return [d for d in (dict(zip(names, r)) for r in rows) if d["last"] not in SETTLED]
+
+
+def with_reservations(snap: RiskSnapshot, orders: List[Dict[str, Any]]) -> RiskSnapshot:
+    """What M14 would see if every unsettled order were a position already. An order that is a position too is counted twice: too strict, never too loose."""
+    scopes = dict(snap.scopes)
+    for o in orders:
+        v = scopes[o["scope"]]
+        scopes[o["scope"]] = replace(v, open_positions=v.open_positions + 1, capital_deployed=v.capital_deployed + o["amount_usd"],
+                                     positions=(*v.positions, dict(symbol=o["symbol"], side=o["side"], qty=float(o["quantity"]), exposure_usd=o["amount_usd"], instrument_id=None)))
+    return replace(snap, scopes=scopes, global_view=_build_global_view(scopes))
 
 
 def claim(conn: sqlite3.Connection, decision_id: Any, order: Any, *, claimed_by: str, now: datetime) -> Claim:
-    """Never raises. ``ok`` is given only after the claim is safely stored."""
+    """Never raises. ``may_send`` is given only after the claim is safely stored."""
     if not isinstance(decision_id, str) or not decision_id or not isinstance(order, Order) or not isinstance(claimed_by, str) or not claimed_by.strip():
         return Claim(False, "no_decision_or_no_order")
     if conn.in_transaction:                                         # the caller could undo the claim after the order was sent
@@ -162,6 +201,11 @@ def _claim(conn: sqlite3.Connection, decision_id: str, order: Order, claimed_by:
         return Claim(False, "decision_has_no_permit")               # for example a decision of a shadow run
     if permit[:2] != (order.order_ref, order.digest()):
         return Claim(False, "decision_is_for_another_order")
+    old = conn.execute("SELECT decision_id FROM risk_order_claims WHERE decision_id=? OR order_ref=?", (decision_id, order.order_ref)).fetchall()
+    if old == [(decision_id,)]:
+        return Claim(False, "claimed_before_look_for_it_at_the_broker", known=True)
+    if old:
+        return Claim(False, "order_reference_already_used")
     r = json.loads(request)                                         # M14's own record, independent of the permit. It does not name stop and target
     if (scope, r["symbol"], r["side"], r["leverage"]) != (order.scope, order.symbol, order.side, 1):
         return Claim(False, "decision_is_for_another_order")
@@ -174,13 +218,15 @@ def _claim(conn: sqlite3.Connection, decision_id: str, order: Order, claimed_by:
     state, _, unusable = governor_store.read(conn, order.scope)
     if unusable or state.authority < Authority.from_string(permit[3]):
         return Claim(False, "authority_lowered_since_the_decision")
-    old = conn.execute("SELECT decision_id, order_ref FROM risk_order_claims WHERE decision_id=? OR order_ref=?", (decision_id, order.order_ref)).fetchall()
-    if old == [(decision_id, order.order_ref)]:
-        return Claim(True, "same_order_again", first=False)
-    if old:
-        return Claim(False, "order_reference_already_used")
-    conn.execute("INSERT INTO risk_order_claims VALUES (?,?,?,?,?)", (decision_id, order.order_ref, order.digest(), claimed_by, now.astimezone(timezone.utc).isoformat()))
-    return Claim(True, "claimed", first=True)
+    # The market was proven open and the quote fresh for this decision, at most 30 seconds ago; both are not asked again.
+    ask = RiskContext(broker_scope=order.scope, requested_action="trade_open", current_authority=state.authority, market_open=True)
+    full = decide(ask, with_reservations(assemble_snapshot(conn), unsettled(conn)), TradeRequest(symbol=order.symbol, amount_usd=r["amount_usd"], side=order.side, sl=order.stop, tp=order.target),
+                  policy=policy_view_from_allocation_policy(load_policy(conn)))
+    if full.result != "allow":
+        return Claim(False, "no_room_with_the_orders_on_their_way:%s" % ",".join(full.reason_codes))
+    conn.execute("INSERT INTO risk_order_claims VALUES (?,?,?,?,?,?,?,?,?,?)", (decision_id, order.order_ref, order.digest(), claimed_by, now.astimezone(timezone.utc).isoformat(), order.scope, order.symbol,
+                                                                               order.side, order.quantity, float(r["amount_usd"])))
+    return Claim(True, "claimed")
 
 
-__all__ = ["Claim", "Order", "PermitError", "claim", "create", "grant", "order_from", "order_quantity", "policy_digest"]
+__all__ = ["Claim", "Order", "PermitError", "SETTLED", "claim", "create", "grant", "order_from", "order_quantity", "policy_digest", "unsettled", "with_reservations"]

@@ -10685,6 +10685,8 @@ class G10_Hygiene(unittest.TestCase):
             "test_m22_c02_paper_live_isolation.py",
             # M22 C01 part 1: M14 for the scanner path; not connected, default off.
             "bot/scanner_risk/__init__.py",
+            "bot/scanner_risk/admission.py",
+            "test_m22_c01_admission.py",
             "bot/scanner_risk/gate.py",
             "bot/scanner_risk/governor_store.py",
             "bot/scanner_risk/permits.py",
