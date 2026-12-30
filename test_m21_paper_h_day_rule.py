@@ -88,6 +88,8 @@ class TheCalendar(unittest.TestCase):
         self.assertEqual(CAL["early_close"], {(nth(11, 3, 4) + timedelta(1)).isoformat(): "13:00"})
         days = C.sessions(CAL, date(y, 1, 1), date(y, 12, 31))
         self.assertEqual((len(days), days[-1]["date"]), (251, "2027-12-31"))
+        self.assertEqual([(r["date"], r["open"]) for r in days if r["close"] != "16:00"], [("2027-11-26", "09:30")])
+        self.assertEqual({r["close"] for r in days}, {"16:00", "13:00"})
         from_start = C.sessions(CAL, date(2027, 1, 19), date(2027, 3, 1))
         self.assertEqual((from_start[9]["date"], from_start[19]["date"]), ("2027-02-01", "2027-02-16"))             # the target dates
 
@@ -836,7 +838,10 @@ class TheProfitQuestion(unittest.TestCase):
             r = self.ask([dict(x, state="NEEDS_REVIEW") if k < n else x for k, x in enumerate(t)])
             self.assertEqual(r["status"] if status else r["unclear"], status or 10)
         worse = self.ask([dict(x, state="NEEDS_REVIEW") if k < 10 else x for k, x in enumerate(t)])
-        self.assertLess(worse["mean"], yes["mean"])
+        rest = [P.trade_r(x, self.PLAN)["net"] for x in t[10:]]
+        self.assertAlmostEqual(worse["mean"], (sum(rest) - 1.5 * 10) / 200)
+        self.assertAlmostEqual(yes["mean"], sum(P.trade_r(x, self.PLAN)["net"] for x in t) / 200)
+        self.assertLess(yes["mean"], yes["gross_mean"])
         self.assertEqual(self.ask(self.trades(per_week=20))["status"], "NO ANSWER")                                          # 10 weeks
 
     def test_trades_of_one_week_are_not_independent(self):
