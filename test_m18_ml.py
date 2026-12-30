@@ -10714,6 +10714,7 @@ class G10_Hygiene(unittest.TestCase):
             "test_m13_5_signal_only.py",
             "test_m14_e_engine.py",
             "test_m14_f_preflight.py",
+            "test_m14_short_exposure.py",
             "test_m13_4a_allocation.py",
         }
         allowed_doc_regex = re.compile(
