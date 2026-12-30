@@ -130,11 +130,12 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
                     "def is_healthy_for_submission", "_declared_state ="):
             self.assertFalse([l for l in removed if tok in l], tok)
 
-    def test_risk_engine_transition_is_only_pr_a_and_pr_c(self):
+    def test_risk_engine_transition_is_only_pr_a_pr_c_and_c02(self):
         # PR-a replaces exactly five four-scope reads with the domain-aware
         # view, time-boxes global auto, and adds the D0 lane rule. PR-c adds
-        # the reading-age checks (and rewrites one comment). Neither removes
-        # a gate or a threshold or adds I/O or an order call.
+        # the reading-age checks (and rewrites one comment). C02 removes the fallback
+        # that read an empty broker list as "all" (and rewrites one comment). None
+        # removes a gate or a threshold or adds I/O or an order call.
         e = PB.APPROVED_CHANGES["bot/risk_authority/engine.py"]
         rc, out = _git("diff", "--unified=0", e.from_blob, e.to_blob)
         self.assertEqual(rc, 0)
@@ -152,7 +153,10 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
             "g = snap.global_view.combined_realised_daily_loss",
             "cur = snap.global_view.per_symbol_exposure.get(req.symbol, 0.0)",
             "# Staleness thresholds (seconds) — applied at gate 24 / 17 / 20",
+            "# knows the four canonical scopes, not 'paper').",
+            "allowed_brokers=allowed if allowed else tuple(ALL_BROKER_SCOPES),",
         ]))
+        self.assertEqual([l for l in added if l.startswith("allowed_brokers=")], ["allowed_brokers=allowed,"])
         code = [l for l in added if l and not l.startswith("#")]
         for tok in ("subprocess", "systemctl", "placeOrder", "cancelOrder",
                     "os.system", "Popen", "sqlite3", "open(",

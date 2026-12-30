@@ -362,8 +362,16 @@ class LiveIsolation(_E2E):
     def test_live_account_visible_blocks_without_reading_it(self):
         ch = Chain(self)
         ch.world.accounts = [SYN, LIVE]
+        # C02: the loop itself refuses a session that reaches any other account
         r = ch.tick()
-        # the PR-b reader refuses a session that can see a non-paper account
+        self.assertEqual(r["entry_block"], "equity_unavailable", r)
+        self.assertNoOrder(ch)
+        # and without that guard the PR-b reader still refuses the same session
+        from bot.paper_loop_d2.ibkr_adapter import IbkrLoopBroker
+        ch = Chain(self)
+        ch.world.accounts = [SYN, LIVE]
+        with mock.patch.object(IbkrLoopBroker, "_only_our_account", lambda self, managed: self.account in managed):
+            r = ch.tick()
         self.assertEqual(r["entry_block"], "risk:risk_refresh_block:pnl_refresh_rc_1", r)
         self.assertNoOrder(ch)
         self.assertEqual(ch.decisions(), [])            # M14 never asked

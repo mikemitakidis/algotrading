@@ -117,15 +117,17 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
     ),
     "bot/risk_authority/engine.py": ApprovedChange(
         from_blob="e9251bc4e0e850b6c61af0b46346aebbfb9a8466",
-        to_blob="1d83de11d7c83ebd20d7212e634b8269ace05ada",
-        commit="da810df1a7ef95b97a94107612077ff54a327fed",
+        to_blob="080898e4b30136152fdb4288e7602511f842a76d",
+        commit="2ef3a0f6e918d46b7d7e78603c8cb36f44c332f2",
         approval="M21 PR-a (BLK-1/BLK-4) [6feb45d + cb69449]: paper entries "
                  "aggregate the cross-scope gates over their own paper account (real "
                  "entries unchanged); ibkr_paper authorised by its own time-boxed D0 "
                  "lane, ibkr_live by family flag AND lane AND IBKR_LIVE_CONFIRMED=yes; "
                  "global auto time-boxed. "
                  "Then M21 PR-c (BLK-3) [da810df]: reading ages enforced over the "
-                 "aggregation domain. No threshold changed. Operator GO 2026-11-08 for "
+                 "aggregation domain. No threshold changed. "
+                 "Then M22 C02 [2ef3a0f]: an empty, missing or malformed broker list allows "
+                 "nothing (it allowed every scope). Operator GO 2026-11-08 for "
                  "offline development and draft PRs only — PENDING independent review "
                  "and protected-transition approval",
     ),

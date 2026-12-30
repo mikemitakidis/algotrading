@@ -3731,7 +3731,8 @@ _PROTECTED_APPROVED_SHA256 = {
     # lane, ibkr_live by family AND lane. Exact transition proven in
     # test_m21_c5b_protected_baselines; no threshold changed.
     # M21 PR-c (BLK-3): reading ages enforced (re-pinned after PR-a).
-    "bot/risk_authority/engine.py": "b970279e086c28374549cc461b26ad876621b9f370a8e1611e5028ea72a7feb8",
+    # M22 C02: an empty or malformed broker list allows nothing (re-pinned).
+    "bot/risk_authority/engine.py": "c444817dd6b27b73fa240c6d8f16a67af329cb60ef00a3d686ac4220cea86be5",
     # M21 PR-c (BLK-3): ScopeView carries the readings' fetch times.
     "bot/risk_authority/snapshot.py": "d886ed4c639e586dc7e91eb246e71cb87a968d8afd9e16ae9bfe440382fa7e9e",
 }
@@ -4505,6 +4506,7 @@ class G10_Hygiene(unittest.TestCase):
             "tools/monitoring/run_checks.py",
             "tools/monitoring/broker_orders_reader.py",
             "tools/paper_loop/loop_journal_setup.py",
+            "tools/paper_loop/paper_live_isolation.py",
             "test_m21_paper_d_services.py",
             # M21 PR-e: dashboard bot-start route hardening (protected transition).
             "dashboard/app.py",
@@ -4516,6 +4518,7 @@ class G10_Hygiene(unittest.TestCase):
             "bot/monitoring/broker_orders.py",
             "bot/monitoring/data_states.py",
             "test_m21_paper_f_monitoring_sources.py",
+            "test_m22_c02_paper_live_isolation.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
