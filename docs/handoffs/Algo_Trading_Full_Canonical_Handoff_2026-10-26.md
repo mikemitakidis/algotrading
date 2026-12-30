@@ -60,7 +60,7 @@ Build a sophisticated continuously learning trading research-and-execution platf
 | PR | Head | State |
 |---|---|---|
 | #44 dependency and gateway | `4c15328348e546af2316520165312dbbe75602ff` | review requested: B, C0, C1, C |
-| #47 paper operations: backups, disk, logs, daily summary | `aa3bf6f8cfd12c601f3949af5f8071459d99c393` | review requested |
+| #47 paper operations: backups, disk, logs, daily summary | `f4de57ce8e26b47d6e58dce390dbd517b522a8ae` | review requested |
 | #48 eToro feasibility memo | `e91ba5117ad91705733f30ffbb57085b5da6bc96` | review requested |
 
 Unchanged and waiting for review: #42 `1eef12f64311f5257a580b86d82929c2c31c5870`, #45 `cc1e637539ace280428c80f9e127c6a00241ed70`, #46 `3ef93e00cd978c6844ef195ab5021aece4502088`.
