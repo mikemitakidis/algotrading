@@ -10688,6 +10688,7 @@ class G10_Hygiene(unittest.TestCase):
             "infra/systemd/algo-paper-daily.timer",
             "test_m21_paper_f_monitoring_sources.py",
             "test_m21_paper_g_operations.py",
+            "test_m21_paper_h_day_rule.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
