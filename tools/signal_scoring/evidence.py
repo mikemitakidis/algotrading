@@ -360,6 +360,27 @@ def build_cycle_evidence(*, signals: Sequence[Mapping[str, Any]],
                          risk_decision_store=risk_decision_store)
 
 
+def cycle_data_states(focus: Sequence[str], meta: Mapping[str, Any], *, now, policy: TruthPolicy,
+                      calendar: Any) -> Tuple[Optional[Dict[str, Dict[str, str]]], Optional[str]]:
+    """M21 A14: the WP5 state of every bar one scan used, for the monitor.
+    (states, None) for a scan that could judge its bars; (None, reason) when it could
+    not (no completed-bar policy, so nothing was scored). A symbol or timeframe the
+    provider did not deliver is MISSING, not left out."""
+    from bot.scoring_truth.observations import classify_symbol
+    if not focus:
+        return None, "no_symbols"
+    if not isinstance(meta, Mapping) or meta.get("blocked_bar_basis") or calendar is None:
+        return None, "no_completed_bar_policy"
+    asof = meta.get("bar_asof") or {}
+    out: Dict[str, Dict[str, str]] = {}
+    for sym in focus:
+        obs = classify_symbol(asof.get(sym) or {}, timeframes=policy.required_timeframes,
+                              evaluated_at=now, calendar=calendar, specs=policy.specs,
+                              max_lag_minutes=policy.max_lag_minutes, basis=policy.bar_basis)
+        out[str(sym)] = {o.timeframe: o.state.value for o in obs}
+    return out, None
+
+
 def loop_candidates(ranked: Sequence[ScoredCandidate], *, strategy_prefix: str = "scanner"):
     """Paper-loop candidates from SELECTABLE research-ranked candidates only.
     The candidate score is the research rank; M14 still decides every entry."""

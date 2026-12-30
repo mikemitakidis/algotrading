@@ -28,6 +28,7 @@ WARN, CRITICAL = "WARN", "CRITICAL"
 PAPER_PORT = 4002
 GATEWAY_READY = "service_active_api_port_open"
 BAD_OBSERVATIONS = ("STALE", "MISSING", "INVALID", "UNVERIFIED", "INCOMPLETE")
+GOOD_OBSERVATIONS = ("VALID", "OK")      # any other word is counted as unusable
 # A reading stamped further ahead of the monitor's clock than this is a clock
 # or data contradiction: it cannot prove freshness, so it is UNKNOWN, never OK.
 MAX_CLOCK_LEAD = timedelta(minutes=2)
@@ -105,7 +106,7 @@ def check_data_freshness(observations: Mapping[str, Mapping[str, str]], *,
         if market_open is False:
             return CheckResult("data_freshness", OK, WARN, "market closed, no observations")
         return CheckResult("data_freshness", UNKNOWN, WARN, "no observations")
-    bad = sum(1 for s in states if s in BAD_OBSERVATIONS)
+    bad = sum(1 for s in states if s not in GOOD_OBSERVATIONS)
     frac = bad / len(states)
     if frac > max_bad_fraction:
         return CheckResult("data_freshness", ALARM, WARN,

@@ -124,6 +124,13 @@ CREATE TABLE IF NOT EXISTS paper_trade_outcomes (
   recorded_at_utc TEXT,
   raw_json TEXT
 );
+CREATE TABLE IF NOT EXISTS loop_data_states (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  decided_at_utc TEXT NOT NULL,
+  states_json TEXT,
+  reason TEXT,
+  saved_at_utc TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS paper_equity_snapshots (
   snapshot_id TEXT PRIMARY KEY,
   cycle_key TEXT,
@@ -263,6 +270,18 @@ class LoopJournal:
                              cycle_key))
             if cur.rowcount != 1:
                 raise JournalConflict("cycle %s not RUNNING" % cycle_key)
+
+    def record_data_states(self, decided_at: datetime, states: Optional[Dict[str, Dict[str, str]]],
+                           reason: Optional[str], now: datetime, keep: int = 2000) -> None:
+        """The WP5 state of every bar one scan used (states None = could not be judged:
+        reason). Read by the monitor's freshness check; never read by the loop."""
+        with self._tx() as c:
+            c.execute("INSERT INTO loop_data_states (decided_at_utc, states_json, reason, saved_at_utc)"
+                      " VALUES (?,?,?,?)",
+                      (_utc(decided_at), None if states is None else
+                       json.dumps(states, sort_keys=True, separators=(",", ":")), reason, _utc(now)))
+            c.execute("DELETE FROM loop_data_states WHERE id <= (SELECT MAX(id) FROM loop_data_states) - ?",
+                      (keep,))
 
     def count_cycles_with_entries_on(self, day_prefix: str) -> int:
         with self._conn() as c:

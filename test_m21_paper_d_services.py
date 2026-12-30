@@ -76,7 +76,7 @@ class UnitFiles(unittest.TestCase):
         s = u["Service"]
         self.assertEqual(s["Type"], "oneshot")
         self.assertEqual(s["ExecStart"], "/opt/algo-trader/venv/bin/python3 -I -B "
-                                         "/opt/algo-trader/tools/monitoring/run_checks.py")
+                                         "/opt/algo-trader/tools/monitoring/run_checks.py --broker-orders")
         self.assertEqual(s["SuccessExitStatus"], "1")
         self.assertFalse(u.has_section("Install"))
 
