@@ -14,7 +14,7 @@ _test_isolation.install()
 import pandas as pd  # noqa: E402
 
 from research.dataqa import membership as M  # noqa: E402
-from research.dataqa.membership import Change, MembershipError  # noqa: E402
+from research.dataqa.membership import Change, Feed, MembershipError  # noqa: E402
 from research.dataqa.readiness import membership_arrays, survivorship_check  # noqa: E402
 
 D = date
@@ -69,7 +69,14 @@ class Rebuild(unittest.TestCase):
         for day, want in truth.items():
             self.assertEqual(M.members_on(p, day), want, day)
         self.assertGreater(len(ch), 150)
-        M.usable(p, AS_OF, {day: truth[day] for day in list(truth)[:5]}, size=range(60, 61), start=START)
+        lists = {day: truth[day] for day in list(truth)[:5]}
+        feed, second = Feed("one", START, AS_OF, tuple(ch)), [c for c in ch]
+        g.shuffle(second)
+        ok = lambda two: M.usable(members, AS_OF, feed, lists=lists, lists_origin="lists", second=Feed("two", START, AS_OF, tuple(two)), size=range(60, 61), start=START)     # noqa: E731
+        self.assertTrue(ok(second).complete)
+        for k in range(0, len(second), 11):                                                        # any single change that one source forgot is found
+            with self.assertRaisesRegex(MembershipError, "sources of changes differ"):
+                ok(second[:k] + second[k + 1:])
 
     def test_contradictions_stop_everything(self):
         for ch, why in (([Change(D(2023, 1, 3), SRC, added="XXX")], "no member afterwards"), ([Change(D(2023, 1, 3), SRC, removed="AAA")], "is a member afterwards"),
@@ -89,11 +96,17 @@ class Rebuild(unittest.TestCase):
 
 
 class TheGate(unittest.TestCase):
-    def ok(self, lists, size=range(4, 5), changes=CHANGES):
-        return M.usable(M.rebuild(NOW, AS_OF, changes, START), AS_OF, lists, size=size, start=START)
+    LIST = {D(2021, 1, 4): {"AAA", "BBB", "OLD", "FB"}}
+
+    def ok(self, lists, size=range(4, 5), changes=CHANGES, second="same", **kw):
+        two = Feed("exchange notices", START, AS_OF, tuple(changes if second == "same" else second)) if second is not None else None
+        d = dict(lists=lists, lists_origin="fund reports", size=size, start=START, second=two)
+        d.update(kw)
+        return M.usable(NOW, AS_OF, Feed("encyclopedia", START, AS_OF, tuple(changes)), **d)
 
     def test_an_earlier_independent_list_is_needed(self):
-        self.assertEqual(len(self.ok({D(2021, 1, 4): {"AAA", "BBB", "OLD", "FB"}})), 6)
+        r = self.ok(self.LIST)
+        self.assertEqual((len(r.periods), r.complete, r.blind_days, r.origins), (6, True, 0, ("encyclopedia", "exchange notices", "fund reports")))
         for lists in ({}, {AS_OF: NOW}, {D(2019, 1, 2): NOW}):
             with self.assertRaisesRegex(MembershipError, "not proven"):
                 self.ok(lists)
@@ -113,8 +126,58 @@ class TheGate(unittest.TestCase):
         self.assertIn("TMP", M.members_on(true, D(2024, 5, 2)))
         lists = {D(2021, 1, 4): {"AAA", "BBB", "OLD", "FB"}}
         self.assertEqual({d: M.members_on(true, d) for d in lists}, lists)
+        with self.assertRaisesRegex(MembershipError, "2024-02-01 added TMP only in exchange notices; 2024-02-01 removed BBB only in exchange notices; 2024-09-03 added BBB"):
+            self.ok(lists, second=CHANGES + gone)
+        with self.assertRaisesRegex(MembershipError, "only one source of changes"):
+            self.ok(lists, second=None)
+        got = self.ok(lists, changes=CHANGES + gone)                                               # both sources know it: TMP is there, on its days only
+        self.assertEqual([("TMP" in M.members_on(got.periods, d)) for d in (D(2024, 1, 31), D(2024, 2, 1), D(2024, 9, 2), D(2024, 9, 3))], [False, True, True, False])
+        with self.assertRaisesRegex(MembershipError, "2024-06-28 differs from the published list: missing TMP, extra BBB"):
+            self.ok({**lists, D(2024, 6, 28): {"AAA", "TMP", "NEW", "META"}})                       # both forgot it, but a list lies on its days
+
+    def test_only_one_half_of_a_change_is_forgotten(self):
+        extra = Change(D(2024, 2, 1), SRC, added="AAA", removed="TMP")
+        for two in (CHANGES + [Change(D(2024, 2, 1), SRC, added="AAA")], CHANGES + [Change(D(2024, 2, 1), SRC, removed="TMP")], CHANGES + [Change(D(2024, 2, 2), SRC, added="AAA", removed="TMP")]):
+            with self.assertRaisesRegex(MembershipError, "sources of changes differ"):
+                self.ok({D(2021, 1, 4): {"TMP", "BBB", "OLD", "FB"}}, changes=CHANGES + [extra], second=two)
+        halves = CHANGES + [Change(D(2024, 2, 1), SRC, added="AAA"), Change(D(2024, 2, 1), SRC, removed="TMP")]
+        self.assertTrue(self.ok({D(2021, 1, 4): {"TMP", "BBB", "OLD", "FB"}}, changes=CHANGES + [extra], second=halves).complete)      # only written differently
+        plain = [CHANGES[0], Change(D(2022, 6, 9), SRC, added="META", removed="FB")]
+        with self.assertRaisesRegex(MembershipError, "renamed FB to META only in encyclopedia"):
+            self.ok(self.LIST, second=plain)                                                       # a rename or another company? that must be settled first
+        with self.assertRaisesRegex(MembershipError, "listed twice"):
+            self.ok(self.LIST, second=CHANGES + [Change(D(2023, 6, 20), SRC, added="NEW")])
+
+    def test_with_lists_alone_the_blind_spot_is_named_and_must_be_accepted(self):
+        quarter = {d: M.members_on(M.rebuild(NOW, AS_OF, CHANGES, START), d) for d in [START] + [x.date() for x in pd.date_range("2020-03-31", "2026-09-30", freq="QE")]}
+        with self.assertRaisesRegex(MembershipError, "a visit of up to 91 days"):
+            self.ok(quarter, second=None)
         with self.assertRaises(MembershipError):
-            self.ok(lists)
+            self.ok(quarter, second=None, accept_blind_days=90)
+        r = self.ok(quarter, second=None, accept_blind_days=91)
+        self.assertEqual((r.complete, r.blind_days), (False, 91))                                  # usable, but never called complete
+        every = lambda first, last: [first + timedelta(k) for k in range((last - first).days)]     # noqa: E731
+        self.assertEqual(M._blind_days(START, AS_OF, every(START, AS_OF)), 0)
+        self.assertEqual(M._blind_days(D(2024, 1, 10), D(2024, 1, 20), [D(2024, 1, 15)]), 5)        # 10 to 14 January before the first list
+        self.assertEqual(M._blind_days(D(2024, 1, 10), D(2024, 1, 20), [D(2024, 1, 12), D(2024, 1, 11)]), 7)
+
+    def test_the_sources_must_be_different_and_complete_by_their_own_claim(self):
+        two = lambda o, a, z: Feed(o, a, z, tuple(c for c in CHANGES if a <= c.day <= z))         # noqa: E731
+        for kw in (dict(second=None, lists_origin=" Encyclopedia"), dict(lists_origin=""), dict(lists_origin="encyclopedia")):
+            with self.assertRaisesRegex(MembershipError, "another origin"):
+                self.ok(self.LIST, **kw)
+        call = lambda f, s: M.usable(NOW, AS_OF, f, lists=self.LIST, lists_origin="fund", size=range(4, 5), start=START, second=s)     # noqa: E731
+        good = two("a", START, AS_OF)
+        with self.assertRaisesRegex(MembershipError, "another origin"):
+            call(good, two("A ", START, AS_OF))
+        for f, s in ((good, two("b", D(2020, 1, 4), AS_OF)), (good, two("b", START, AS_OF - timedelta(1))), (two("a", D(2020, 1, 4), AS_OF), two("b", START, AS_OF)), (two("a", START, AS_OF - timedelta(1)), two("b", START, AS_OF))):
+            with self.assertRaisesRegex(MembershipError, "does not cover"):
+                call(f, s)
+        self.assertTrue(call(good, two("b", D(2020, 1, 3), AS_OF)).complete)                       # a change on the first day belongs to its list already
+        self.assertTrue(call(good, Feed("b", START, AS_OF, (*CHANGES, Change(START, SRC, added="AAA", removed="GONE")))).complete)
+        for bad in (("", START, AS_OF, ()), (" ", START, AS_OF, ()), ("a", AS_OF, START, ()), ("a", D(2023, 1, 1), AS_OF, tuple(CHANGES))):
+            with self.assertRaises(MembershipError):
+                Feed(*bad)
 
     def test_the_size_of_the_index(self):
         one_sided = CHANGES + [Change(D(2024, 1, 3), SRC, removed="LOST")]                          # nobody took its place: a change is missing
@@ -122,7 +185,7 @@ class TheGate(unittest.TestCase):
             self.ok({D(2025, 1, 6): NOW}, changes=one_sided)
 
     def test_it_fits_the_existing_survivorship_check(self):
-        p = self.ok({D(2021, 1, 4): {"AAA", "BBB", "OLD", "FB"}})
+        p = self.ok(self.LIST).periods
         days = pd.to_datetime(["2023-06-16T20:00Z", "2023-06-20T20:00Z"])
         bars = {s: pd.DataFrame(dict(ts_utc=days, close=[1.0, 1.1])) for s in ("OLD", "NEW")}
         got = membership_arrays(p, bars)

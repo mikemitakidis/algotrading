@@ -7,7 +7,12 @@ Rules
   * A change is effective before the open of its day: a new member counts from that day, a removed one up to the day before.
   * Every change needs a source. A change that contradicts the list (adding a member twice, removing a stranger) is an error
     in the data and stops everything; it is never repaired by a guess.
-  * One published list proves nothing about the past. ``usable`` needs an independent list of an EARLIER day that agrees.
+  * Agreement on some days proves nothing about the days between them: a company that came and went in between is missed by
+    every list. ``usable`` therefore demands a SECOND, independent source of the changes that names exactly the same ones, and
+    independent lists of earlier days as well. Without the second source it says how long an unseen visit can have been, and
+    refuses unless the caller accepts exactly that. Then the result is marked "not complete".
+  * What both sources forgot stays unseen, unless a list lies on one of its days. That the sources are independent is a
+    statement of the caller; the code can only refuse equal names.
   * What lies before the first known change is marked: the start of such a membership is unknown, not "the first day".
   * A new ticker of the same company is a rename, not an exit and an entry. A ticker used again later is another company.
 """
@@ -15,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Set
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import pandas as pd
 
@@ -84,8 +89,55 @@ def compare(periods: pd.DataFrame, day: date, published: Collection[str]) -> Dic
     return dict(missing=sorted(want - have), extra=sorted(have - want))
 
 
-def usable(periods: pd.DataFrame, as_of: date, lists: Mapping[date, Collection[str]], *, size: range, start: date) -> pd.DataFrame:
-    """The gate before a study. ``lists``: published lists from a source other than the changes; ``size``: how many members the index can have."""
+@dataclass(frozen=True)
+class Feed:
+    """The changes from one origin, and the period for which this origin claims to name EVERY change."""
+    origin: str
+    first: date
+    last: date
+    changes: Tuple[Change, ...]
+
+    def __post_init__(self):
+        if not str(self.origin or "").strip() or not self.first <= self.last:
+            raise MembershipError("a source of changes needs a name and a period")
+        if any(not self.first <= c.day <= self.last for c in self.changes):
+            raise MembershipError("%s names a change outside the period it covers" % self.origin)
+
+
+@dataclass(frozen=True)
+class Proven:
+    periods: pd.DataFrame
+    complete: bool                       # two independent sources name the same changes over the whole period
+    blind_days: int                      # so many calendar days can a visit, or an absence, have lasted without being seen
+    origins: Tuple[str, ...]
+
+
+def events(changes: Sequence[Change], after: date, until: date) -> Set[Tuple[date, str, str]]:
+    """The changes in a form that does not depend on how a source pairs entries and exits. A rename stays a rename."""
+    out: List[Tuple[date, str, str]] = []
+    for c in changes:
+        if after < c.day <= until:
+            out += [(c.day, "renamed", "%s to %s" % (c.removed, c.added))] if c.rename else [(c.day, k, x) for k, x in (("added", c.added), ("removed", c.removed)) if x]
+    if len(set(out)) != len(out):
+        raise MembershipError("a change is listed twice")
+    return set(out)
+
+
+def _blind_days(start: date, as_of: date, lists: Sequence[date]) -> int:
+    days = [start - timedelta(1), *sorted(lists), as_of]        # nothing is known before ``start``, so its first day is unseen too
+    return max((b - a).days - 1 for a, b in zip(days, days[1:]))
+
+
+def usable(members: Collection[str], as_of: date, feed: Feed, *, lists: Mapping[date, Collection[str]], lists_origin: str, size: range, start: date,
+           second: Optional[Feed] = None, accept_blind_days: int = 0) -> Proven:
+    """The gate before a study. ``lists``: published lists of earlier days; ``size``: how many members the index can have."""
+    names = [str(x or "").strip().casefold() for x in (feed.origin, lists_origin, *([second.origin] if second else []))]
+    if not all(names) or names[0] in names[1:]:
+        raise MembershipError("the lists and the second source must come from another origin than the changes")
+    for f in (feed, *([second] if second else [])):
+        if f.first > start + timedelta(1) or f.last < as_of:
+            raise MembershipError("%s does not cover the whole period from %s to %s" % (f.origin, start, as_of))
+    periods = rebuild(members, as_of, feed.changes, start)
     earlier = [d for d in lists if start <= d < as_of]
     if not earlier:
         raise MembershipError("no independent list of an earlier day: the past is not proven")
@@ -98,7 +150,15 @@ def usable(periods: pd.DataFrame, as_of: date, lists: Mapping[date, Collection[s
         n = len(members_on(periods, d))
         if n not in size:
             raise MembershipError("%d members on %s cannot be right" % (n, d))
-    return periods
+    if second is not None:
+        one, two = events(feed.changes, start, as_of), events(second.changes, start, as_of)
+        if one != two:
+            raise MembershipError("the two sources of changes differ: " + "; ".join("%s %s %s only in %s" % (*e, f.origin) for e, f in sorted([(e, feed) for e in one - two] + [(e, second) for e in two - one], key=lambda t: t[0])[:5]))
+        return Proven(periods, True, 0, (feed.origin, second.origin, lists_origin))
+    blind = _blind_days(start, as_of, earlier)
+    if blind > accept_blind_days:
+        raise MembershipError("only one source of changes: a visit of up to %d days between two lists would not be seen" % blind)
+    return Proven(periods, False, blind, (feed.origin, lists_origin))
 
 
-__all__ = ["Change", "MembershipError", "rebuild", "members_on", "compare", "usable"]
+__all__ = ["Change", "Feed", "Proven", "MembershipError", "rebuild", "members_on", "compare", "events", "usable"]
