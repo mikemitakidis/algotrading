@@ -5,8 +5,11 @@
   verify         re-check the newest backup (or --name): checksums, SQLite integrity, row counts.
   drill          restore the newest backup into a temporary folder, check it, and read the loop journal from it exactly as
                  the monitor does. Changes nothing else.
-  restore --to   write a backup into a NEW folder. It never writes into data/: putting files back there is an operator
+  restore --to   write a backup into a NEW folder, which appears only when it is complete (files 0600). It never writes into data/: putting files back there is an operator
                  step with the services stopped.
+
+A database that an earlier backup held and that is gone from data/ is a FAILURE every time, until the operator confirms it with
+create --accept-missing <name>. The other files are still backed up, and no old backup is removed while one is missing.
 
 ``.env`` and other credentials are NOT backed up. historical.db is left out (large, can be rebuilt) and named in the record.
 Backups lie on the same server: they protect against a damaged or deleted database, not against losing the server.
@@ -43,6 +46,7 @@ MAX_STATE_FILE = 5 * 1024 * 1024
 KEEP_DAILY, KEEP_WEEKLY = 14, 8
 RESERVE = 2 * 1024 ** 3          # free space that must remain after the backup
 TIME_LIMIT = 300.0               # seconds for one database
+STEPWISE = 20.0                  # seconds for the gentle way before the uninterrupted one
 
 
 class BackupError(RuntimeError):
@@ -77,19 +81,39 @@ def check_db(p: Path) -> Dict[str, int]:
 
 
 def _copy_db(src: Path, dst: Path) -> None:
+    """One consistent copy while the bot may be writing. SQLite starts a stepwise copy again whenever ANOTHER process changes
+    the source, so with a busy writer it would never end:
+      * write-ahead log: a read transaction fixes the state first. The copy sees only that state; writers are not held up.
+      * otherwise: small steps with gaps for the bot; if that has not finished after STEPWISE seconds, one uninterrupted
+        step. A writer then waits for that moment (a fraction of a second at our sizes), as for any other reader."""
     start = time.monotonic()
+    limit = [TIME_LIMIT]
 
     def progress(*_):
-        if time.monotonic() - start > TIME_LIMIT:
-            raise BackupError("%s took too long to copy" % src.name)
+        if time.monotonic() - start > limit[0]:
+            raise TimeoutError
     try:
-        a, b = _ro(src), sqlite3.connect(dst)
+        a = _ro(src)
         try:
-            # In small steps, so that the bot can write in between.
-            a.backup(b, pages=2048, progress=progress, sleep=0.01)
-            b.execute("PRAGMA journal_mode=DELETE")
+            a.isolation_level = None
+            wal = a.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+            if wal:
+                a.execute("BEGIN")
+                a.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+            for pages in (2048,) if wal else (2048, -1):
+                limit[0] = STEPWISE if pages > 0 and not wal else TIME_LIMIT
+                dst.unlink(missing_ok=True)
+                b = sqlite3.connect(dst)
+                try:
+                    a.backup(b, pages=pages, progress=progress, sleep=0.01)
+                    b.execute("PRAGMA journal_mode=DELETE")
+                    return
+                except TimeoutError:
+                    if limit[0] == TIME_LIMIT:
+                        raise BackupError("%s took too long to copy" % src.name)
+                finally:
+                    b.close()
         finally:
-            b.close()
             a.close()
     except sqlite3.Error as e:
         raise BackupError("%s cannot be copied (%s)" % (src.name, type(e).__name__))
@@ -149,7 +173,16 @@ def _gunzip(src: Path, dst: Path) -> None:
         raise BackupError("%s cannot be unpacked (%s)" % (src.name, type(e).__name__))
 
 
-def create(data: Path, store: Path, now: datetime) -> Dict[str, Any]:
+def _names(folder: Path) -> set:
+    """Databases that a backup holds or that it recorded as missing."""
+    try:
+        m = json.loads((folder / "manifest.json").read_text())
+        return {f["name"] for f in m["files"] if f["kind"] == "db"} | set(m.get("missing", []))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise BackupError("the record of the last backup is unreadable")
+
+
+def create(data: Path, store: Path, now: datetime, accept: Sequence[str] = ()) -> Dict[str, Any]:
     if not data.is_dir():
         raise BackupError("the data folder was not found")
     dbs = sorted(p for p in data.glob("*.db") if p.is_file() and p.name not in EXCLUDED)
@@ -168,6 +201,8 @@ def create(data: Path, store: Path, now: datetime) -> Dict[str, Any]:
             raise BackupError("not enough free disk space")
         for p in store.glob("*.partial"):                             # left by an interrupted run
             shutil.rmtree(p)
+        earlier = complete(store)
+        missing = sorted((_names(earlier[-1]) if earlier else set()) - {p.name for p in dbs} - set(accept))
         name = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         final, part = store / name, store / (name + ".partial")
         if final.exists():
@@ -185,7 +220,7 @@ def create(data: Path, store: Path, now: datetime) -> Dict[str, Any]:
             for p in states:
                 shutil.copyfile(p, part / p.name)
                 files.append(dict(name=p.name, file=p.name, kind="state", sha256=_sha(part / p.name)))
-            m = dict(created_at_utc=now.astimezone(timezone.utc).isoformat(), files=files,
+            m = dict(created_at_utc=now.astimezone(timezone.utc).isoformat(), files=files, missing=missing,
                      left_out=sorted(n for n in EXCLUDED if (data / n).exists()) + [".env (never backed up)"])
             (part / "manifest.json").write_text(json.dumps(m, indent=1, sort_keys=True))
             for p in part.iterdir():
@@ -195,24 +230,37 @@ def create(data: Path, store: Path, now: datetime) -> Dict[str, Any]:
         except BaseException:
             shutil.rmtree(part, ignore_errors=True)
             raise
-        for old in expired([p.name for p in complete(store)]):        # only after the new one is proven
+        for old in [] if missing else expired([p.name for p in complete(store)]):      # only after the new one is proven
             shutil.rmtree(store / old)
     return dict(m, name=name)
 
 
 def restore(folder: Path, to: Path) -> Dict[str, Any]:
-    """Write a verified backup into a new folder."""
+    """Write a verified backup into a new folder. The folder appears under its name only when it is complete and checked;
+    a restore that fails or is interrupted leaves at most <name>.partial, which nothing uses."""
     m = verify(folder)
-    if to.exists():
+    part = to.with_name(to.name + ".partial")
+    if to.exists() or to.is_symlink():
         raise BackupError("the target folder already exists")
-    to.mkdir(mode=0o700, parents=True)
-    for f in m["files"]:
-        if f["kind"] == "db":
-            _gunzip(folder / f["file"], to / f["name"])
-            if check_db(to / f["name"]) != f["rows"]:
-                raise BackupError("%s was not restored correctly" % f["name"])
-        else:
-            shutil.copyfile(folder / f["file"], to / f["name"])
+    if part.exists() or part.is_symlink():
+        raise BackupError("an interrupted restore lies next to the target (%s); look at it and remove it first" % part.name)
+    to.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    part.mkdir(mode=0o700)
+    try:
+        for f in m["files"]:
+            if f["kind"] == "db":
+                _gunzip(folder / f["file"], part / f["name"])
+                if check_db(part / f["name"]) != f["rows"]:
+                    raise BackupError("%s was not restored correctly" % f["name"])
+            else:
+                shutil.copyfile(folder / f["file"], part / f["name"])
+                if _sha(part / f["name"]) != f["sha256"]:
+                    raise BackupError("%s was not restored correctly" % f["name"])
+            os.chmod(part / f["name"], 0o600)
+        os.rename(part, to)
+    except BaseException:
+        shutil.rmtree(part, ignore_errors=True)
+        raise
     return m
 
 
@@ -234,11 +282,15 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
     ap.add_argument("--store", default=str(STORE))
     ap.add_argument("--name")
     ap.add_argument("--to")
+    ap.add_argument("--accept-missing", action="append", default=[], metavar="NAME", help="this database was removed on purpose")
     a = ap.parse_args(argv)
     store = Path(a.store)
     try:
         if a.action == "create":
-            r = create(Path(a.data), store, now or datetime.now(timezone.utc))
+            r = create(Path(a.data), store, now or datetime.now(timezone.utc), a.accept_missing)
+            if r["missing"]:
+                print("BACKUP INCOMPLETE: %s was in an earlier backup and is gone from the data folder. %s holds the rest; no old backup was removed." % (", ".join(r["missing"]), r["name"]))
+                return 1
             print("BACKUP OK: %s, %d databases, verified" % (r["name"], sum(f["kind"] == "db" for f in r["files"])))
             return 0
         if a.name and not NAME.fullmatch(a.name):

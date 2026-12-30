@@ -82,6 +82,8 @@ Offline evidence: `test_m21_paper_g_operations.py`. On the VPS each line needs i
   A copy elsewhere needs its own decision.
 - **Putting a backup back:** stop the loop, the monitor and the dashboard; `backup.py restore --to <new folder>`; move the present database aside; copy the
   restored one in; run `loop_journal_setup.py check`. The program itself never writes into `data/`.
+- **A database that disappears** makes the daily run fail every day until the operator confirms it (`create --accept-missing <name>`); no old backup is
+  removed meanwhile. A bot killed in the middle of a write also gives a failed backup until its next start has repaired the file.
 - **"Clean day" in the summary is information only.** The preregistered evidence rule decides which days count.
 
 ## Recording results

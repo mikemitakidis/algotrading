@@ -8,12 +8,16 @@ import gzip
 import io
 import json
 import os
+import random
+import resource
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta, timezone
@@ -220,6 +224,181 @@ class Backups(Base):
             rc, o = out(B.main, ["verify", "--store", str(self.store), "--name", n])
             self.assertEqual(rc, 1)
             self.assertIn(why, o)
+
+    def test_a_restore_that_fails_halfway_never_looks_finished(self):
+        self.create()
+        to, real, n = self.t / "new", B.check_db, []
+
+        def second_fails(p):
+            n.append(1)
+            if len(n) == 4:                                         # two in the verification, then the second restored one
+                raise B.BackupError("x")
+            return real(p)
+        for k in ("check_db", "chmod", "copy"):
+            with self.subTest(k=k):
+                n.clear()
+                patch = {"check_db": mock.patch.object(B, "check_db", second_fails), "chmod": mock.patch.object(B.os, "chmod", side_effect=KeyboardInterrupt),
+                         "copy": mock.patch.object(B.shutil, "copyfile", lambda a, b: Path(b).write_text("{}"))}[k]
+                with patch, self.assertRaises((B.BackupError, KeyboardInterrupt)):
+                    B.restore(self.store / "20270120T222000Z", to)
+                self.assertEqual([p.name for p in self.t.iterdir() if p.name.startswith("new")], [])
+        (self.t / "new.partial").mkdir()
+        rc, o = out(B.main, ["restore", "--store", str(self.store), "--data", str(self.data), "--to", str(to)])
+        self.assertEqual((rc, "interrupted restore" in o, to.exists()), (1, True, False), o)
+        (self.t / "new.partial").rmdir()
+        B.restore(self.store / "20270120T222000Z", to)
+        self.assertEqual({p.stat().st_mode & 0o777 for p in to.iterdir()} | {to.stat().st_mode & 0o777}, {0o600, 0o700})
+
+    def test_a_database_that_disappears_is_a_failure_until_it_is_accepted(self):
+        args = ["create", "--data", str(self.data), "--store", str(self.store)]
+        for k in range(20):
+            self.assertEqual(out(B.main, args, now=NOW + timedelta(days=k))[0], 0)
+        kept = [p.name for p in B.complete(self.store)]
+        self.journal.unlink()
+        for k in (20, 21):                                          # every day, not only the first
+            rc, o = out(B.main, args, now=NOW + timedelta(days=k))
+            self.assertEqual((rc, "BACKUP INCOMPLETE: paper_lifecycles.db" in o), (1, True), o)
+        self.assertEqual([p.name for p in B.complete(self.store)][:len(kept)], kept)      # the last good copies stay
+        self.assertEqual(out(B.main, ["verify", "--store", str(self.store)])[0], 0)
+        self.assertEqual(out(B.main, args + ["--accept-missing", "other.db"], now=NOW + timedelta(days=22))[0], 1)
+        rc, o = out(B.main, args + ["--accept-missing", "paper_lifecycles.db"], now=NOW + timedelta(days=23))
+        self.assertEqual(rc, 0, o)
+        self.assertEqual(out(B.main, args, now=NOW + timedelta(days=24))[0], 0)
+        self.assertIn("journal orders None", out(B.main, ["drill", "--store", str(self.store)])[1])
+        (B.complete(self.store)[-1] / "manifest.json").write_text("{")
+        self.assertEqual(out(B.main, args, now=NOW + timedelta(days=25))[0], 1)            # an unreadable record hides nothing
+
+    def program(self, *a, **kw):
+        return subprocess.Popen([sys.executable, "-I", "-B", str(Path(B.__file__)), *a, "--data", str(self.data), "--store", str(self.store)],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+
+    WRITER = """import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], timeout=30); c.execute("PRAGMA journal_mode=" + sys.argv[2]); c.execute("PRAGMA synchronous=OFF"); n = 0
+c.execute("CREATE TABLE a (x)"); c.execute("CREATE TABLE b (x, y)"); c.commit(); print("ready", flush=True); i = 0
+while True:
+    with c: c.execute("INSERT INTO a VALUES (?)", (i,)); c.execute("INSERT INTO b VALUES (?, ?)", (i, "z" * 2000))
+    if i > 3000:
+        with c: c.execute("DELETE FROM a WHERE x < ?", (i - 2000,)); c.execute("DELETE FROM b WHERE x < ?", (i - 2000,))
+    i += 1
+"""
+
+    def writing(self, mode, big=2500):
+        """A bot in its own process that writes without pause to a database of about `big` * 8 kB."""
+        self.sql(self.data / "live.db", ("CREATE TABLE t (x)",),
+                 ("INSERT INTO t SELECT hex(randomblob(4000)) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < %d) SELECT i FROM n)" % big,))
+        w = subprocess.Popen([sys.executable, "-I", "-c", self.WRITER, str(self.data / "live.db"), mode], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (w.kill(), w.wait(), w.stdout.close()))
+        self.assertEqual(w.stdout.readline().strip(), "ready")
+        return w
+
+    def test_a_writer_that_never_pauses_cannot_prevent_the_backup(self):
+        for mode in ("WAL", "DELETE"):
+            with self.subTest(mode=mode), mock.patch.object(B, "STEPWISE", 1.5):
+                self.setUp()
+                w = self.writing(mode, 5000)
+                start = time.monotonic()
+                rows = next(f["rows"] for f in self.create()["files"] if f["name"] == "live.db")
+                self.assertLess(time.monotonic() - start, 60)
+                self.assertEqual((rows["a"], rows["t"]), (rows["b"], 5000))
+                self.assertIsNone(w.poll())                         # the bot got no "database is locked"
+                w.kill()
+
+    def test_a_copy_that_takes_too_long_is_a_failure(self):
+        for mode in ("DELETE", "WAL"):
+            c = sqlite3.connect(self.data / "signals.db")
+            c.execute("PRAGMA journal_mode=" + mode)
+            c.close()
+            with mock.patch.object(B, "TIME_LIMIT", -1.0), mock.patch.object(B, "STEPWISE", -2.0), self.assertRaisesRegex(B.BackupError, "took too long"):
+                self.create()
+            self.assertEqual(self.files(), {})
+
+    def test_a_database_left_in_the_middle_of_a_write_is_reported_and_not_touched(self):
+        """The bot was killed while writing: only the bot's next start may repair the file. The backup says that it failed."""
+        self.sql(self.data / "signals.db", ("INSERT INTO s SELECT randomblob(900) FROM s, (SELECT 1 UNION SELECT 2 UNION SELECT 3)",))
+        code = """import sqlite3, sys, os
+c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("PRAGMA cache_size=1"); c.execute("BEGIN"); c.execute("UPDATE s SET x=randomblob(900)"); os.kill(os.getpid(), 9)
+"""
+        subprocess.run([sys.executable, "-I", "-c", code, str(self.data / "signals.db")])
+        before = {p.name: p.read_bytes() for p in self.data.iterdir()}
+        self.assertIn("signals.db-journal", before)
+        rc, o = out(B.main, ["create", "--data", str(self.data), "--store", str(self.store)], now=NOW)
+        self.assertEqual((rc, "BACKUP FAILED: signals.db" in o), (1, True), o)
+        self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, before)
+        self.sql(self.data / "signals.db", ("SELECT COUNT(*) FROM s",))        # the bot starts again and repairs it
+        self.assertEqual(out(B.main, ["create", "--data", str(self.data), "--store", str(self.store)], now=NOW)[0], 0)
+
+    def test_killed_at_any_moment_while_another_process_writes(self):
+        """Real processes: a bot that writes without pause into a write-ahead log, and backups killed at random moments."""
+        w = self.writing("WAL")
+        rnd, killed = random.Random(7), 0
+        for k in range(10):
+            p = self.program("create")
+            try:
+                p.communicate(timeout=0.15 + rnd.random() * 0.9)
+            except subprocess.TimeoutExpired:
+                p.send_signal(rnd.choice((signal.SIGKILL, signal.SIGTERM)))
+                p.communicate()
+                killed += 1
+            for f in B.complete(self.store):                        # whatever counts as finished is sound
+                B.verify(f)
+            time.sleep(1.05 if p.returncode == 0 else 0)            # names have a resolution of one second
+        self.assertGreater(killed, 0)
+        time.sleep(1.05)
+        p = self.program("create")
+        o = p.communicate(timeout=120)[0]
+        self.assertEqual(p.returncode, 0, o)
+        self.assertEqual(list(self.store.glob("*.partial")), [])
+        rows = json.loads((B.complete(self.store)[-1] / "manifest.json").read_text())["files"]
+        live = next(f["rows"] for f in rows if f["name"] == "live.db")
+        self.assertEqual((live["a"], live["a"] > 0), (live["b"], True))
+        self.assertIsNone(w.poll())                                 # the bot was never disturbed
+        self.assertEqual(out(B.main, ["drill", "--store", str(self.store)])[0], 0)
+
+    def test_a_disk_that_fills_up_at_any_point(self):
+        """The operating system refuses to write beyond a size, at many sizes: SQLite, gzip and the record each hit it."""
+        self.sql(self.data / "signals.db", ("INSERT INTO s SELECT randomblob(900) FROM s",))
+        self.create()
+        good, live = self.files(), {p.name: p.read_bytes() for p in self.data.iterdir()}
+        failed = 0
+        for limit in (0, 40, 200, 1000, 5000, 20000, 60000, 200000, 400000):
+            p = self.program("create", preexec_fn=lambda n=limit: resource.setrlimit(resource.RLIMIT_FSIZE, (n, n)))
+            o = p.communicate(timeout=60)[0]
+            if p.returncode:
+                failed += 1
+                self.assertEqual(p.returncode, 1, o)
+                self.assertIn("BACKUP FAILED", o)
+                self.assertEqual(self.files(), good)
+        self.assertGreaterEqual(failed, 7)
+        self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, live)
+
+    def test_a_file_that_may_not_be_read_or_a_store_that_may_not_be_written(self):
+        """As an ordinary user, because root may read everything."""
+        self.create()
+        good = self.files()
+        os.chmod(self.data / "signals.db", 0)
+        nobody = {}
+        if os.geteuid() == 0:
+            nobody = dict(preexec_fn=lambda: (os.setgroups([]), os.setgid(65534), os.setuid(65534)))
+            for p in [self.t, *self.t.rglob("*")]:
+                os.chown(p, 65534, 65534)
+        p = self.program("create", **nobody)
+        o = p.communicate(timeout=60)[0]
+        if "can't open file" in o or "Permission denied" in o and "BACKUP" not in o:
+            self.skipTest("another user cannot run this checkout")
+        self.assertEqual((p.returncode, "BACKUP FAILED: signals.db cannot be copied" in o), (1, True), o)
+        self.assertEqual(self.files(), good)
+        os.chmod(self.data / "signals.db", 0o600)
+        self.store.rename(self.t / "kept")
+        self.store.write_text("a file where the folder should be")
+        p = self.program("create", **nobody)
+        o = p.communicate(timeout=60)[0]
+        self.assertEqual((p.returncode, "BACKUP FAILED" in o), (1, True), o)
+
+    def test_a_store_that_was_opened_to_others_is_closed_again(self):
+        self.store.mkdir(mode=0o777)
+        os.chmod(self.store, 0o777)
+        self.create()
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o700)
 
     def test_retention(self):
         names = [(NOW + timedelta(days=k)).strftime("%Y%m%dT%H%M%SZ") for k in range(100)]
