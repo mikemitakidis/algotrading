@@ -272,10 +272,12 @@ class Backups(Base):
         return subprocess.Popen([sys.executable, "-I", "-B", str(Path(B.__file__)), *a, "--data", str(self.data), "--store", str(self.store)],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
 
-    WRITER = """import sqlite3, sys
+    # It ends by itself when the test that started it is gone, or after two minutes: it must never go on alone.
+    WRITER = """import os, sqlite3, sys, time
+parent, end = os.getppid(), time.monotonic() + 120
 c = sqlite3.connect(sys.argv[1], timeout=30); c.execute("PRAGMA journal_mode=" + sys.argv[2]); c.execute("PRAGMA synchronous=OFF"); n = 0
 c.execute("CREATE TABLE a (x)"); c.execute("CREATE TABLE b (x, y)"); c.commit(); print("ready", flush=True); i = 0
-while True:
+while os.getppid() == parent and time.monotonic() < end:
     with c: c.execute("INSERT INTO a VALUES (?)", (i,)); c.execute("INSERT INTO b VALUES (?, ?)", (i, "z" * 2000))
     if i > 3000:
         with c: c.execute("DELETE FROM a WHERE x < ?", (i - 2000,)); c.execute("DELETE FROM b WHERE x < ?", (i - 2000,))
@@ -302,6 +304,25 @@ while True:
                 self.assertEqual((rows["a"], rows["t"]), (rows["b"], 5000))
                 self.assertIsNone(w.poll())                         # the bot got no "database is locked"
                 w.kill()
+
+    def test_the_writer_of_these_tests_never_outlives_them(self):
+        code = "import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-I', '-c', sys.argv[1], sys.argv[2], 'DELETE'], stdout=subprocess.PIPE, text=True); p.stdout.readline(); print(p.pid, flush=True); time.sleep(60)"
+        t = subprocess.Popen([sys.executable, "-I", "-c", code, self.WRITER, str(self.data / "live.db")], stdout=subprocess.PIPE, text=True)
+        pid = int(t.stdout.readline())
+        t.kill()
+        t.wait()
+        t.stdout.close()
+
+        def alive():
+            try:
+                return Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            except OSError:
+                return False
+        for _ in range(100):
+            if not alive():
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive())
 
     def test_a_copy_that_takes_too_long_is_a_failure(self):
         for mode in ("DELETE", "WAL"):
