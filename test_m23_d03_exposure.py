@@ -163,6 +163,12 @@ class Review30December(unittest.TestCase):
         self.assertEqual(r["checks"]["one_symbol"], BREACH)
         self.assertAlmostEqual(rep([pos("AAA", 0.06), pos("AAA", -0.02, strategy="s2")])["gross"], 0.08)                     # two strategies against each other at one broker: never understated
 
+    def test_a_group_can_be_too_large_without_any_direction(self):
+        """Second review of 30 Dec: 50% long and 50% short of one paper, or of two twins, is 100% in one group. ``one_group`` is a limit on size."""
+        for other in ("AAA", "AAB"):
+            r = rep([pos("AAA", 0.5), pos(other, -0.5, broker="etoro")], limits=Limits(**dict(vars(WIDE), one_group=0.25)))
+            self.assertEqual((r["checks"]["one_group"], r["status"]), (BREACH, BREACH), other)
+
     def test_an_order_works_only_at_its_own_broker(self):
         sell = lambda broker, share=-0.06, **kw: pos("AAA", share, broker=broker, is_order=True, **kw)                       # noqa: E731
         self.assertAlmostEqual(rep([pos("AAA", 0.06), sell("ibkr_paper")])["gross"], 0.06)                                   # the stop of this position
