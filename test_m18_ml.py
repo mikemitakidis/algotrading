@@ -10449,6 +10449,35 @@ class G10_Hygiene(unittest.TestCase):
             "ROADMAP.md",
             # C01 (M22 blocker): Risk Authority parity design (documentation only).
             "docs/M22_C01_risk_authority_parity_design.md",
+            # M21 roadmap v3.0 consolidated review report (documentation only).
+            "docs/reviews/M21_Operational_Readiness_Roadmap_v3_2026-11-05.md",
+            "docs/reviews/M21_Gate_A1_Review_Package_2026-11-06.md",
+            "docs/reviews/M21_Gate_A1_Engineering_Review_2026-11-06.md",
+            # Gate A-1 record, Gate A-2 deployment plan + runbook scripts, IBKR PAPER plan + P0 (docs/runbooks only).
+            "docs/reviews/M21_Gate_A1_Execution_Record_2026-11-07.md",
+            "docs/reviews/M21_Gate_A2_Deployment_Plan_2026-11-07.md",
+            "docs/reviews/M21_IBKR_Paper_Operations_Plan_2026-11-07.md",
+            "docs/runbooks/a2/a2_containment.sh",
+            "docs/runbooks/a2/a2_precheck.sh",
+            "docs/runbooks/a2/a2_deploy.sh",
+            "docs/runbooks/a2/a2_rollback_code.sh",
+            "docs/runbooks/a2/a2_alpaca_keys.sh",
+            "docs/runbooks/a2/a2_dashboard_password.sh",
+            "docs/runbooks/paper/paper_p0_readonly.sh",
+            # P0 gateway time-zone evidence (acceptance test A1) and its tests.
+            "docs/runbooks/paper/paper_p0_timezone.py",
+            "docs/runbooks/a2/a2_dependency_check.py",
+            "docs/runbooks/a2/a2_remove_pandas_ta.sh",
+            "docs/runbooks/a2/capture.sh",
+            "docs/runbooks/paper/paper_gateway_evidence.py",
+            "docs/runbooks/paper/paper_p2_gateway.sh",
+            "docs/runbooks/paper/paper_gateway_install_check.py",
+            "docs/runbooks/paper/gateway_update_exclusion.sh",
+            "docs/reviews/M21_A2_Dependency_and_Gateway_Recovery_2026-12-29.md",
+            "test_m21_paper_p0_timezone.py",
+            # Read-only VPS bundle: output allowlist tests.
+            "test_m21_readonly_bundle_output.py",
+            "test_m21_a2_dependency_and_gateway.py",
             "docs/NEXT_WORK_REGISTER.md",
             # M18 recovery-scope artifacts (this branch reconstructs
             # M18 from transcripts; these document/support that effort).
