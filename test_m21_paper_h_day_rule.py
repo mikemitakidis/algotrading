@@ -295,7 +295,7 @@ class TheRun(unittest.TestCase):
     def days(self, text):
         """q = qualifies, t = qualifies but was touched, f = does not, u = unknown, c = changed system"""
         m = dict(q=(R.QUALIFIES, False, True), t=(R.QUALIFIES, False, False), f=(R.FAILS, False, True), u=(R.UNKNOWN, False, True), c=(R.FAILS, True, True))
-        return [dict(day=str(i), verdict=m[x][0], reasons=[], changed=m[x][1], unattended=m[x][2]) for i, x in enumerate(text)]
+        return [dict(day=str(i), verdict=m[x][0], reasons=[], changed=m[x][1], unattended=m[x][2], closed=1) for i, x in enumerate(text)]
 
     def test_both_counts(self):
         for text, total, row, ok in (("q" * 20, 20, 20, True), ("q" * 19, 19, 19, False), ("q" * 9 + "f" + "q" * 9 + "f" + "q" * 9, 27, 9, False), ("q" * 10 + "f" * 5 + "q" * 5 + "u" + "q" * 5, 20, 10, True),
@@ -303,6 +303,19 @@ class TheRun(unittest.TestCase):
                                      ("q" * 9 + "t" + "q" * 9 + "t", 20, 9, False), ("t" * 10 + "q" * 10, 20, 10, True), ("t" * 25, 25, 0, False)):
             r = R.judge_run(self.days(text), RULE, 0)
             self.assertEqual((r["qualifying"], r["in_a_row"], r["reached"]), (total, row, ok), text)
+
+    def test_days_without_trades_are_not_enough(self):
+        """20 perfect days in which the loop never found a candidate (for example because the minimum score is too high)."""
+        for n, ok in ((0, False), (4, False), (5, True)):
+            d = [dict(x, closed=int(k < n)) for k, x in enumerate(self.days("q" * 20))]
+            r = R.judge_run(d, RULE, 0)
+            self.assertEqual((r["reached"], r["closed"]), (ok, n))
+        d = [dict(x, closed=5 * (k == 0)) for k, x in enumerate(self.days("qc" + "q" * 20))]
+        self.assertEqual((R.judge_run(d, RULE, 0)["closed"], R.judge_run(d, RULE, 0)["reached"]), (0, False))                  # trades of the old system do not count
+        o = dict(state="CLOSED", entry_fill_price=1.0, exit_fill_price=1.0, exit_filled_at_utc="2027-01-21T00:30:00+00:00")
+        self.assertTrue(R.completed(o, "2027-01-20"))                                                                         # New York date
+        for bad in (dict(state="OPEN"), dict(state="NEEDS_REVIEW"), dict(entry_fill_price=None), dict(exit_fill_price=None), dict(exit_filled_at_utc=None), dict(exit_filled_at_utc="2027-01-21T06:00:00+00:00")):
+            self.assertFalse(R.completed(dict(o, **bad), "2027-01-20"), bad)
 
     def test_an_open_review_leaves_everything_open(self):
         for n in (1, None):
@@ -659,10 +672,13 @@ class TheProgram(unittest.TestCase):
     def test_three_days(self):
         reg = self.register()
         self.live()
+        with contextlib.closing(sqlite3.connect(self.data / "paper_lifecycles.db")) as c, c:
+            c.execute("INSERT INTO loop_orders (client_ref, cycle_key, symbol, direction, qty, state, data_source, planned_at_utc, updated_at_utc, entry_fill_price, exit_fill_price, exit_filled_at_utc)"
+                      " VALUES ('r','k','A','long',1,'CLOSED','ibkr_paper','x','x',10.0,9.0,'2027-01-20T16:00:00+00:00')")
         before = {p: p.read_bytes() for p in self.data.iterdir()}
         rc, o = self.go("judge")
         self.assertEqual((rc, o.count("  QUALIFIES         unattended\n")), (1, 3), o)
-        self.assertIn("qualifying days: 3 of 20; unattended days in a row: 3 of 10. NOT YET", o)
+        self.assertIn("qualifying days: 3 of 20; unattended days in a row: 3 of 10; completed trades: 1 of at least 5. NOT YET", o)
         self.assertIn("profit question: 0 of 200 trades entered", o)
         self.assertIn("registration %s, first day 2027-01-19" % reg["digest"], o)
         self.assertIn("end of the evidence chain: %s" % E.read(self.data / "day_evidence.db")[1], o)
@@ -693,7 +709,7 @@ class TheProgram(unittest.TestCase):
         self.live(change)
         o = self.go("judge")[1]
         self.assertRegex(o, r"2027-01-19  QUALIFIES         unattended\n2027-01-20  DOES NOT QUALIFY  the system was changed\n2027-01-21  QUALIFIES         attended: somebody was logged in")
-        self.assertIn("qualifying days: 1 of 20; unattended days in a row: 0 of 10", o)
+        self.assertIn("qualifying days: 1 of 20; unattended days in a row: 0 of 10; completed trades: 0", o)
 
     def test_the_registration_covers_every_number_and_is_checked_again(self):
         parts = dict(commit="c")

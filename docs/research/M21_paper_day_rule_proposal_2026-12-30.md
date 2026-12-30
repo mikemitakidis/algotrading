@@ -24,7 +24,8 @@
 - **Normal results are not faults:** no good candidate, a trade already open, the daily cap, a price that moved away, an M14 limit that was reached.
 - **Technical:** no authorisation, no data, delayed quotes, no broker, an open review, and every reason the rule does not know.
 - **What cannot be read is UNKNOWN** and does not count. **Profit or loss plays no part.**
-- **Targets:** 20 qualifying days, and among them **10 unattended days in a row**.
+- **Targets:** 20 qualifying days, among them **10 unattended days in a row**, and **at least 5 completed trades** in that time.
+  *Why the trades:* a loop that never finds a candidate would pass every other point without proving anything.
 
 ## The calendar
 - 251 trading days in 2027, 10 closures, one half day (26 November). Sources: the exchange's own page and press release; two independent libraries give the same days.
@@ -87,7 +88,8 @@ So "not shown" does **not** prove that the strategy is worthless. And **200 trad
 | 3 | Does a day with a planned drill count? | no |
 | 4 | The profit question: 200 trades, 5,000 dollars, 0.05%, -1.5 R | as proposed |
 | 5 | **Which symbols** | see below |
-| 6 | **Minimum score** | keep 60, the loop's default. There is no evidence for another value, and a later change starts the counts again |
+| 6 | **Minimum score** | see below: 60 is probably too high |
+| 7 | At least 5 completed trades within the 20 days | yes |
 
 **Which symbols.** Today the loop takes the first 150 of 536 in alphabetical order: A to E only. That is arbitrary.
 1. **Preferred: all 536**, if a supervised session before 19 January shows that the server can do it: every scan of one full session at most **7 minutes** (half of the limit), and no data error.
@@ -95,8 +97,15 @@ So "not shown" does **not** prove that the strategy is worthless. And **200 trad
 2. **Otherwise a fixed random sample of 150:** the symbols with the smallest `sha256("M21-paper-2027|" + symbol)`. Anybody can recompute it (list digest `48a2402a45c19ada…`, source list `4bd0a73ec825d8b7…`).
    This needs a small change of the loop, which is **not written**, because changes of the symbol selection are not authorised.
 
+**Minimum score.** The default is 60, but a clean test signal ranks only about **33** (D-P-2). With 60 the loop might never trade. Proposed way to choose, fixed now:
+1. In the supervised sessions before 19 January, note the rank of every candidate that passes all quality checks.
+2. Take the **highest multiple of 5** at which at least **2 different symbols per session** pass, on average.
+3. **Do not look at how these candidates would have performed.** The value controls how often the loop trades; it is not tuned for profit.
+
+If no value gives 2 per session, the start moves until the cause is understood. A later change starts the counts again.
+
 ## How it is registered
-1. Decisions 1 to 6 are made and the final commit is installed.
+1. Decisions 1 to 7 are made and the final commit is installed.
 2. `day_rule.py register --start 2027-01-19` freezes rule, calendar, profit plan and the system that the monitor service recorded last. It refuses if the evidence has a gap, for example if
    the login log shows no login of the last 30 days and therefore proves nothing.
 3. The operator posts the digest on GitHub **before the first session**. From then on the daily summary shows the count.
