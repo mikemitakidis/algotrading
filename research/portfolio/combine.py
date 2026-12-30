@@ -4,18 +4,24 @@ The broker knows WHAT is held, our journal knows WHY. Adding both would count ev
 trades made by hand, or lose the strategy. So the broker's figures decide the amounts, and the journal only names the strategy.
 Where the two contradict each other, the position is UNKNOWN: ``exposure.report`` then says so instead of guessing.
 
-Input rows are plain dictionaries in the form that the existing read-only readers produce:
+A position or order without a proven identity (``identity``) keeps its amount, but ``exposure.report`` never nets it and calls
+no limit kept.
+
+Input rows are plain dictionaries in the form that the existing read-only readers produce, plus ``broker_id``, the broker's own number of the
+paper. **The readers do not deliver that number yet**, so with today's data every position is unidentified.
   positions   symbol, side (long/short), qty, mark_price, currency, exposure_usd          (bot/risk_authority readers)
-  orders      symbol, side (buy/sell), qty, filled, price, currency, group (orders of which only one can fill)
+  orders      symbol, side (buy/sell), qty, filled, price, currency, group (orders of which only one can fill), opens (never closes a position)
   trades      client_ref, symbol, direction, qty, state, strategy_id                       (loop_orders)
 Nothing here reads a broker, a file or a database.
 """
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from research.portfolio.exposure import Item
+from research.portfolio.identity import IdentityMap, broker_number
 
 BY_HAND, NO_STRATEGY = "not from our journal", "strategy unknown"
 WAITING, HELD, CLEAR = ("PENDING_SUBMIT", "SUBMITTED"), ("OPEN",), ("CLOSED", "REJECTED", "NOT_SUBMITTED", "CANCELLED", "EXPIRED")
@@ -31,7 +37,7 @@ def _unknown(broker: str, what: str) -> Item:
 
 
 def combine(positions: Mapping[str, Optional[Sequence[Mapping[str, Any]]]], orders: Mapping[str, Optional[Sequence[Mapping[str, Any]]]],
-            trades: Mapping[str, Optional[Sequence[Mapping[str, Any]]]]) -> Tuple[List[Item], List[str]]:
+            trades: Mapping[str, Optional[Sequence[Mapping[str, Any]]]], *, identity: IdentityMap, as_of: date) -> Tuple[List[Item], List[str]]:
     """Items for ``exposure.report`` and every contradiction in words. A broker that is missing in ``orders`` or ``trades`` counts as unreadable."""
     items: List[Item] = []
     said: List[str] = []
@@ -39,11 +45,17 @@ def combine(positions: Mapping[str, Optional[Sequence[Mapping[str, Any]]]], orde
     def doubt(broker: str, what: str, why: str) -> None:
         items.append(_unknown(broker, what))
         said.append("%s: %s" % (broker, why))
+
+    def paper(broker: str, number: Any, sym: str, cur: str) -> Optional[str]:
+        found, why = identity.find(broker, number, sym, cur, as_of)
+        if found is None:
+            said.append("%s: %s cannot be identified, %s" % (broker, sym, why))
+        return found
     if not positions:
         return [_unknown("?", "all positions")], ["no broker was read"]
     for b in sorted({*positions, *orders, *trades}):
         held: Dict[str, float] = {}
-        price: Dict[str, Tuple[float, str]] = {}
+        price: Dict[str, Tuple[float, str, Optional[str], Optional[str]]] = {}
         broken = set()
         if positions.get(b) is None:
             doubt(b, "all positions", "the positions cannot be read")
@@ -62,7 +74,7 @@ def combine(positions: Mapping[str, Optional[Sequence[Mapping[str, Any]]]], orde
                 doubt(b, sym, "the value of %s does not fit quantity and price" % sym)
                 broken.add(sym)
                 continue
-            held[sym], price[sym] = qty if p["side"] == "long" else -qty, (mark, cur)
+            held[sym], price[sym] = qty if p["side"] == "long" else -qty, (mark, cur, broker_number(p.get("broker_id")), paper(b, p.get("broker_id"), sym, cur))
         ours: Dict[str, Dict[str, float]] = {}
         journal = trades.get(b)
         if journal is None:
@@ -86,25 +98,28 @@ def combine(positions: Mapping[str, Optional[Sequence[Mapping[str, Any]]]], orde
                 doubt(b, sym, "our journal holds %g %s, the broker %g" % (total, sym, have))
             if not have:
                 continue
-            mark, cur = price[sym]
+            mark, cur, _, ident = price[sym]
             if journal is None or (total and (have * total <= 0 or abs(total) > abs(have) + 1e-9)):
-                items.append(Item(b, NO_STRATEGY, sym, have, mark, cur))
+                items.append(Item(b, NO_STRATEGY, sym, have, mark, cur, instrument=ident))
                 continue
-            items += [Item(b, n, sym, q, mark, cur) for n, q in sorted(mine.items()) if q]
+            items += [Item(b, n, sym, q, mark, cur, instrument=ident) for n, q in sorted(mine.items()) if q]
             if abs(have - total) > 1e-9:
-                items.append(Item(b, BY_HAND, sym, have - total, mark, cur))
+                items.append(Item(b, BY_HAND, sym, have - total, mark, cur, instrument=ident))
         if orders.get(b) is None:
             doubt(b, "all open orders", "the open orders cannot be read")
         groups: Dict[Tuple[str, str], Item] = {}
         for k, o in enumerate(orders.get(b) or []):
             sym, qty, done = str(o.get("symbol") or "").strip(), _number(o.get("qty")), _number(o.get("filled"))
-            at, cur = _number(o.get("price")) or price.get(sym, (None, ""))[0], str(o.get("currency") or price.get(sym, (None, ""))[1] or "").strip().upper()
+            near = price.get(sym, (None, "", None, None))
+            if near[2] != broker_number(o.get("broker_id")):          # the same ticker, but another paper: its price says nothing here
+                near = (None, "", None, None)
+            at, cur = _number(o.get("price")) or near[0], str(o.get("currency") or near[1] or "").strip().upper()
             if not sym or o.get("side") not in ("buy", "sell") or qty is None or done is None or not 0 <= done <= qty or qty <= 0 or not at or at <= 0 or not cur:
                 doubt(b, sym or "an order", "an order is incomplete (%s)" % (sym or "no symbol"))
                 continue
             if qty == done:
                 continue
-            i = Item(b, NO_STRATEGY, sym, (qty - done) * (1 if o["side"] == "buy" else -1), at, cur, True)
+            i = Item(b, NO_STRATEGY, sym, (qty - done) * (1 if o["side"] == "buy" else -1), at, cur, True, paper(b, o.get("broker_id"), sym, cur), o["opens"] if isinstance(o.get("opens"), bool) else b.startswith("etoro"))
             g = (str(o.get("group") or "") or "single %d" % k, o["side"])
             if g not in groups or abs(i.qty * at) > abs(groups[g].qty * groups[g].price):      # stop and target: only one can fill
                 groups[g] = i

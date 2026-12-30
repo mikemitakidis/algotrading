@@ -9,6 +9,11 @@ Rules
     known part alone already breaks it.
   * An open order counts as if it were filled, in the direction that makes the exposure larger. A sell order never counts as
     protection before it is filled.
+  * GROSS and NET are two different things. Long at one broker and short at the other is no bet on the price, but it is twice the
+    money at stake: margin, borrowing, liquidity, and a broker that can fail. All limits on size use gross. Only the questions
+    about direction (moving together, beta, bad day) use net. Every breakdown adds up to gross.
+  * Positions are set against each other only if ``instrument`` proves that they are the same paper (``identity``). Without the
+    proof a position counts in full, is never netted, and no limit can be called kept. A ticker is no proof.
   * Only daily closes up to ``as_of`` are used. Prices must be comparable over time (adjusted for splits as known on that day).
   * Past correlations understate a crisis: ``stress_all_against`` therefore assumes that every position loses at once.
 """
@@ -22,6 +27,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from research.portfolio.identity import valid
+
+MARKET = "US78462F1030@ARCX"            # the fund SPY
+SAME_PRICE = 0.05                       # two brokers may show prices of the same paper that differ by this share
+ORDERS = "open orders"
 OK, BREACH, UNKNOWN = "OK", "BREACH", "UNKNOWN"
 
 
@@ -29,11 +39,13 @@ OK, BREACH, UNKNOWN = "OK", "BREACH", "UNKNOWN"
 class Item:
     broker: str
     strategy: str
-    symbol: str
+    symbol: str                         # only a label, never used to compare
     qty: float                          # signed: positive = long or buy
     price: Optional[float]              # in ``currency``
     currency: str = "USD"
     is_order: bool = False
+    instrument: Optional[str] = None    # ``ISIN@MIC`` from ``identity``; None = not proven
+    opens: bool = False                 # an order that always opens a new position, also against an existing one (eToro)
 
 
 @dataclass(frozen=True)
@@ -85,7 +97,7 @@ def _returns(closes: pd.DataFrame, symbols: Sequence[str], as_of: date, s: Setti
 
 
 def groups(returns: pd.DataFrame, weight: Mapping[str, float], together: float) -> List[List[str]]:
-    """Positions that win and lose together: high correlation in the direction they are held (long and short of twins cancel)."""
+    """Positions that win and lose together, by net direction: high correlation in the direction they are held (long and short of twins cancel)."""
     names = [x for x in returns.columns if weight.get(x)]
     if not names:
         return []
@@ -109,79 +121,110 @@ def groups(returns: pd.DataFrame, weight: Mapping[str, float], together: float) 
 
 
 def report(items: Optional[Sequence[Item]], equity: Optional[float], *, as_of: date, closes: pd.DataFrame, meta: Mapping[str, Mapping[str, str]], fx: Mapping[str, float],
-           daily_volume: Mapping[str, float], market: str = "SPY", limits: Limits = Limits(), settings: Settings = Settings()) -> Dict[str, Any]:
+           daily_volume: Mapping[str, float], market: str = MARKET, limits: Limits = Limits(), settings: Settings = Settings()) -> Dict[str, Any]:
     if items is None or not _finite(equity) or equity <= 0:
         return dict(status=UNKNOWN, unknown=["the positions or the equity are not known"], checks={})
     unknown: List[str] = []
-    value: Dict[str, float] = {}
-    buys: Dict[str, float] = {}
-    sells: Dict[str, float] = {}
+    doubt = False                                               # a value or an identity is missing: no limit can be called kept
+    held: Dict[Tuple[str, str, str], List[float]] = {}          # broker, instrument, currency: net, gross, buy orders, sell orders, opening orders
     shares: Dict[str, float] = {}
-    parts: Dict[str, Dict[str, float]] = {"broker": {}, "strategy": {}, "currency": {}}
-    money: Dict[str, set] = {}
-    priceless = set()
+    label: Dict[str, str] = {}
+    marks: Dict[str, List[float]] = {}
+    parts: Dict[str, Dict[str, float]] = {k: {} for k in ("broker", "strategy", "currency", "sector", "country")}
+
+    def add(k: str, n: str, v: float) -> None:
+        if v:
+            parts[k][n] = parts[k].get(n, 0.0) + v
     for i in items:
         rate = 1.0 if i.currency == "USD" else fx.get(i.currency)
         if not _finite(i.qty) or not _finite(i.price) or i.price <= 0 or not _finite(rate) or rate <= 0:
             unknown.append("the value of %s at %s" % (i.symbol, i.broker))
-            priceless.add(i.symbol)
+            doubt = True
             continue
+        x = i.instrument if valid(i.instrument) else "?%s at %s in %s" % (i.symbol, i.broker, i.currency)
+        if x[0] == "?":
+            unknown.append("the identity of %s at %s" % (i.symbol, i.broker))
+            doubt = True
+        label.setdefault(x, "%s (%s)" % (i.symbol, x))
         v = i.qty * i.price * rate / equity
-        money.setdefault(i.symbol, set()).add(i.currency)
+        h = held.setdefault((i.broker, x, i.currency), [0.0] * 5)
         if i.is_order:
-            (buys if v > 0 else sells)[i.symbol] = (buys if v > 0 else sells).get(i.symbol, 0.0) + v
+            h[2 if v > 0 else 3] += v
+            h[4] += abs(v) if i.opens else 0.0
         else:
-            value[i.symbol] = value.get(i.symbol, 0.0) + v
-            shares[i.symbol] = shares.get(i.symbol, 0.0) + i.qty
-        for k, n in (("broker", i.broker), ("strategy", i.strategy), ("currency", i.currency)):
-            parts[k][n] = parts[k].get(n, 0.0) + abs(v)
-    # Orders are taken as filled where that makes the exposure larger.
-    worst = {}
-    for x in {*value, *buys, *sells}:
-        up, down = value.get(x, 0.0) + buys.get(x, 0.0), value.get(x, 0.0) + sells.get(x, 0.0)
+            h[0] += v
+            h[1] += abs(v)
+            shares[x] = shares.get(x, 0.0) + abs(i.qty)
+            marks.setdefault(x, []).append(i.price * rate)
+            add("strategy", i.strategy, abs(v))
+    for x in sorted({x for _, x, _ in held}):
+        if len({c for _, y, c in held if y == x}) > 1:
+            unknown.append("the currency of %s" % label[x])
+            doubt = True
+        if x in marks and max(marks[x]) > min(marks[x]) * (1 + SAME_PRICE):
+            unknown.append("the price of %s, the brokers contradict each other" % label[x])
+            doubt = True
+    size: Dict[str, float] = {}                                 # gross per instrument
+    base: Dict[str, List[float]] = {}                           # net, buys, sells per instrument over all brokers
+    for (broker, x, currency), (n, g, buys, sells, opening) in held.items():
+        # An order works only at its own broker, and is taken as filled where that makes the exposure larger.
+        if opening:                                             # never closes anything: it comes on top
+            most = g + buys - sells
+        else:
+            most = g + max(abs(n + buys) - abs(n), abs(n + sells) - abs(n))      # never below 0: one of the two is no order, or adds
+        size[x] = size.get(x, 0.0) + most
+        add("broker", broker, most)
+        add("currency", currency, most)
+        add("strategy", ORDERS, most - g)
+        t = base.setdefault(x, [0.0, 0.0, 0.0])
+        t[0], t[1], t[2] = t[0] + n, t[1] + buys, t[2] + sells
+    size = {x: v for x, v in size.items() if v}
+    worst = {}                                                  # net direction
+    for x, (n, buys, sells) in base.items():
+        up, down = n + buys, n + sells
         worst[x] = up if abs(up) >= abs(down) else down
-    worst = {x: w for x, w in worst.items() if w}
+    worst = {x: w for x, w in worst.items() if abs(w) > 1e-12}
     for k in ("sector", "country"):
-        parts[k] = {}
-        for x, w in worst.items():
+        for x, v in size.items():
             n = str((meta.get(x) or {}).get(k) or "").strip() or UNKNOWN
-            parts[k][n] = parts[k].get(n, 0.0) + abs(w)
-            if n == UNKNOWN:
-                unknown.append("the %s of %s" % (k, x))
-    gross, net = sum(map(abs, worst.values())), sum(worst.values())
-    ret, bad = _returns(closes, sorted({*worst, market}), as_of, settings)
-    unknown += ["the price history of %s" % x for x in bad]
-    known = [x for x in sorted(worst) if x in ret]
-    lost = sum(abs(worst[x]) for x in worst if x not in ret)
-    out: Dict[str, Any] = dict(as_of=as_of.isoformat(), gross=gross, net=net, symbols=dict(sorted(worst.items(), key=lambda t: -abs(t[1]))), shares_by=parts, without_history=lost,
+            add(k, n, v)
+            if n == UNKNOWN and x[0] != "?":
+                unknown.append("the %s of %s" % (k, label[x]))
+    gross, net = sum(size.values()), sum(worst.values())
+    ret, bad = _returns(closes, sorted({*size, market}), as_of, settings)
+    unknown += ["the price history of %s" % label.get(x, x) for x in bad if x[0] != "?"]
+    known = [x for x in sorted(size) if x in ret]
+    lost = sum(v for x, v in size.items() if x not in ret)
+    out: Dict[str, Any] = dict(as_of=as_of.isoformat(), gross=gross, net=net, symbols=dict(sorted(worst.items(), key=lambda t: -abs(t[1]))), gross_by_symbol=dict(sorted(size.items(), key=lambda t: -t[1])), names=label, shares_by=parts, without_history=lost,
                                groups=None, beta=None, volatility=None, bad_day=None, stress_market=None, stress_all_against=None, exit_days={})
     if known:
-        w = np.array([worst[x] for x in known])
+        w = np.array([worst.get(x, 0.0) for x in known])
         r = ret[known].to_numpy()
         day = r @ w
         k = max(1, int(math.ceil(0.05 * len(day))))
-        out["groups"] = [dict(symbols=g, share=sum(abs(worst[x]) for x in g)) for g in groups(ret, worst, settings.together)]
+        out["groups"] = [dict(symbols=g, share=sum(abs(worst[x]) for x in g), gross=sum(size[x] for x in g)) for g in groups(ret, worst, settings.together)]
         out["volatility"] = float(np.std(day, ddof=1))
         out["bad_day"] = float(max(0.0, -np.sort(day)[:k].mean()))
-        out["stress_all_against"] = float(np.abs(w) @ np.std(r, axis=0, ddof=1) * settings.sigmas)
+        out["stress_all_against"] = float(np.array([size[x] for x in known]) @ np.std(r, axis=0, ddof=1) * settings.sigmas)
         mv = float(np.var(ret[market], ddof=1)) if market in ret else 0.0
         if mv > 0:
             out["beta"] = float(np.cov(day, ret[market].to_numpy(), ddof=1)[0, 1] / mv)
             out["stress_market"] = float(max(0.0, abs(out["beta"]) * settings.market_fall))
-    for x in worst:
+    for x in size:
         v, q = daily_volume.get(x), shares.get(x, 0.0)
         if q:
-            out["exit_days"][x] = abs(q) / (settings.volume_share * v) if _finite(v) and v > 0 else None
-            if out["exit_days"][x] is None:
-                unknown.append("the trading volume of %s" % x)
+            out["exit_days"][x] = q / (settings.volume_share * v) if _finite(v) and v > 0 else None
+            if out["exit_days"][x] is None and x[0] != "?":
+                unknown.append("the trading volume of %s" % label[x])
 
     def check(have: Optional[float], limit: float, complete: bool) -> str:
         """The known part alone can prove a breach; only a complete number can prove that a limit is kept."""
         if have is not None and have > limit + 1e-12:
             return BREACH
         return OK if have is not None and complete else UNKNOWN
-    all_known, history = not priceless, not priceless and not lost
-    empty = not worst
+    all_known, history = not doubt, not doubt and not lost
+    empty = not size
+    group = None if out["groups"] is None else max((g["share"] for g in out["groups"]), default=0.0)
 
     def largest(k: str, skip: Sequence[str] = ()) -> float:
         return max((v for n, v in parts[k].items() if n not in (UNKNOWN, *skip)), default=0.0)
@@ -190,12 +233,12 @@ def report(items: Optional[Sequence[Item]], equity: Optional[float], *, as_of: d
     days = [d for d in out["exit_days"].values() if d is not None]
     c = dict(
         gross=check(gross, limits.gross, all_known),
-        one_symbol=check(max(map(abs, worst.values()), default=0.0), limits.one_symbol, all_known),
+        one_symbol=check(max(size.values(), default=0.0), limits.one_symbol, all_known),
         # An unsorted position could belong to the largest sector: the limit is kept only if that would fit too.
         one_sector=check(largest("sector"), limits.one_sector, all_known and largest("sector") + unsorted["sector"] <= limits.one_sector),
         one_country=check(largest("country"), limits.one_country, all_known and largest("country") + unsorted["country"] <= limits.one_country),
         foreign_currency=check(foreign, limits.foreign_currency, all_known),
-        one_group=check(0.0 if empty else out["groups"][0]["share"] if out["groups"] else None, limits.one_group, all_known and (empty or bool(out["groups"]) and out["groups"][0]["share"] + lost <= limits.one_group)),
+        one_group=check(0.0 if empty else group, limits.one_group, all_known and (empty or group is not None and group + lost <= limits.one_group)),
         beta=check(0.0 if empty else None if out["beta"] is None else abs(out["beta"]), limits.beta, history),
         bad_day=check(0.0 if empty else out["bad_day"], limits.bad_day, history),
         stress=check(0.0 if empty else None if out["stress_all_against"] is None else max(out["stress_all_against"], out["stress_market"] or 0.0), limits.stress, history and (empty or out["stress_market"] is not None)),
