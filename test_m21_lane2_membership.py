@@ -106,6 +106,16 @@ class TheGate(unittest.TestCase):
         with self.assertRaisesRegex(MembershipError, "missing XXX, extra none"):
             self.ok({D(2021, 1, 4): {"AAA", "BBB", "OLD", "FB", "XXX"}})
 
+    def test_a_visit_between_two_lists_is_not_overlooked(self):
+        """Review of 30 Dec: TMP came in for BBB and left again for BBB. If the source forgot both days, every list agrees and nobody misses TMP."""
+        gone = [Change(D(2024, 2, 1), SRC, added="TMP", removed="BBB"), Change(D(2024, 9, 3), SRC, added="BBB", removed="TMP")]
+        true = M.rebuild(NOW, AS_OF, CHANGES + gone, START)
+        self.assertIn("TMP", M.members_on(true, D(2024, 5, 2)))
+        lists = {D(2021, 1, 4): {"AAA", "BBB", "OLD", "FB"}}
+        self.assertEqual({d: M.members_on(true, d) for d in lists}, lists)
+        with self.assertRaises(MembershipError):
+            self.ok(lists)
+
     def test_the_size_of_the_index(self):
         one_sided = CHANGES + [Change(D(2024, 1, 3), SRC, removed="LOST")]                          # nobody took its place: a change is missing
         with self.assertRaisesRegex(MembershipError, "5 members on 2020-01-02 cannot be right"):
