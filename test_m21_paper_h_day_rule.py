@@ -66,32 +66,26 @@ def judge(row=ROW, **kw):
 
 
 class TheCalendar(unittest.TestCase):
-    def test_it_is_the_exchanges_own_and_follows_the_exchanges_rules(self):
-        """Holidays computed here from their definitions, independently of the file. The two libraries named in the file were compared on 30 Dec 2026."""
-        y = 2027
-
-        def nth(m, wd, n):
-            d = date(y, m, 1)
-            d += timedelta((wd - d.weekday()) % 7 + 7 * (n - 1))
-            return d
-
-        def seen(d):
-            return d - timedelta(1) if d.weekday() == 5 else d + timedelta(1) if d.weekday() == 6 else d
-        a, b, c = y % 19, y // 100, y % 100                                         # Easter (Meeus/Jones/Butcher)
-        h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
-        k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
-        m = (a + 11 * h + 22 * k) // 451
-        easter = date(y, (h + k - 7 * m + 114) // 31, (h + k - 7 * m + 114) % 31 + 1)
-        last_may = max(date(y, 5, d) for d in range(25, 32) if date(y, 5, d).weekday() == 0)
-        want = {seen(date(y, 1, 1)), nth(1, 0, 3), nth(2, 0, 3), easter - timedelta(2), last_may, seen(date(y, 6, 19)), seen(date(y, 7, 4)), nth(9, 0, 1), nth(11, 3, 4), seen(date(y, 12, 25))}
-        self.assertEqual({date.fromisoformat(d) for d in CAL["closed"]}, want)
-        self.assertEqual(CAL["early_close"], {(nth(11, 3, 4) + timedelta(1)).isoformat(): "13:00"})
-        days = C.sessions(CAL, date(y, 1, 1), date(y, 12, 31))
+    def test_the_published_list_of_2027(self):
+        """Typed from the exchange's page (nyse.com/markets/hours-calendars, read on 30 December 2026), not from the file."""
+        self.assertEqual(sorted(CAL["closed"]), ["2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"])
+        self.assertEqual(CAL["early_close"], {"2027-11-26": "13:00"})
+        days = C.sessions(CAL, date(2027, 1, 1), date(2027, 12, 31))
         self.assertEqual((len(days), days[-1]["date"]), (251, "2027-12-31"))
         self.assertEqual([(r["date"], r["open"]) for r in days if r["close"] != "16:00"], [("2027-11-26", "09:30")])
         self.assertEqual({r["close"] for r in days}, {"16:00", "13:00"})
         from_start = C.sessions(CAL, date(2027, 1, 19), date(2027, 3, 1))
         self.assertEqual((from_start[9]["date"], from_start[19]["date"]), ("2027-02-01", "2027-02-16"))             # the target dates
+
+    def test_the_rules_give_the_published_lists_of_other_years(self):
+        """2022, 2026 and 2028 as published by the exchange: New Year's Day on a Saturday, 4 July on a Saturday, Christmas on a Friday, 4 July on a Tuesday."""
+        for year, closed, early in (
+                (2022, "01-17 02-21 04-15 05-30 06-20 07-04 09-05 11-24 12-26", "11-25"), (2026, "01-01 01-19 02-16 04-03 05-25 06-19 07-03 09-07 11-26 12-25", "11-27 12-24"),
+                (2028, "01-17 02-21 04-14 05-29 06-19 07-04 09-04 11-23 12-25", "07-03 11-24")):
+            got = C.exchange_days(year)
+            self.assertEqual((sorted(got[0]), sorted(got[1])), (["%d-%s" % (year, d) for d in closed.split()], ["%d-%s" % (year, d) for d in early.split()]))
+        with self.assertRaises(ValueError):
+            C.exchange_days(2021)
 
     def test_an_unusable_calendar_is_refused(self):
         with tempfile.TemporaryDirectory() as t:
@@ -106,9 +100,12 @@ class TheCalendar(unittest.TestCase):
                     C.load(f)
             for ch in (lambda c: c["closed"].update({"2027-01-23": "Saturday"}), lambda c: c["closed"].update({"2028-01-17": "outside"}), lambda c: c["closed"].update({"2027-11-26": "x"}), lambda c: c["closed"].update({"2027-02-03": " "}),
                        lambda c: c["early_close"].update({"2027-02-03": "17:00"}), lambda c: c["early_close"].update({"2027-02-03": "09:00"}), lambda c: c.pop("closed"), lambda c: c.update(first="2027-12-31", last="2027-01-01"), lambda c: c.update(close="09:00"),
-                       lambda c: c.update(closed=[]), lambda c: c["closed"].update({"20270203": "x"})):
+                       lambda c: c.update(closed=[]), lambda c: c["closed"].update({"2027-01-21": "invented"}), lambda c: c["closed"].pop("2027-02-15"), lambda c: c["closed"].update({"20270203": "x"})):
                 bad(ch)
             bad(None, C.FILE.read_text().replace('"2027-01-18"', '"2027-01-01"'))                                   # one day named twice
+            f.write_text(C.FILE.read_text().replace("2027-01-18", "2027-01-19"))
+            with self.assertRaisesRegex(ValueError, "differs from the exchange's rules on 2027-01-18, 2027-01-19"):
+                C.load(f)
             f.write_text(C.FILE.read_text().replace("Labor", "Labour"))
             self.assertNotEqual(C.load(f)[1], CAL_DIGEST)
         for a, z in ((date(2026, 12, 31), date(2027, 1, 5)), (date(2027, 12, 1), date(2028, 1, 3))):
@@ -325,33 +322,58 @@ class TheRun(unittest.TestCase):
 
 class TheDaysToJudge(unittest.TestCase):
     START, NOW = date(2027, 1, 19), datetime(2027, 1, 25, 23, 0, tzinfo=UTC)
+    HOLIDAY = dict(ROW, date="2027-02-15")
+    TECHNICAL = ("d0_blocked:expired", "quote_stale:90s", "risk:risk_refresh_block:pnl_refresh_rc_1", "d1_blocked:market_closed", "d1_blocked:market_status_source_unavailable", "kill_switch_active", "equity_unavailable", "candidate_provider_error:X", None)
 
-    def go(self, cs=(), closures=(), cal=CAL, now=NOW):
-        return [r["date"] for r in R.check_calendar(cal, self.START, now, cs, closures, RULE)]
+    def go(self, cs=(), cal=CAL, now=NOW):
+        return [r["date"] for r in R.check_calendar(cal, self.START, now, cs)]
 
-    def test_a_forgotten_day_cannot_disappear(self):
-        """ChatGPT's case: a session is missing from the list, and ten days look unbroken. Here every weekday that is not listed as closed is judged."""
+    def test_every_weekday_that_is_no_holiday_is_judged(self):
         self.assertEqual(self.go(), ["2027-01-19", "2027-01-20", "2027-01-21", "2027-01-22", "2027-01-25"])
         self.assertEqual(self.go(now=datetime(2027, 1, 25, 14, 29, tzinfo=UTC))[-1], "2027-01-22")
+        self.assertEqual(self.go(cycles(dict(ROW, date="2027-01-18"), "no_candidate")), self.go())                             # before the start: not our question
+
+    def test_a_wrong_closed_entry_cannot_hide_a_day_whatever_the_scans_say(self):
+        """The reviewer's case (PR #49 at 508c7a7): a failed trading day, wrongly listed as closed, whose scans all stopped for technical reasons."""
         c = copy.deepcopy(CAL)
         c["closed"]["2027-01-21"] = "wrong entry"
-        for x in (dict(reason="no_candidate", outcome="no_entry"), dict(reason=None, outcome="entry_submitted"), dict(reason="entry_drift:A:0.03", outcome="no_entry")):
-            with self.assertRaisesRegex(ValueError, "closed on 2027-01-21, but the market was open"):
-                self.go(cycles(dict(ROW, date="2027-01-21"), **x)[:1], cal=c)
-        self.assertNotIn("2027-01-21", self.go(cycles(dict(ROW, date="2027-01-21"), "d1_blocked:market_closed"), cal=c))
-        self.go(cycles(dict(ROW, date="2027-01-18"), "no_candidate"))                                                  # before the start: not our question
+        wrong = dict(ROW, date="2027-01-21")
+        for cs in [cycles(wrong, r) for r in self.TECHNICAL] + [[], None, cycles(wrong)[:1], [dict(x, state="INTERRUPTED", outcome=None, reason=None) for x in cycles(wrong)]]:
+            with self.assertRaisesRegex(ValueError, "2027-01-21"):
+                self.go(cs, cal=c)
 
-    def test_an_unscheduled_closure_needs_a_source_and_the_exchanges_clock(self):
-        x = dict(date="2027-01-21", reason="day of mourning", source="https://www.nyse.com/x")
-        shut = cycles(dict(ROW, date="2027-01-21"), "d1_blocked:market_closed")
-        self.assertEqual(self.go(shut, [x]), ["2027-01-19", "2027-01-20", "2027-01-22", "2027-01-25"])
-        self.assertEqual(len(self.go(shut[1:], [x])), 4)
-        for cs in ([], shut[2:], shut[:-1] + [dict(shut[-1], reason="no_candidate")], shut[:-1] + [dict(shut[-1], reason="d0_blocked:expired")], shut[:-1] + [dict(shut[-1], state="INTERRUPTED")]):
-            with self.assertRaisesRegex(ValueError, "does not confirm"):
-                self.go(cs, [x])
-        for bad in (dict(x, source="somebody said so"), dict(x, reason=" "), dict(x, date="2027-01-23"), dict(x, date="2027-03-03")):
+    def test_other_wrong_calendars(self):
+        for change in (lambda c: c["closed"].pop("2027-02-15"), lambda c: c["early_close"].update({"2027-01-21": "13:00"}), lambda c: c["early_close"].pop("2027-11-26"), lambda c: c["early_close"].update({"2027-11-26": "14:00"}),
+                       lambda c: c.update(close="13:00"), lambda c: c.update(open="10:30"), lambda c: c.update(first="2027-01-04"), lambda c: c.update(last="2027-12-30"), lambda c: c.update(last="2028-12-31")):
+            c = copy.deepcopy(CAL)
+            change(c)
             with self.assertRaises(ValueError):
-                self.go(shut, [bad])
+                self.go(cal=c)
+
+    def test_a_real_holiday_with_traces_of_an_open_market_stops_everything(self):
+        """If the exchange opened on a day that its own rules call a holiday, the rules have changed: nothing may be judged."""
+        now = datetime(2027, 2, 16, 23, 0, tzinfo=UTC)
+        clean = self.go(now=now)
+        self.assertNotIn("2027-02-15", clean)
+        for r in ("d0_blocked:expired", "d1_blocked:market_closed", "d1_blocked:market_status_source_unavailable", "d1_error:X", "d0_error:X", "kill_switch_active", "kill_switch_error:X", "journal_needs_review", "unresolved_pending_submit", "maintenance_incomplete", "internal_error", None, ""):
+            self.assertEqual(self.go(cycles(self.HOLIDAY, r), now=now), clean, r)
+        for r in ("no_candidate", "max_open_trades", "quote_stale:90s", "quote_delayed", "risk:risk_refresh_block:x", "equity_unavailable", "broker_state_unavailable", "candidate_provider_error:X", "entry_drift:A:0.03", "a new reason"):
+            with self.assertRaisesRegex(ValueError, "closed on 2027-02-15, but the market was open"):
+                self.go(cycles(self.HOLIDAY, "d0_blocked:expired")[1:] + cycles(self.HOLIDAY, r)[:1], now=now)
+        with self.assertRaisesRegex(ValueError, "but the market was open"):
+            self.go(cycles(self.HOLIDAY, None, outcome="entry_submitted")[:1], now=now)
+
+    def test_which_reasons_come_before_the_exchanges_clock(self):
+        """Read from the loop's own source: everything that is checked after the gate "d1" proves that the clock said "open"."""
+        src = (REPO / "bot/paper_loop_d2/scheduler.py").read_text()
+        body = src[src.index("    def _entry(self"):]
+        gate = body.index('(("d0", self.d0_gate), ("d1", self.d1_gate))')
+        import re
+        before = {x.split(":")[0] for x in re.findall(r'block\("([^"]+)"', body[:gate])}
+        after = {x.split(":")[0] for x in re.findall(r'(?:block|reject|return)\(?\s*"([a-z_0-9]+)', body[gate + 200:])}
+        self.assertEqual(before | {"d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error"}, set(R.BEFORE_THE_CLOCK))
+        self.assertFalse(after & set(R.BEFORE_THE_CLOCK) - {"internal_error"}, after)
+        self.assertGreater(len(after), 8)
 
 
 class Machine:
@@ -722,6 +744,7 @@ class TheProgram(unittest.TestCase):
         for k, v in vars(P.Plan()).items():
             seen.add(R.registration(RULE, replace(P.Plan(), **{k: v + 1}), parts, CAL_DIGEST, date(2027, 1, 19))["digest"])
         self.assertEqual(len(seen), 4 + len(vars(RULE)) + len(vars(P.Plan())))
+        self.assertEqual(base["before_the_clock"], list(R.BEFORE_THE_CLOCK))
         self.register()
         f = self.data / R.REGISTRATION
         self.assertEqual(oct(f.stat().st_mode & 0o777), "0o600")
@@ -773,11 +796,27 @@ class TheProgram(unittest.TestCase):
             c.execute("INSERT INTO loop_orders (client_ref, cycle_key, symbol, direction, qty, state, data_source, planned_at_utc, updated_at_utc) VALUES ('r','k','A','long',1,'NEEDS_REVIEW','ibkr_paper','x','x')")
         self.assertIn("NOT YET: trades that need review", self.go("judge")[1])
 
-    def test_closures_and_a_wrong_calendar_through_the_program(self):
+    def test_a_failed_day_cannot_be_hidden_through_the_program(self):
+        """Three days, the second fails for technical reasons only. A calendar that calls it closed must stop the count, not improve it."""
         self.register()
-        (self.data / R.CLOSURES).write_text(json.dumps([dict(date="2027-01-20", reason="x", source="https://www.nyse.com/x")]))
+        self.live()
+        with contextlib.closing(sqlite3.connect(self.data / "paper_lifecycles.db")) as c, c:
+            c.execute("UPDATE loop_cycles SET reason='d0_blocked:expired' WHERE cycle_key LIKE 'slot:2027-01-20%'")
         rc, o = self.go("judge")
-        self.assertEqual((rc, "does not confirm the closure" in o), (2, True), o)
+        self.assertRegex(o, r"2027-01-20  DOES NOT QUALIFY  26 scans could not trade \(d0_blocked\)")
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 of 10", o)
+        (self.data / "unscheduled_closures.json").write_text(json.dumps([dict(date="2027-01-20", reason="x", source="https://www.nyse.com/x")]))     # nobody can declare a day closed afterwards
+        self.assertEqual(self.go("judge")[1], o)
+
+    def test_a_wrong_calendar_cannot_even_be_registered(self):
+        wrong = self.m.t / "wrong.json"
+        wrong.write_text(C.FILE.read_text().replace('"closed": {', '"closed": {"2027-01-20": "wrong entry",'))
+        self.m.record(self.before)
+        real = C.load
+        self.addCleanup(setattr, C, "load", real)
+        C.load = lambda path=wrong: real(path)
+        rc, o = self.go("register", "--start", "2027-01-19", now=self.before + MIN)
+        self.assertEqual((rc, "2027-01-20" in o or "not proven" in o, (self.data / R.REGISTRATION).exists()), (2, True, False), o)
 
     def test_no_broker_no_network(self):
         for f in ("day_rule", "day_evidence", "market_calendar", "result_plan"):
@@ -810,8 +849,8 @@ class TheProfitQuestion(unittest.TestCase):
         """One share of $100: the broker takes 1% per order. With a stop 4% away that alone is half of the risk."""
         r = P.trade_r(order(1, 1.0, self.OPEN), self.PLAN)
         self.assertAlmostEqual(r["gross"], 1.0)
-        self.assertAlmostEqual(r["charged"], 1.0 - 2.0 / 4.0)
-        self.assertAlmostEqual(r["net"], 1.0 - ((0.02 + 0.05) + (0.02 + 0.052)) / 4.0)                                     # 50 shares, $1 per order, 0.05% slippage
+        self.assertAlmostEqual(r["observed"], 1.0 - 2.0 / 4.0)
+        self.assertAlmostEqual(r["modelled"], 1.0 - ((0.02 + 0.05) + (0.02 + 0.052)) / 4.0)                                     # 50 shares, $1 per order, 0.05% slippage
         self.assertAlmostEqual(P.order_cost(5.0, 1000, self.PLAN), 0.005 + 0.0025)
         self.assertAlmostEqual(P.order_cost(100.0, 1, self.PLAN), 1.0 + 0.05)
         self.assertAlmostEqual(P.order_cost(10.0, 1, self.PLAN), 0.10 + 0.005)                                              # at most 1% of the value
@@ -822,7 +861,7 @@ class TheProfitQuestion(unittest.TestCase):
         g = order(1, 1.0, self.OPEN)
         for bad in (dict(state="OPEN"), dict(state="NEEDS_REVIEW"), dict(exit_fill_price=None), dict(stop_loss=None), dict(stop_loss=100.0), dict(stop_loss=101.0), dict(direction="?"), dict(qty=0), dict(exit_fill_price=float("nan")), dict(entry_fill_price=-1)):
             self.assertIsNone(P.trade_r(dict(g, **bad), self.PLAN), bad)
-        self.assertNotIn("charged", P.trade_r(dict(g, exit_fees=None), self.PLAN))
+        self.assertNotIn("observed", P.trade_r(dict(g, exit_fees=None), self.PLAN))
 
     def test_no_interim_result(self):
         t = self.trades()
@@ -842,23 +881,44 @@ class TheProfitQuestion(unittest.TestCase):
         self.assertEqual(self.ask(mixed), base)
         open_one = dict(t[5], state="OPEN", exit_fill_price=None)                                                           # cannot be replaced by a later winner
         r = self.ask(late + t[:5] + [open_one] + t[6:])
-        self.assertEqual((r["unclear"], r["status"] in ("YES", "NOT SHOWN")), (1, True))
+        self.assertEqual((r["unclear"], r["status"] in P.FINAL[:2]), (1, True))
 
     def test_the_answer(self):
         yes, no, zero = self.ask(self.trades(good=0.60)), self.ask(self.trades(good=0.42)), self.ask(self.trades(good=0.20))
-        self.assertEqual((yes["status"], no["status"], zero["status"]), ("YES", "NOT SHOWN", "NOT SHOWN"))
-        self.assertGreater(yes["lower"], 0)
-        self.assertLess(yes["charged_mean"], yes["mean"])                                                                   # one share hides the result
+        self.assertEqual((yes["status"], no["status"], zero["status"]), (P.ABOVE, P.NOT_SHOWN, P.NOT_SHOWN))
+        self.assertGreater(yes["modelled"]["lower"], 0)
+        self.assertLess(yes["observed"]["mean_r"], yes["modelled"]["mean"])                                                                   # one share hides the result
         t = self.trades(good=0.60)
         for n, status in ((10, None), (11, "NO ANSWER")):
             r = self.ask([dict(x, state="NEEDS_REVIEW") if k < n else x for k, x in enumerate(t)])
             self.assertEqual(r["status"] if status else r["unclear"], status or 10)
         worse = self.ask([dict(x, state="NEEDS_REVIEW") if k < 10 else x for k, x in enumerate(t)])
-        rest = [P.trade_r(x, self.PLAN)["net"] for x in t[10:]]
-        self.assertAlmostEqual(worse["mean"], (sum(rest) - 1.5 * 10) / 200)
-        self.assertAlmostEqual(yes["mean"], sum(P.trade_r(x, self.PLAN)["net"] for x in t) / 200)
-        self.assertLess(yes["mean"], yes["gross_mean"])
+        rest = [P.trade_r(x, self.PLAN)["modelled"] for x in t[10:]]
+        self.assertAlmostEqual(worse["modelled"]["mean"], (sum(rest) - 1.5 * 10) / 200)
+        self.assertAlmostEqual(yes["modelled"]["mean"], sum(P.trade_r(x, self.PLAN)["modelled"] for x in t) / 200)
+        self.assertLess(yes["modelled"]["mean"], yes["before_costs"])
         self.assertEqual(self.ask(self.trades(per_week=20))["status"], "NO ANSWER")                                          # 10 weeks
+
+    def test_modelled_and_observed_costs_are_never_mixed(self):
+        """The answer may not be read as a result of $5,000 orders: none was placed."""
+        self.assertNotIn("YES", " ".join(P.FINAL))
+        t = [dict(x, entry_ref_price=x["entry_fill_price"] / 1.001) for x in self.trades(good=0.60)]
+        r = self.ask(t)
+        self.assertEqual(r["status"], "ABOVE ZERO (MODELLED COSTS)")
+        self.assertIn("with MODELLED costs of a 5000 dollar order. No such order was placed", r["text"])
+        self.assertRegex(r["details"][0], r"^observed with one share, all fees as charged: average -?0\.\d{3} R \(200 of 200 trades, fees \$400\.00 in total\)$")
+        self.assertEqual(r["details"][1], "observed entry price against the price at the decision: 0.100% worse (200 trades)")
+        self.assertEqual(r["details"][2], "not measured: fills and market impact at 5000 dollars")
+        self.assertEqual((r["observed"]["fees_usd"], r["observed"]["trades_with_fees"]), (400.0, 200))
+        for changed in ([dict(x, entry_fees=50.0) for x in t], [dict(x, entry_ref_price=50.0) for x in t]):                    # observed costs never enter the modelled number
+            self.assertEqual(self.ask(changed)["modelled"], r["modelled"])
+        u = self.ask([dict(x, exit_fees=None, entry_ref_price=None) for x in t])
+        self.assertEqual((u["modelled"], u["observed"]["mean_r"], u["observed"]["fees_usd"], u["observed"]["entry_worse_by"]), (r["modelled"], None, None, None))
+        self.assertIn("unknown (0 of 200 trades, fees unknown", u["details"][0])                                              # never zero
+        part = self.ask([dict(x, exit_fees=None) if k < 50 else x for k, x in enumerate(t)])
+        self.assertIn("(150 of 200 trades", part["details"][0])
+        s = P.trade_r(order(1, 0, self.OPEN, entry=100, stop=104, exit_fill_price=96, direction="short", entry_ref_price=101.0), self.PLAN)
+        self.assertGreater(s["entry_worse_by"], 0)                                                                             # a short sold too cheaply
 
     def test_trades_of_one_week_are_not_independent(self):
         import numpy as np

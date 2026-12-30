@@ -2,19 +2,23 @@
 
 PROPOSAL, part of the registration (tools/operations/day_rule.py). It is separate from the question which days count.
 
-  Question    Is the average result per trade, after realistic costs, above zero?
+  Question    Would the average result per trade be above zero with the costs of a normal order?
   Sample      The first 200 trades ENTERED since the first registered day, in the order of entry. Not the first 200 closed ones:
               that would prefer quick exits. Every trade counts, also one from a day that did not qualify.
   Unit        R: the result divided by the amount risked (entry price to stop).
   Costs       The loop buys ONE share. The broker's minimum fee is then up to 1% of the price per order, which can be as large as
               the whole risk and says nothing about a real position. So the fee is the one of a normal order (``order_usd``), and
-              slippage is added, because paper fills are kinder than real ones. The result with the fees really charged is shown too.
+              slippage is added, because paper fills are kinder than real ones. THESE COSTS ARE A MODEL: no order of that size was
+              ever placed. What was really observed with one share (fees charged, entry price against the price at the decision)
+              is always reported next to it, separately, and the answer never claims a result for the modelled size.
   Test        One-sided, 95%: we would only ever act on "above zero". Lower limit = mean - t * standard error. Trades of the same
               week share the market, so weeks are the independent units; the larger of the weekly and the simple error is used.
   Unclear     A trade without a provable result counts as a full loss plus costs. More than 5% of them: no answer at all.
   One look    Before all 200 are settled the program prints only how many are missing, never an interim result. The answer is
               written once and never calculated again. A change of the system starts a new sample.
-  Meaning     "yes" is evidence for the paper period, not a promise. "not shown" is not proof of the opposite.
+  Meaning     "ABOVE ZERO (MODELLED COSTS)" is evidence about the signals of the paper period. It is no observed profit, says nothing
+              about fills or market impact at that size, and is no reason by itself to promote anything. "NOT SHOWN" is not proof
+              of the opposite.
 
 Read-only except for the one result file. No broker, no network.
 """
@@ -30,11 +34,13 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
+ABOVE, NOT_SHOWN, NO_ANSWER = "ABOVE ZERO (MODELLED COSTS)", "NOT SHOWN", "NO ANSWER"
+FINAL = (ABOVE, NOT_SHOWN, NO_ANSWER)
 
 
 @dataclass(frozen=True)
 class Plan:
-    version: int = 1
+    version: int = 2
     trades: int = 200
     better_than: float = 0.0
     confidence: float = 0.95
@@ -73,9 +79,14 @@ def trade_r(o: Mapping[str, Any], plan: Plan) -> Optional[Dict[str, float]]:
     if o["state"] != "CLOSED" or not all(map(math.isfinite, (entry, out, stop, qty))) or min(entry, out, stop, qty) <= 0 or risk <= 0:
         return None
     gross, shares = side * (out - entry) / risk, plan.order_usd / entry
-    r = dict(gross=gross, net=gross - (order_cost(entry, shares, plan) + order_cost(out, shares, plan)) / risk)
+    r = dict(gross=gross, modelled=gross - (order_cost(entry, shares, plan) + order_cost(out, shares, plan)) / risk)
     if o.get("entry_fees") is not None and o.get("exit_fees") is not None:
-        r["charged"] = gross - (float(o["entry_fees"]) + float(o["exit_fees"])) / (risk * qty)
+        r["observed_fees"] = float(o["entry_fees"]) + float(o["exit_fees"])
+        r["observed"] = gross - r["observed_fees"] / (risk * qty)
+    try:
+        r["entry_worse_by"] = side * (entry / float(o["entry_ref_price"]) - 1.0)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        pass
     return r
 
 
@@ -111,17 +122,24 @@ def evaluate(orders: Optional[Sequence[Mapping[str, Any]]], plan: Plan, first_op
         return dict(status="NOT YET", text="%d of the %d trades are not settled" % (waiting, plan.trades))
     unclear = sum(r is None for r in rs)
     if unclear > plan.max_unclear_share * plan.trades:
-        return dict(status="NO ANSWER", text="%d trades have no provable result" % unclear)
+        return dict(status=NO_ANSWER, text="%d trades have no provable result" % unclear)
     weeks = [t.astimezone(NY).isocalendar()[:2] for t, _ in sample]
     if len(set(weeks)) < plan.min_weeks:
-        return dict(status="NO ANSWER", text="the trades fall into only %d weeks" % len(set(weeks)))
-    res = lower_limit([plan.unclear_r if r is None else r["net"] for r in rs], weeks, plan.confidence)
+        return dict(status=NO_ANSWER, text="the trades fall into only %d weeks" % len(set(weeks)))
+    res = lower_limit([plan.unclear_r if r is None else r["modelled"] for r in rs], weeks, plan.confidence)
     known = [r for r in rs if r is not None]
-    charged = [r["charged"] for r in known if "charged" in r]
-    yes = res["lower"] > plan.better_than
-    return dict(res, status="YES" if yes else "NOT SHOWN", unclear=unclear, gross_mean=sum(r["gross"] for r in known) / len(known),
-                charged_mean=sum(charged) / len(charged) if charged else None, charged_trades=len(charged),
-                text="average %.3f R after costs, lower 95%% limit %.3f R: %s" % (res["mean"], res["lower"], "above zero" if yes else "above zero is not shown"))
+    fees = [r for r in known if "observed" in r]
+    worse = [r["entry_worse_by"] for r in known if "entry_worse_by" in r]
+    average = lambda v: sum(v) / len(v) if v else None                                                           # noqa: E731
+    observed = dict(trades_with_fees=len(fees), mean_r=average([r["observed"] for r in fees]), fees_usd=sum(r["observed_fees"] for r in fees) if fees else None,
+                    trades_with_entry_price=len(worse), entry_worse_by=average(worse))
+    above = res["lower"] > plan.better_than
+    return dict(status=ABOVE if above else NOT_SHOWN, unclear=unclear, before_costs=average([r["gross"] for r in known]), modelled=dict(res, order_usd=plan.order_usd, slippage=plan.slippage), observed=observed,
+                text="average %.3f R, lower 95%% limit %.3f R, with MODELLED costs of a %d dollar order. No such order was placed" % (res["mean"], res["lower"], plan.order_usd),
+                details=["observed with one share, all fees as charged: %s (%d of %d trades, fees %s in total)" % (
+                             "unknown" if observed["mean_r"] is None else "average %.3f R" % observed["mean_r"], len(fees), plan.trades, "unknown" if not fees else "$%.2f" % observed["fees_usd"]),
+                         "observed entry price against the price at the decision: %s (%d trades)" % ("unknown" if not worse else "%.3f%% worse" % (100 * observed["entry_worse_by"]), len(worse)),
+                         "not measured: fills and market impact at %d dollars" % plan.order_usd])
 
 
 def answer_once(result: Dict[str, Any], registration_digest: str, file: Path, now: datetime) -> Dict[str, Any]:

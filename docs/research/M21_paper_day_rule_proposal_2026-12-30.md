@@ -1,11 +1,12 @@
-# Which paper-trading days count: proposal, version 2 (C-4, B-3, C-5, RD-11)
+# Which paper-trading days count: proposal, version 3 (C-4, B-3, C-5, RD-11)
 
 **Date:** 30 December 2026. **Status:** proposal with working code and tests. **Nothing is agreed or registered.** Decision needed by **15 January**.
-**Version 2** answers the review of version 1 ([PR #49](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6562117644)), point by point.
+**Version 2** answered the review of version 1 ([PR #49](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6562117644)), point by point.
+**Version 3** answers the [review of version 2](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6564742645): a wrong "closed" entry can no longer hide a failed day, and modelled costs are kept strictly apart from observed ones.
 
 | Review point | Answer | Code (`tools/operations/`) |
 |---|---|---|
-| 1. A missing trading day could hide | A frozen calendar that lists the **closed** days. Every other weekday is judged. A forgotten entry shows up as a failed day | `market_calendar.py`, `us_market_calendar_2027.json` |
+| 1. A missing trading day could hide | A frozen calendar that lists the **closed** days, compared every time with the exchange's own holiday rules. Neither a forgotten nor an invented entry can hide a day | `market_calendar.py`, `us_market_calendar_2027.json` |
 | 2. Evidence of the running system | A record after every monitor run, every 5 minutes: commit, every file, packages, units as loaded, settings | `day_evidence.py` |
 | 3. What "unattended" means | A list of manual actions, each with an automatic trace | `day_evidence.py`, `day_rule.py` |
 | 4. Symbols and minimum score | **Open: operator's decision**, prepared below | |
@@ -29,8 +30,10 @@
 
 ## The calendar
 - 251 trading days in 2027, 10 closures, one half day (26 November). Sources: the exchange's own page and press release; two independent libraries give the same days.
-- **A wrong "closed" entry is found too:** the loop asks the exchange's clock on every scan. If it found the market open on a "closed" day, nothing is judged.
-- **An unscheduled closure** (for example a day of mourning) needs a source, and the exchange's clock must have said "closed" in every scan of that day. It is printed in every report.
+- **Two sources must agree, every time:** the frozen file and the exchange's holiday rules, calculated in the program. If they differ on one day, **nothing is judged and nothing can be registered**, whatever the scans of that day say.
+  The rules were compared with an independent library for 2022 to 2045: the only difference is 9 January 2025, a day of mourning that follows no rule.
+- **In addition,** a scan that got past the exchange's clock on a holiday stops everything, because then the rules have changed. Every reason that the loop can only give after that clock counts, not only normal ones.
+- **An unscheduled closure cannot be declared.** Version 2 allowed it with a source and our own clock. Our clock is no independent proof, so the exception is gone. Such a day does not count and **ends a row of unattended days**; the 20 days only take one day longer.
 - The calendar's digest is part of the registration. By it, day 10 can be 1 February and day 20 can be 16 February.
 
 ## What "unattended" means
@@ -53,7 +56,7 @@ A day is unattended if nobody had to touch the system from the previous close to
 *Why even looking counts:* a login cannot be told apart from an action. Status can be read without a login, in the daily summary after the session.
 
 ## The question about profit
-**Is the average result per trade, after realistic costs, above zero?** It is asked once and is separate from the day counts.
+**Would the average result per trade be above zero with the costs of a normal order?** It is asked once and is separate from the day counts.
 
 | | Fixed in advance |
 |---|---|
@@ -67,7 +70,19 @@ A day is unattended if nobody had to touch the system from the previous close to
 
 **Costs: an important finding.** The loop always buys **one share**. IBKR's fixed price has a minimum of 1 dollar per order, limited to 1% of the value. For one share of 100 dollars that is
 2% for buying and selling. If the stop is 4% away, fees alone cost **half of the amount risked** (0.5 R per trade); a good strategy would look like a bad one.
-The question therefore uses the fee of a normal order of **5,000 dollars** plus **0.05% slippage** per order, because paper fills are kinder than real ones. The result with the fees really charged is shown next to it.
+The question therefore uses the fee of a normal order of **5,000 dollars** plus **0.05% slippage** per order, because paper fills are kinder than real ones.
+
+**These costs are a model. No order of that size is ever placed.** The report always shows both, separately:
+
+| | Modelled | Observed |
+|---|---|---|
+| What | fee and slippage of a $5,000 order | fees really charged for one share; entry price against the price at the decision |
+| Decides the question | yes | no |
+| If something is missing | | "unknown", never zero, with the number of trades |
+
+- The answer is called **"above zero (modelled costs)"** or **"not shown"**, never "profitable".
+- **Not measured at all:** fills and market impact at 5,000 dollars.
+- It is no reason by itself to promote anything or to trade a larger size. A change of size or costs is a new registration.
 
 **How reliable is the answer?** Simulated with wins of 1.5 R, losses of 1 R and 4,000 repetitions:
 
@@ -86,7 +101,7 @@ So "not shown" does **not** prove that the strategy is worthless. And **200 trad
 | 1 | The limits in the first table | as proposed |
 | 2 | Being logged in during the session breaks the row of 10 | yes |
 | 3 | Does a day with a planned drill count? | no |
-| 4 | The profit question: 200 trades, 5,000 dollars, 0.05%, -1.5 R | as proposed |
+| 4 | The profit question: 200 trades, **modelled** costs of 5,000 dollars and 0.05%, -1.5 R | as proposed, observed costs always shown next to it |
 | 5 | **Which symbols** | see below |
 | 6 | **Minimum score** | see below: 60 is probably too high |
 | 7 | At least 5 completed trades within the 20 days | yes |
