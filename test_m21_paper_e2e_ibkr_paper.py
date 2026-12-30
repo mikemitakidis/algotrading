@@ -33,6 +33,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import datetime as datetime_module
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,37 @@ SYN = "DU0000001"                         # synthetic paper account
 LIVE = "U0000001"                         # synthetic live account (must never be read)
 HEALTHY = {"ready_for_ibkr_trading": True, "mode": "paper", "expected_port": 4002,
            "login_error_detected": False, "status": "service_active_api_port_open"}
+
+
+NOON_IN_NEW_YORK = datetime(2026, 12, 28, 16, 0, tzinfo=timezone.utc)   # Monday, 11:00 in New York
+_REAL = datetime
+
+
+def fixed_clock(tc, instant):
+    """TEST ONLY: for the rest of this test every `datetime.now()` in the bot, the tools and these test modules gives
+    `instant`. The production code is not changed: it reads the clock in many places, and a scenario of one UTC day must not
+    depend on the hour at which the tests happen to run. The class accepts real datetimes in isinstance()."""
+    class Meta(type):
+        def __instancecheck__(cls, x):
+            return isinstance(x, _REAL)
+
+    class Fixed(_REAL, metaclass=Meta):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return instant.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def put(module, value):
+        p = mock.patch.object(module, "datetime", value)
+        p.start()
+        tc.addCleanup(p.stop)
+    for name, module in sorted(sys.modules.items()):
+        if (name.split(".")[0] in ("bot", "tools", "__main__") or name.startswith("test_")) and isinstance(getattr(module, "datetime", None), type):
+            put(module, Fixed)
+    put(datetime_module, Fixed)                                          # for `from datetime import datetime` inside a function
 
 
 def utc_now():
@@ -144,13 +176,6 @@ class Chain:
         self.dir = tempfile.mkdtemp(prefix="paper_e2e_")
         tc.addCleanup(__import__("shutil").rmtree, self.dir, True)
         self.now = utc_now()
-        et = self.now.astimezone(ZoneInfo("America/New_York"))
-        if et.hour == 23 and et.minute >= 50:
-            tc.skipTest("too close to the end of the New York day for the session fixture")
-        if self.now.hour >= 22:
-            # the loop clock advances up to an hour; the P&L reader proves only the
-            # current UTC day, which the real-time M14 snapshot also uses
-            tc.skipTest("too close to UTC midnight for a one-day scenario")
         self.clock = D23.LoopClock(self.now)
         self.world = PaperWorld(self.clock)
         self.signals = os.path.join(self.dir, "signals.db")
@@ -279,7 +304,10 @@ class Chain:
 
 
 class _E2E(unittest.TestCase):
+    NOW = NOON_IN_NEW_YORK
+
     def setUp(self):
+        fixed_clock(self, self.NOW)
         p = mock.patch.dict(os.environ, {"ALPACA_KEY": "test-key", "ALPACA_SECRET": "test-secret"})
         p.start()
         self.addCleanup(p.stop)
@@ -524,6 +552,29 @@ class MissingData(_E2E):
         ch = Chain(self, gateway_tz="America/New_York")             # its day starts 04/05:00 UTC
         self._blocked(ch, "risk_refresh_block:pnl_refresh_rc_1")
         self.assertEqual([c for c in ch.world.connects if c[0] == 16], [])
+
+    def test_the_same_zone_at_every_edge_of_the_two_days(self):
+        """The rule is "the gateway's day began at or before the UTC day". A New York day begins at 05:00 UTC in winter and at
+        04:00 UTC in summer. Before that hour yesterday's New York day is still running and covers the UTC day completely, so
+        the program must NOT block; from that hour on it must. (Entries end with the simulated session at 23:59 New York time.)"""
+        for at, blocks in (("2026-12-28T00:00:00", False), ("2026-12-28T00:10:00", False), ("2026-12-28T04:30:00", False),
+                           ("2026-12-28T05:00:00", True), ("2026-12-28T16:00:00", True), ("2026-12-28T22:59:00", True),
+                           ("2027-07-05T03:30:00", False), ("2027-07-05T04:00:00", True)):
+            with self.subTest(at=at):
+                fixed_clock(self, _REAL.fromisoformat(at + "+00:00"))
+                ch = Chain(self, gateway_tz="America/New_York")
+                if blocks:
+                    self._blocked(ch, "risk_refresh_block:pnl_refresh_rc_1")
+                else:
+                    r = ch.tick()
+                    self.assertNotIn("pnl_refresh", r["entry_block"] or "", r)
+                    self.assertEqual(len([c for c in ch.world.connects if c[0] == 16]), 1)
+                    self.assertEqual(r["entry"]["state"], "SUBMITTED", r)
+
+    def test_the_fixed_clock_reaches_the_production_code(self):
+        from bot.risk_authority import ingest, snapshot, state
+        for m in (ingest, snapshot, state):
+            self.assertEqual(m.datetime.now(timezone.utc), NOON_IN_NEW_YORK)
 
     def test_monitor_flags_repeated_data_blocks(self):
         from bot.monitoring.risk_data import check_risk_data_blocks
