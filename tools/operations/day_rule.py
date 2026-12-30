@@ -4,8 +4,8 @@ PROPOSAL, not yet agreed. The numbers in ``Rule`` are decisions for the operator
 together with the calendar, the running system and the question about profit; its digest is posted on GitHub before the first day.
 
 A day QUALIFIES only if every point holds; what cannot be read is UNKNOWN and does not count:
-  1. it is a trading day of the frozen exchange calendar (half days count with their own hours). A missing entry in the calendar
-     shows up as a day without scans; a wrong "closed" is found because the loop's own market clock said "open";
+  1. it is a trading day of the frozen exchange calendar (half days count with their own hours). The calendar must say exactly
+     what the exchange's holiday rules say, otherwise nothing is judged. A closure outside these rules ends a row of days;
   2. the loop ran in nearly every 15-minute slot of the session, and none of its runs was interrupted;
   3. it was able to trade: almost no slot was blocked for a technical reason (no authorisation, no data, no broker, open review).
      "No good candidate" and "a trade is already open" are normal results, not failures. An unknown reason counts as technical;
@@ -40,12 +40,14 @@ if str(REPO) not in sys.path:
 
 from tools.operations import day_evidence, market_calendar  # noqa: E402
 from tools.operations.day_evidence import digest  # noqa: E402
-from tools.operations.result_plan import Plan, answer_once, as_dict, evaluate  # noqa: E402
+from tools.operations.result_plan import FINAL, Plan, answer_once, as_dict, evaluate  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
 QUALIFIES, FAILS, UNKNOWN = "QUALIFIES", "DOES NOT QUALIFY", "UNKNOWN"
 # Results of a scan that worked. Everything else is technical, also a reason this rule has never seen.
 NORMAL = ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift", "price_outside_bracket", "notional_cap")
+# The loop checks these before it asks the exchange's clock ("d1"). Any other reason proves that the clock said "open".
+BEFORE_THE_CLOCK = ("maintenance_incomplete", "journal_needs_review", "unresolved_pending_submit", "kill_switch_active", "kill_switch_error", "d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error")
 # M14 said no because a limit was reached: also a normal result. Any other answer of M14 (unknown, old, switched off) is technical.
 RISK_LIMITS = ("amount_below_min", "broker_capital_cap_exceeded", "broker_daily_loss_exceeded", "broker_open_positions_exceeded", "combined_exposure_cap_exceeded",
                "concentration_cap_exceeded", "daily_loss_block_active", "drawdown_throttle_hit", "global_capital_cap_exceeded", "global_daily_loss_exceeded",
@@ -54,7 +56,7 @@ RISK_LIMITS = ("amount_below_min", "broker_capital_cap_exceeded", "broker_daily_
 
 @dataclass(frozen=True)
 class Rule:
-    version: int = 2
+    version: int = 3
     slot_minutes: int = 15
     max_missing_slots: int = 1             # of 26 on a full day
     max_technical_slots: int = 2           # half an hour
@@ -65,11 +67,10 @@ class Rule:
 
 
 REGISTRATION = "paper_registration.json"
-CLOSURES = "unscheduled_closures.json"
 
 
 def registration(rule: Rule, plan: Plan, parts: Mapping[str, Any], calendar: str, start: date) -> Dict[str, Any]:
-    body = dict(rule=asdict(rule), plan=as_dict(plan), normal_reasons=list(NORMAL), risk_limits=list(RISK_LIMITS), system=dict(parts), setup=digest(parts),
+    body = dict(rule=asdict(rule), plan=as_dict(plan), normal_reasons=list(NORMAL), risk_limits=list(RISK_LIMITS), before_the_clock=list(BEFORE_THE_CLOCK), system=dict(parts), setup=digest(parts),
                 calendar=calendar, first_day=start.isoformat())
     return dict(body, digest=digest(body))
 
@@ -225,29 +226,21 @@ def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optio
                 note="" if settled else "trades that need review, or an unreadable journal: nothing is final")
 
 
-def check_calendar(cal: Mapping[str, Any], start: date, now: datetime, cycles: Optional[Sequence[Mapping[str, Any]]], closures: Sequence[Mapping[str, str]], rule: Rule) -> List[Dict[str, str]]:
-    """The trading days so far. The loop asks the exchange's clock on every scan, which is a second, independent source:
-    a "closed" day on which it found the market open stops everything. An unscheduled closure (for example a day of mourning)
-    is accepted only with a source, and only if that clock said "closed" in every scan of the day."""
+def check_calendar(cal: Mapping[str, Any], start: date, now: datetime, cycles: Optional[Sequence[Mapping[str, Any]]]) -> List[Dict[str, str]]:
+    """The trading days so far. The calendar is compared with the exchange's rules every time, whatever the scans say: a day
+    wrongly called closed must never disappear, above all not one on which everything failed. In addition, a scan that got past
+    the exchange's clock on a closed day means that the rules themselves are out of date. Both stop the judgement."""
+    market_calendar.verify(cal)
     end = now.astimezone(NY).date()
-    regular = {r["date"]: r for r in market_calendar.sessions(cal, start, end)}
-    by_day: Dict[str, List[Mapping[str, Any]]] = {}
+    rows = market_calendar.sessions(cal, start, end)
+    trading = {r["date"] for r in rows}
     for c in cycles or []:
-        if str(c["cycle_key"]).startswith("slot:"):
-            by_day.setdefault(day_time(str(c["cycle_key"])[5:]).astimezone(NY).date().isoformat(), []).append(c)
-    for d, cs in by_day.items():
-        if start.isoformat() <= d <= end.isoformat() and d not in regular and any(c["outcome"] == "entry_submitted" or str(c["reason"]).split(":")[0] in NORMAL for c in cs):
+        if not str(c["cycle_key"]).startswith("slot:"):
+            continue
+        d = day_time(str(c["cycle_key"])[5:]).astimezone(NY).date()
+        if start <= d <= end and d.isoformat() not in trading and (c["outcome"] == "entry_submitted" or c["reason"] and str(c["reason"]).split(":")[0] not in BEFORE_THE_CLOCK):
             raise ValueError("the calendar says closed on %s, but the market was open" % d)
-    for x in closures:
-        d = x["date"]
-        if d not in regular or not str(x["reason"]).strip() or not str(x["source"]).startswith("https://"):
-            raise ValueError("an unscheduled closure needs a trading day, a reason and a source")
-        want = set(slots(*session(regular[d]), rule.slot_minutes))
-        said = [c for c in by_day.get(d, []) if c["cycle_key"] in want]
-        if len(want) - len(said) > rule.max_missing_slots or any(c["state"] != "DONE" or c["reason"] != "d1_blocked:market_closed" for c in said):
-            raise ValueError("the loop's market clock does not confirm the closure on %s" % d)
-        del regular[d]
-    return [r for _, r in sorted(regular.items()) if session(r)[0] <= now]
+    return [r for r in rows if session(r)[0] <= now]
 
 
 def _rows(db: Path, sql: str) -> Optional[List[Dict[str, Any]]]:
@@ -287,8 +280,7 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     orders = _rows(data / "paper_lifecycles.db", "SELECT * FROM loop_orders")
     alarms = _rows(data / "monitor_alarms.db", "SELECT check_name, severity, raised_at_utc, closed_at_utc FROM monitor_alarms")
     ev = day_evidence.read(data / "day_evidence.db")
-    closures = json.loads((data / CLOSURES).read_text()) if (data / CLOSURES).exists() else []
-    rows, days, before = check_calendar(cal, start, now, cycles, closures, rule), [], None
+    rows, days, before = check_calendar(cal, start, now, cycles), [], None
     for k, r in enumerate(rows):
         week = lambda x: date.fromisoformat(x["date"]).isocalendar()[:2]                                       # noqa: E731
         days.append(judge_day(r, rule=rule, now=now, cycles=cycles, alarms=alarms, records=None if ev is None else ev[0], registered=reg["setup"], before=before,
@@ -299,7 +291,6 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     first = session(dict(date=start.isoformat(), open=cal["open"], close=cal["close"]))[0]
     profit = evaluate(orders, Plan(), first, now)
     out = ["registration %s, first day %s" % (reg["digest"], reg["first_day"])]
-    out += ["unscheduled closure: %s (%s, %s)" % (x["date"], x["reason"], x["source"]) for x in closures]
     for d in days:
         out.append("%s  %-17s %s" % (d["day"], d["verdict"], "; ".join(d["reasons"]) or ("unattended" if d["unattended"] else "attended: " + "; ".join(d["touched"]))))
     out.append("qualifying days: %d of %d; unattended days in a row: %d of %d; completed trades: %d of at least %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
@@ -351,8 +342,8 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
         res, out = judge(data, now)
         if a.action == "answer":
             got = answer_once(res["profit"], res["registration"], data / "paper_result.json", now)
-            print("%s: %s" % (got["status"], got["text"]))
-            return 0 if got["status"] in ("YES", "NOT SHOWN", "NO ANSWER") else 1
+            print("\n".join(["%s: %s" % (got["status"], got["text"]), *got.get("details", [])]))
+            return 0 if got["status"] in FINAL else 1
     except FileExistsError:
         print("REFUSED: a registration exists already")
         return 2
