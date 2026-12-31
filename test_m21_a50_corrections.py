@@ -356,5 +356,90 @@ class CheckLimits(unittest.TestCase):
         self.assertFalse(os.path.exists(missing))
 
 
+class SetLimits(unittest.TestCase):
+    """tools/paper_loop/set_limits.py: the only supported way to store the limits (A50-8: the page cannot)."""
+    GOOD = {"--capital": "1500", "--single": "1500", "--daily-loss": "100", "--positions": "1", "--global-capital": "5000", "--operator": "op"}
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.db = os.path.join(d.name, "signals.db")
+        with sqlite3.connect(self.db) as c:
+            c.execute("CREATE TABLE portfolio_risk_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+
+    def run_it(self, *extra, **change):
+        import contextlib
+        import io
+        from tools.paper_loop import set_limits as S
+        args = dict(self.GOOD, **{"--" + k.replace("_", "-"): v for k, v in change.items()})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = S.main([x for kv in args.items() for x in kv] + ["--db", self.db, *extra])
+        return rc, out.getvalue()
+
+    def stored(self):
+        import json
+        with sqlite3.connect(self.db) as c:
+            r = c.execute("SELECT value FROM portfolio_risk_state").fetchone()
+        return json.loads(r[0]) if r else None
+
+    def put(self, p):
+        import json
+        with sqlite3.connect(self.db) as c:
+            c.execute("INSERT OR REPLACE INTO portfolio_risk_state VALUES ('broker_allocation_policy',?,'')", (p if isinstance(p, str) else json.dumps(p),))
+
+    def test_only_the_five_numbers_change(self):
+        from bot.paper_loop_d2.risk_gate import limits_not_set
+        old = F._valid_policy(**{"global.auto_trading_enabled": False, "global.auto_trading_enabled_until_utc": None, "global.kill_switch": True, "ibkr_live.kill_switch": True})
+        self.put(old)
+        self.assertEqual(self.run_it()[0], 3)
+        self.assertEqual(self.stored(), old)                                       # shown only
+        self.assertEqual(self.run_it("--write")[0], 0)
+        new = self.stored()
+        self.assertEqual(limits_not_set(new), [])
+        for b, k in (("ibkr", "max_auto_trading_capital"), ("ibkr", "max_single_trade_amount"), ("ibkr", "max_daily_loss"), ("ibkr", "max_open_positions"), ("global", "max_auto_trading_capital")):
+            self.assertNotEqual(new[b][k], old[b][k])
+            new[b][k] = old[b][k]
+        self.assertEqual(new, old)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*), MAX(operator) FROM risk_limit_changes").fetchone(), (1, "op"))
+
+    def test_an_empty_database_gets_limits_and_no_authorisation(self):
+        self.assertEqual(self.run_it("--write")[0], 0)
+        p = self.stored()
+        self.assertFalse(any(p[b]["auto_trading_enabled"] for b in ("global", "ibkr_paper", "ibkr_live", "ibkr", "etoro")))
+        self.assertEqual(CheckLimits.run_it(self, path=self.db)[0], 0)
+
+    def test_refusals_change_nothing(self):
+        from tools.paper_loop import set_limits as S
+        for bad in (dict(capital="0"), dict(daily_loss="-1"), dict(positions="0"), dict(capital="inf"), dict(capital="nan"), dict(single="1501"), dict(global_capital="1000"), dict(operator=" ")):
+            self.assertEqual(self.run_it("--write", **bad)[0], 2, bad)
+            self.assertIsNone(self.stored(), bad)
+        for block in ("global", "ibkr_paper", "ibkr_live"):
+            p = F._valid_policy(**{"global.auto_trading_enabled": False, "global.auto_trading_enabled_until_utc": None})
+            p[block].update(auto_trading_enabled=True, auto_trading_enabled_until_utc=F._future_utc_iso())
+            self.put(p)
+            rc, out = self.run_it("--write")
+            self.assertEqual((rc, self.stored()), (2, p), block)
+            self.assertIn("revoke it first", out)
+        for broken in ("{not json", "[1]"):
+            self.put(broken)
+            self.assertEqual(self.run_it("--write")[0], 2)
+            with sqlite3.connect(self.db) as c:
+                self.assertEqual(c.execute("SELECT value FROM portfolio_risk_state").fetchone()[0], broken)
+        with sqlite3.connect(self.db) as c:
+            with self.assertRaises(S.Refused):
+                S.set_limits(c, {"ibkr.max_daily_loss": 1.0}, operator="op", write=True)
+        c.close()
+        self.put(F._valid_policy(**{"global.auto_trading_enabled": False, "global.auto_trading_enabled_until_utc": None}))
+        with sqlite3.connect(self.db) as c:
+            with self.assertRaises(S.Refused):                                    # also when the other four are already there
+                S.set_limits(c, {"ibkr.max_daily_loss": 1.0}, operator="op", write=True)
+        c.close()
+        self.db += ".missing"
+        self.assertEqual(self.run_it("--write")[0], 2)
+        self.assertFalse(os.path.exists(self.db))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,21 @@
      </div>
    </div>
  
-@@ -1495,17 +1494,6 @@
+@@ -1272,7 +1271,12 @@
+   var label = a === 'start' ? 'Starting\u2026' : a === 'stop' ? 'Stopping\u2026' : 'Restarting\u2026';
+   if(fb) fb.textContent = label;
+   fetch('/api/' + a, {method:'POST'})
+-  .then(function(){
++  .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(d){ return {ok: r.ok && d.ok === true, status: r.status, body: d}; }); })
++  .then(function(res){
++    if(!res.ok){          // A50-9: this used to say "Done." whatever the server had answered
++      throw new Error((a === 'stop' ? 'NOT confirmed as stopped. ' : '') + (res.body.error || ('server answered ' + res.status)));
++    }
++    if(fb) fb.style.color = '';
+     setTimeout(function(){
+       loadStatus();
+       if(fb) fb.textContent = 'Done.';
+@@ -1495,17 +1499,6 @@
    }).catch(function(e){ if(el) el.textContent = 'Error: ' + e.message; });
  }
  
@@ -30,7 +44,7 @@
  // ─── utils ───
  function setText(id, val){
    var el = document.getElementById(id);
-@@ -1865,7 +1853,7 @@
+@@ -1865,7 +1858,7 @@
      if(runSt === 'partial' || runSt === 'cancelled' || runSt === 'timeout'){
        var symsComp = (d.meta && d.meta.symbols_completed) || 0;
        var symsAll  = (d.meta && d.meta.symbols_count) || (d.symbols||[]).length || 0;
@@ -39,7 +53,7 @@
        warnEl.innerHTML = '\u26A0 <b>' + runSt.toUpperCase() + '</b> run \u2014 '
          + symsComp + '/' + symsAll + ' symbols completed.' + rsn
          + ' Results below are partial only.';
-@@ -1905,7 +1893,7 @@
+@@ -1905,7 +1898,7 @@
        var covHtml = '';
        if(ferr && Object.keys(cov).length === 0){
          covHtml = '<span style="color:#f85149;font-weight:700">no data loaded</span>'
@@ -48,7 +62,7 @@
        } else {
          covHtml = allTfs.map(function(k){
            if(!fst[k]) return '';
-@@ -1913,7 +1901,7 @@
+@@ -1913,7 +1906,7 @@
            var bars  = cov[k]  ? cov[k]+'b'  : '0b';
            var range = (fir[k] && las[k]) ? (' <span style="color:#6e7681">'+fir[k]+' → '+las[k]+'</span>') : '';
            return '<span style="color:'+col+'">'
@@ -57,7 +71,7 @@
                 + '</span>' + range;
          }).filter(Boolean).join('<br>');
          if(!covHtml) covHtml = '<span style="color:#f85149">no data loaded</span>';
-@@ -2272,26 +2260,27 @@
+@@ -2272,26 +2265,27 @@
          : ('Fetch failed: ' + (d.error_class||d.status||'unknown'));
        msg.style.color = ok ? '#3fb950' : '#f85149';
      }
@@ -100,7 +114,7 @@
      ];
      body.innerHTML = '<table style="width:100%;font-size:13px;border-collapse:collapse">' +
        rows.filter(function(r){ return r[1] !== null && r[1] !== undefined; }).map(function(r){
-@@ -3371,9 +3360,9 @@
+@@ -3371,9 +3365,9 @@
            var trans = (e.status_before||'') + ' \u2192 ' + (e.status_after||'');
            return '<tr style="border-bottom:1px solid #21262d">' +
              '<td style="padding:3px 6px;color:#8b949e">'+ts+'</td>' +
@@ -113,7 +127,7 @@
          }).join('');
          evEl.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:11px">' +
            '<tr style="border-bottom:1px solid #30363d"><th style="padding:3px 6px;text-align:left;color:#8b949e">ts</th>' +
-@@ -3483,8 +3472,8 @@
+@@ -3483,8 +3477,8 @@
        return '<tr style="border-bottom:1px solid #30363d">' +
          '<td style="padding:4px 8px;color:#8b949e">'+r.timestamp.substring(0,16)+'</td>' +
          '<td style="padding:4px 8px;font-weight:600">'+r.symbol+'</td>' +
@@ -124,7 +138,7 @@
          '</tr>';
      }).join('');
      el.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:12px">' +
-@@ -3869,7 +3858,7 @@
+@@ -3869,7 +3863,7 @@
          msg.style.color = '#da3633';
          var errs = (o.body && o.body.errors) ? o.body.errors : [{msg: o.body && o.body.error || 'unknown'}];
          msg.innerHTML = 'Save rejected: <code style="font-size:11px">'+
@@ -133,7 +147,7 @@
          return;
        }
        msg.style.color = '#3fb950';
-@@ -4623,14 +4612,17 @@
+@@ -4623,14 +4617,17 @@
      data = request.get_json(silent=True) or {}
      try:
          updates = {
@@ -158,7 +172,7 @@
          load_dotenv(BASE_DIR / '.env', override=True)
          code, res = _bot_after_settings_change()
          return jsonify(res), code
-@@ -4691,16 +4683,10 @@
+@@ -4691,16 +4688,10 @@
  @require_auth
  @csrf_required
  def save_password():
@@ -179,7 +193,37 @@
  
  
  
-@@ -6166,7 +6152,23 @@
+@@ -5146,7 +5137,7 @@
+ @csrf_required
+ def broker_allocation_set():
+     import sqlite3 as _sql
+-    from bot.broker_allocation import validate_policy, save_policy
++    from bot.broker_allocation import DEFAULT_POLICY, load_policy, validate_policy, save_policy
+     payload = request.get_json(silent=True)
+     if not isinstance(payload, dict):
+         return jsonify({
+@@ -5154,6 +5145,20 @@
+             'errors': [{'path': '$', 'code': 'type_error',
+                         'msg': 'request body must be a JSON object'}]
+         }), 400
++    # A50-8: the page has no fields for the D0 lanes and the end of the authorisation, so it does not
++    # send them, and every save was refused: also limits and kill switches. What is not sent stays as
++    # it is stored; it is read here, never taken from a page that may be hours old.
++    try:
++        conn = _sql.connect(str(DB_PATH))
++        stored = load_policy(conn)
++        conn.close()
++    except Exception as e:
++        return jsonify({'ok': False, 'error': str(e)}), 500
++    for lane in ('ibkr_paper', 'ibkr_live'):
++        payload.setdefault(lane, stored.get(lane, DEFAULT_POLICY[lane]))
++    if isinstance(payload.get('global'), dict) and isinstance(stored.get('global'), dict):
++        payload['global'].setdefault('auto_trading_enabled_until_utc',
++                                     stored['global'].get('auto_trading_enabled_until_utc'))
+     result = validate_policy(payload)
+     if not result.ok:
+         return jsonify({'ok': False, 'errors': result.errors}), 400
+@@ -6166,7 +6171,23 @@
      return result
  
  

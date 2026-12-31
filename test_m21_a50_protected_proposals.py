@@ -1,4 +1,4 @@
-"""test_m21_a50_protected_proposals.py: findings A50-1 (in M14 itself) and A50-5 to A50-7 (dashboard), 31 December 2026.
+"""test_m21_a50_protected_proposals.py: findings A50-1 (in M14 itself) and A50-5 to A50-9 (dashboard), 31 December 2026.
 
 **The two production files are NOT changed.** Both are protected and need the operator's approval. This test applies the proposed patches
 to copies in a temporary folder and shows every case twice: ``Today`` on the file as it is, ``Proposed`` on the patched copy. When a
@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ from unittest import mock
 import _test_isolation  # noqa: E402
 _test_isolation.install()
 
-from bot.broker_allocation import DEFAULT_POLICY  # noqa: E402
+from bot.broker_allocation import DEFAULT_POLICY, load_policy, save_policy  # noqa: E402
 from bot.risk_authority import Authority  # noqa: E402
 from bot.risk_authority.snapshot import RiskSnapshot, ScopeView, _build_global_view  # noqa: E402
 
@@ -130,7 +131,7 @@ class EngineProposed(_Engine, unittest.TestCase):
             self.assertEqual(self.ask(self.SET, **state)[0], want, state)
 
 
-# ─── A50-5 to A50-7, dashboard ──────────────────────────────────────────────
+# ─── A50-5 to A50-9, dashboard ──────────────────────────────────────────────
 class _Dashboard:
     patched = None
 
@@ -159,6 +160,38 @@ class _Dashboard:
             r = c.post(path, json=body, headers={"X-CSRF-Token": "t"})
         return r.status_code, r.get_json(silent=True) or {}
 
+    # What the page's own _baReadForm() returns (checked in test_the_form_is_the_one_of_the_page).
+    FORM = {"version": 1, "global": {"auto_trading_enabled": False, "max_auto_trading_capital": 5000, "kill_switch": True},
+            "ibkr": {"auto_trading_enabled": False, "max_auto_trading_capital": 1500, "max_single_trade_amount": 1500, "max_daily_loss": 100, "max_open_positions": 1, "kill_switch": False},
+            "etoro": {"auto_trading_enabled": False, "max_auto_trading_capital": 0, "max_single_trade_amount": 0, "max_daily_loss": 0, "max_open_positions": 0, "kill_switch": False},
+            "routing": {"default_broker": "paper", "route_overrides": {"IBKR": "ibkr_live", "ETORO": "etoro_paper"}, "allowed_brokers": ["paper", "ibkr_paper", "ibkr_live", "etoro_paper"], "etoro_live_enabled": False}}
+
+    def save_form(self, stored=None):
+        db = self.root / "data" / "signals.db"
+        db.unlink(missing_ok=True)
+        c = sqlite3.connect(db)
+        self.addCleanup(c.close)
+        if stored:
+            save_policy(c, stored)
+        with mock.patch.object(self.D, "DB_PATH", db):
+            answer = self.post("/api/broker-allocation", copy.deepcopy(self.FORM))
+        return answer, load_policy(c)
+
+    def page(self, answer, action):
+        """act() of the page with a given answer of the server. The text the operator reads after five seconds."""
+        H = self.D.HTML
+        a = H.index("function act(a){")
+        js = """
+var els = {}; var document = {getElementById: function(id){ return els[id] = els[id] || {style:{}, textContent:'', disabled:false}; }};
+var shown = []; function loadStatus(){} var setTimeout = function(f, ms){ if(ms < 9000 && ms !== 3000) f(); };
+function fetch(){ return Promise.resolve({ok: %s, status: %d, json: function(){ return %s; }}); }
+%s
+act('%s'); setImmediate(function(){ setImmediate(function(){ console.log(JSON.stringify([els.actFeedback.textContent, els.btnStop.disabled])); }); });
+""" % ("true" if answer[0] == 200 else "false", answer[0], "Promise.reject(new Error('no json'))" if answer[1] is None else "Promise.resolve(%s)" % json.dumps(answer[1]), H[a:H.index("// ─── signals ───", a)], action)
+        r = subprocess.run(["node", "-"], input=js, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
     TOKEN = "123456789:" + "Ab-_9" * 7
 
 
@@ -176,6 +209,30 @@ class DashboardToday(_Dashboard, unittest.TestCase):
         self.assertEqual(self.post("/api/settings/password", dict(password="new password")), (200, {"ok": True}))
         self.assertIn("DASHBOARD_PASSWORD=new password", self.env.read_text())
         self.assertEqual((verify_password("new password")[0], verify_password("old password")[0]), (False, True))
+
+    def test_the_page_can_store_neither_limits_nor_kill_switches(self):
+        (code, answer), stored = self.save_form()
+        self.assertEqual(code, 400)
+        self.assertEqual({e["path"] for e in answer["errors"]}, {"$", "global"})
+        self.assertEqual((stored["global"]["kill_switch"], stored["ibkr"]["max_daily_loss"]), (False, 0.0))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed: the page cannot be run")
+    def test_the_form_is_the_one_of_the_page(self):
+        H = self.D.HTML
+        a = H.index("function _baReadForm(){")
+        f = self.FORM
+        v = dict(ba_g_cap=f["global"]["max_auto_trading_capital"], ba_r_default="paper", ba_r_ov_IBKR="ibkr_live", ba_r_ov_ETORO="etoro_paper")
+        for x, b in (("i", "ibkr"), ("e", "etoro")):
+            v.update({"ba_%s_cap" % x: f[b]["max_auto_trading_capital"], "ba_%s_single" % x: f[b]["max_single_trade_amount"], "ba_%s_loss" % x: f[b]["max_daily_loss"], "ba_%s_pos" % x: f[b]["max_open_positions"]})
+        js = """var v=%s; var document={getElementById:function(i){return {value:i in v?String(v[i]):'',checked:i==='ba_g_kill'};},querySelectorAll:function(){return %s.map(function(b){return {checked:true,getAttribute:function(){return b;}};});}};
+%s
+console.log(JSON.stringify(_baReadForm()));""" % (json.dumps(v), json.dumps(f["routing"]["allowed_brokers"]), H[a:H.index("function saveBrokerAllocation(){", a)])
+        r = subprocess.run(["node", "-"], input=js, capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout), f, r.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed: the page cannot be run")
+    def test_a_refused_stop_is_shown_as_done(self):
+        self.assertEqual(self.page((500, {"ok": False, "error": "systemctl stop failed"}), "stop")[0], "Done.")
 
     def test_a_headline_is_put_into_the_page_as_code(self):
         self.assertIn("return '<li>'+h+'</li>';", self.D.HTML)
@@ -224,6 +281,36 @@ class DashboardProposed(_Dashboard, unittest.TestCase):
         for gone in ("savePw", "newPw", "pwSaveMsg", "/api/settings/password"):
             self.assertNotIn(gone, self.D.HTML)
         self.assertEqual(self.D.app.test_client().post("/api/settings/password", json={}).status_code, 401)
+
+    def test_the_page_stores_limits_and_kill_switches_and_leaves_the_authorisation_alone(self):
+        (code, _), stored = self.save_form()
+        self.assertEqual(code, 200)
+        self.assertEqual((stored["global"]["kill_switch"], stored["ibkr"]["max_daily_loss"]), (True, 100))
+        self.assertEqual((stored["ibkr_paper"], stored["ibkr_live"]), (DEFAULT_POLICY["ibkr_paper"], DEFAULT_POLICY["ibkr_live"]))
+        until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        old = copy.deepcopy(DEFAULT_POLICY)
+        old["global"].update(auto_trading_enabled=True, auto_trading_enabled_until_utc=until)
+        old["ibkr_paper"].update(auto_trading_enabled=True, auto_trading_enabled_until_utc=until)
+        old["ibkr_live"]["kill_switch"] = True
+        (code, _), stored = self.save_form(old)
+        self.assertEqual(code, 200)
+        self.assertEqual((stored["ibkr_paper"], stored["ibkr_live"], stored["global"]["auto_trading_enabled_until_utc"]), (old["ibkr_paper"], old["ibkr_live"], until))
+        self.assertIs(stored["global"]["auto_trading_enabled"], False)                       # the page's own box counts, and it was off
+
+    def test_a_bad_form_is_still_refused(self):
+        for change in ({"global": 5}, {"ibkr": None}, {"ibkr_paper": {"auto_trading_enabled": "yes"}}, {"surprise": 1}):
+            with mock.patch.dict(self.FORM, change):
+                (code, _), stored = self.save_form()
+            self.assertEqual((code, stored), (400, DEFAULT_POLICY), change)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed: the page cannot be run")
+    def test_the_operator_reads_what_the_server_answered(self):
+        self.assertEqual(self.page((200, {"ok": True}), "stop"), ["Done.", False])
+        for answer in ((500, {"ok": False, "error": "systemctl stop failed"}), (504, {"ok": False, "error": "outcome unknown"}), (200, {"ok": False, "error": "still active"})):
+            text, disabled = self.page(answer, "stop")
+            self.assertEqual((text, disabled), ("Error: NOT confirmed as stopped. " + answer[1]["error"], False))
+        self.assertEqual(self.page((409, {"ok": False, "error": "refused"}), "start")[0], "Error: refused")
+        self.assertEqual(self.page((502, None), "restart")[0], "Error: server answered 502")
 
     def test_values_from_outside_are_text(self):
         """Every value of the sentiment answer that is put into the page goes through the escape function."""

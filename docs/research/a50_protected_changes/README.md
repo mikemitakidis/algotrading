@@ -8,7 +8,7 @@ Base: #50 at `2b8b31a8b149c218b66dfc43532894518d70de72`. Nothing here has run on
 
 | Finding | Before | Now |
 |---|---|---|
-| **A50-1** limit of 0 | counted as "no limit"; 0 is the default | `risk_gate.py` does not even ask M14 unless capital, single trade, daily loss and positions of `ibkr` and the global capital are finite numbers above 0. `tools/paper_loop/check_limits.py` shows them, read-only |
+| **A50-1** limit of 0 | counted as "no limit"; 0 is the default | `risk_gate.py` does not even ask M14 unless capital, single trade, daily loss and positions of `ibkr` and the global capital are finite numbers above 0. `tools/paper_loop/check_limits.py` shows them, read-only. **`tools/paper_loop/set_limits.py` stores them** (see A50-8): only these five numbers, not while trading is authorised, shows first, writes only with `--write`, keeps old and new values |
 | **A50-2** drawdown | M14 gets no equity of the paper account and sees 0 for ever | the loop compares the account's equity with the highest value its own journal has seen. From 10 percent below: no new entry. Another currency or an unreadable history: no new entry. The number can only be made smaller |
 | **A50-3** end of the session | market checked, then up to 210 s of reading, then the order | after the reading: market, kill switch, D0, D1 and quote again. Right before the order leaves, when connection and contract stand: kill switch, policy and market once more. M14 is asked for the highest amount that the allowed price movement can cost |
 | **A50-4** midnight | a look within 12 hours counted as complete | never complete across a midnight in UTC, in New York or in `IBKR_GATEWAY_TZ`. An order from before midnight that is not seen goes to the operator (`NEEDS_REVIEW`), never to "not submitted" |
@@ -39,9 +39,11 @@ Not changed: the cap for one trade is the smallest positive one of both brokers.
 - **A50-5:** only four settings can be written into `.env`, all of Telegram, each in its exact form. Everything is checked before anything is written.
 - **A50-6:** the button is gone. The route changes nothing and names the tool.
 - **A50-7:** every value of the sentiment answer is shown as text. The same for fetch errors, stop reasons, risk rejections, gateway events and the errors when saving the policy.
-- **Not changed:** other places show values of the bot itself (symbols, numbers, versions) without protection. An error of the Telegram connection can contain the bot's token and is shown to the signed-in operator.
+- **A50-8 (new): the page "Broker Allocation" could store nothing.** Since the D0 lanes exist, the server demands them, and the page does not send them. Every save was refused with a message: limits **and the kill switches of that page**. Now what the page does not send stays as it is stored. **No other tool could set the limits either**, hence `set_limits.py`.
+- **A50-9 (new): Start, Stop and Restart always said "Done."**, whatever the server answered. A refused or failed stop now reads "NOT confirmed as stopped" with the reason.
+- **Not changed:** other places show values of the bot itself (symbols, numbers, versions) without protection. An error of the Telegram connection can contain the bot's token and is shown to the signed-in operator. The page shows an unknown drawdown as 0.00% and "Risk Status: OK" when there is no snapshot at all. The library for the charts is loaded from another server without a checksum. The server's own kill switch (`/api/kill-switch/activate`) has no button.
 
-**Until these are approved and merged:** do not use the password button, the Telegram settings or the sentiment test.
+**Until these are approved and merged:** do not use the password button, the Telegram settings or the sentiment test. Do not rely on the page "Broker Allocation" or on the word "Done." after Stop: check the status.
 
 ## To apply a proposal later
 Approval of the owner for the exact patch, `git apply`, new entry in `_protected_baselines.py` and the checksum in `test_m17_backtesting.py`, removal of the `Today` test, full run.
