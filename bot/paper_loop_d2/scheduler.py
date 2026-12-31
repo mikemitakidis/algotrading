@@ -13,10 +13,13 @@ Each ``tick()`` handles one scheduler slot (``interval_minutes`` wide):
        * broker equity snapshot (net liquidation) for drawdown tracking.
   4. Entry (new slots only), fail-closed in this order: maintenance complete,
      no NEEDS_REVIEW, no unresolved PENDING_SUBMIT, kill switch, D0, D1, max
-     open trades, daily entry cap, equity, broker state readable and fully
+     open trades, daily entry cap, equity, distance from the highest equity this
+     journal has seen (A50-2: M14 gets no equity of the paper account, so its own
+     drawdown gate never acts there), broker state readable and fully
      attributable, a valid candidate on a symbol with no exposure, a FRESH
      LIVE QUOTE within the drift limit and inside the bracket, notional cap,
-     Risk Authority allow, write-ahead journal row (with the broker-visible
+     Risk Authority allow; then, because reading the risk data can take minutes
+     (A50-3), kill switch, D0, D1 and the quote once more; write-ahead journal row (with the broker-visible
      order_ref), then ONE bracket submit carrying that order_ref.
 
 OWNERSHIP (see broker_port): every broker order / execution is attributed to
@@ -58,6 +61,7 @@ from bot.paper_loop_d2.journal import ACTIVE_STATES, JournalConflict, LoopJourna
 from bot.paper_loop_d2.lock import CycleLock, LockHeld, _pid_alive
 
 Gate = Callable[[], Tuple[bool, str]]
+MAX_DRAWDOWN = 0.10                                 # = M14's own threshold (engine.py)
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,7 @@ class LoopConfig:
     max_notional_usd: float = 5000.0
     max_notional_pct_of_equity: float = 0.05
     min_equity_usd: float = 1000.0
+    max_drawdown_from_peak: float = MAX_DRAWDOWN    # may be tighter, never looser
     max_hold_minutes: int = 3 * 24 * 60
     entry_fill_timeout_minutes: int = 30
     allow_short: bool = False
@@ -94,6 +99,9 @@ class LoopConfig:
             raise ValueError("notional caps invalid")
         if not (0 < self.max_entry_drift_pct < 1) or self.max_quote_age_seconds <= 0:
             raise ValueError("drift / quote-age limits invalid")
+        d = self.max_drawdown_from_peak
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 < d <= MAX_DRAWDOWN:
+            raise ValueError("max_drawdown_from_peak must be in (0, %s]" % MAX_DRAWDOWN)
         if self.recovery_absence_confirmations < 2:
             raise ValueError("absence must be confirmed by at least two complete lookups")
         return self
@@ -614,6 +622,34 @@ class PaperLearningLoop:
             return "entry_drift:%s:%.4f" % (cand.symbol, drift), None
         return None, float(px)
 
+    def _may_enter(self) -> Optional[str]:
+        """Kill switch, D0 and D1, asked now. None = yes. Asked twice per entry: before and after the slow part."""
+        try:
+            if self.kill_switch_active() is not False:
+                return "kill_switch_active{}"
+        except Exception as exc:
+            return "kill_switch_error{}:%s" % type(exc).__name__
+        for name, gate in (("d0", self.d0_gate), ("d1", self.d1_gate)):
+            try:
+                ok, why = gate()
+            except Exception as exc:
+                return "%s_error{}:%s" % (name, type(exc).__name__)
+            if ok is not True:
+                return "%s_blocked{}:%s" % (name, why)
+        return None
+
+    def _drawdown_block(self, snap: Any) -> Optional[str]:
+        """A50-2. Deposits, withdrawals or a reset of the paper account count as gains or losses here:
+        after a withdrawal of 10 percent nothing is traded until the operator decides."""
+        try:
+            peaks = self.journal.equity_history(account=snap.account, data_source=snap.data_source)["peaks"]
+            if set(peaks) != {snap.currency}:
+                return "drawdown_unknown:currency"
+            lost = 1.0 - float(snap.net_liquidation) / max(float(peaks[snap.currency]), float(snap.net_liquidation))
+        except Exception as exc:
+            return "drawdown_unknown:%s" % type(exc).__name__
+        return "drawdown_limit:%.4f" % lost if not lost < self.config.max_drawdown_from_peak - 1e-9 else None
+
     def _entry(self, now: datetime, key: str, res: Dict[str, Any]) -> None:
         cfg = self.config
 
@@ -626,18 +662,9 @@ class PaperLearningLoop:
             return block("journal_needs_review")
         if self.journal.orders(["PENDING_SUBMIT"]):
             return block("unresolved_pending_submit")
-        try:
-            if self.kill_switch_active() is not False:
-                return block("kill_switch_active")
-        except Exception as exc:
-            return block("kill_switch_error:%s" % type(exc).__name__)
-        for name, gate in (("d0", self.d0_gate), ("d1", self.d1_gate)):
-            try:
-                ok, why = gate()
-            except Exception as exc:
-                return block("%s_error:%s" % (name, type(exc).__name__))
-            if ok is not True:
-                return block("%s_blocked:%s" % (name, why))
+        why = self._may_enter()
+        if why:
+            return block(why.replace("{}", "", 1))
         active = self.journal.orders(list(ACTIVE_STATES))
         if len(active) >= cfg.max_open_trades:
             return block("max_open_trades")
@@ -648,6 +675,9 @@ class PaperLearningLoop:
             return block("equity_unavailable")
         if snap.net_liquidation < cfg.min_equity_usd:
             return block("equity_below_minimum")
+        why = self._drawdown_block(snap)
+        if why:
+            return block(why)
         try:
             positions = self.broker.positions()
             orders = self.broker.open_orders()
@@ -678,7 +708,9 @@ class PaperLearningLoop:
         if why:
             return reject(why)
         res["quote"] = px
-        notional = max(px, cand.entry_ref_price) * cfg.qty
+        # The most this entry may cost: the price is read again after M14 has decided, and may then
+        # be anywhere inside the allowed drift.
+        notional = cand.entry_ref_price * (1 + cfg.max_entry_drift_pct) * cfg.qty
         cap = min(cfg.max_notional_usd, cfg.max_notional_pct_of_equity * snap.net_liquidation)
         if notional > cap:
             return reject("notional_cap:%.2f>%.2f" % (notional, cap))
@@ -690,6 +722,13 @@ class PaperLearningLoop:
             return reject("risk_gate_error:%s" % type(exc).__name__)
         if allowed is not True:
             return reject("risk:%s" % why, decision_id, notional)
+        why = self._may_enter()
+        if why:
+            return reject(why.replace("{}", "_after_risk", 1), decision_id, notional)
+        why, px = self._quote_block(cand, self._now())
+        if why:
+            return reject("after_risk:%s" % why, decision_id, notional)
+        res["quote"] = px
         self._ledger_call("risk", res, cand, passed=True, reason=None, now=now, cycle_key=key,
                           decision_id=decision_id, notional_usd=notional)
         ref = "%s|%s" % (key, cand.symbol)

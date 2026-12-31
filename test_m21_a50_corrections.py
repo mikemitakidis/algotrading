@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 import _test_isolation  # noqa: E402
@@ -318,11 +319,12 @@ class CheckLimits(unittest.TestCase):
                 c.execute("CREATE TABLE portfolio_risk_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
                 if policy:
                     save_policy(c, policy)
-        before = open(path, "rb").read() if os.path.exists(path) else None
+        content = lambda: Path(path).read_bytes() if os.path.exists(path) else None  # noqa: E731
+        before = content()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = C.main(["--db", path])
-        self.assertEqual(open(path, "rb").read() if os.path.exists(path) else None, before)      # it only reads
+        self.assertEqual(content(), before)      # it only reads
         return rc, out.getvalue()
 
     def test_only_a_complete_set_is_ok(self):

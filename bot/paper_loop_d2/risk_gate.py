@@ -33,13 +33,17 @@ regular-session, not stale / inconsistent / unsupported, fetched within
 any reported session close still ahead. Anything else — closed, holiday,
 stale or unavailable clock, wrong type, provider error — is a BLOCK, and the
 preflight is not called. ``market_open=True`` reaches M14 only after that.
+
+A50-3: the refresh of the risk data can take minutes, so the market is asked AGAIN after it.
+A50-1: M14 takes a limit of 0 in the stored policy for "no limit", and 0 is the default. So
+this gate demands that every limit below is a finite number above 0 before M14 is asked.
 """
 from __future__ import annotations
 
 import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 GateResult = Tuple[bool, str, Optional[str]]
 RiskGate = Callable[..., GateResult]
@@ -51,6 +55,23 @@ MAX_MARKET_STATE_AGE_SEC = 30.0      # = D1 DEFAULT_MAX_AGE_SEC; absolute ceilin
 _MAX_CLOCK_SKEW_SEC = 5.0
 _MAX_SESSION_CLOSE_AHEAD = timedelta(hours=24)
 TRUSTED_CLOCK_SOURCE_NAMES = frozenset({"alpaca"})
+
+
+# A50-1: what the operator must have set. ibkr_paper takes its limits from the ``ibkr`` block.
+REQUIRED_LIMITS = (("ibkr", "max_auto_trading_capital"), ("ibkr", "max_single_trade_amount"),
+                   ("ibkr", "max_daily_loss"), ("ibkr", "max_open_positions"),
+                   ("global", "max_auto_trading_capital"))
+
+
+def limits_not_set(policy: Any) -> List[str]:
+    """The required limits that are missing, 0 or not a finite positive number."""
+    out = []
+    for block, key in REQUIRED_LIMITS:
+        b = policy.get(block) if isinstance(policy, dict) else None
+        v = b.get(key) if isinstance(b, dict) else None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            out.append("%s.%s" % (block, key))
+    return out
 
 
 def _trusted_source_types():
@@ -209,11 +230,22 @@ def make_risk_authority_gate(*, conn_factory: Callable[[], sqlite3.Connection],
                 why = refreshed[1] if isinstance(refreshed, tuple) and len(refreshed) == 2 \
                     else "invalid_result"
                 return False, "risk_refresh_block:%s" % why, None
+            try:
+                market_open_verified, market_why = verify_market_open(
+                    market_state, now=clock(), max_age_sec=max_market_state_age_sec)
+            except Exception as exc:
+                return False, "market_state_error:%s" % type(exc).__name__, None
+            if market_open_verified is not True:
+                return False, "market_state_block_after_refresh:%s" % market_why, None
+        from bot.broker_allocation import load_policy
         from bot.risk_authority import Authority, run_risk_preflight
         from bot.risk_authority.engine import TradeRequest
         conn = None
         try:
             conn = conn_factory()
+            unset = limits_not_set(load_policy(conn))
+            if unset:
+                return False, "risk_limits_not_set:%s" % ",".join(unset), None
             res = run_risk_preflight(
                 conn, broker_scope=broker_scope,
                 request=TradeRequest(symbol=symbol, amount_usd=float(notional_usd), side=side,

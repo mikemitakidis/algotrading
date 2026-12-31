@@ -446,3 +446,11 @@ class LoopJournal:
             c.execute("INSERT OR IGNORE INTO paper_equity_snapshots VALUES (?,?,?,?,?,?,?,?)",
                       ("%s|%s" % (cycle_key, snap.as_of_utc), cycle_key, snap.as_of_utc, snap.account,
                        snap.net_liquidation, snap.cash, snap.currency, snap.data_source))
+
+    def equity_history(self, *, account: str, data_source: str) -> Dict[str, Any]:
+        """The highest net liquidation this journal has seen for the account, and in which currencies."""
+        with self._conn() as c:
+            rows = c.execute("SELECT currency, MAX(net_liquidation) FROM paper_equity_snapshots"
+                             " WHERE account=? AND data_source=? GROUP BY currency",
+                             (account, data_source)).fetchall()
+            return {"peaks": {r[0]: r[1] for r in rows}}

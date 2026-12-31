@@ -250,7 +250,8 @@ class Chain:
 
     def make_loop(self, **kw):
         from bot.paper_loop_d2 import make_d0_gate, make_d1_gate
-        from bot.paper_loop_d2.risk_gate import make_market_state_provider, make_risk_authority_gate
+        from bot.paper_loop_d2.risk_gate import (make_market_state_provider, make_risk_authority_gate,
+                                                 verify_market_open)
         from bot.runtime_policy import get_signal_only_reason
         broker = IbkrLoopBroker(
             ib_factory=lambda: D23.FakeIB(self.world),
@@ -259,7 +260,8 @@ class Chain:
             runtime_policy=lambda: get_signal_only_reason("ibkr_paper", db_path=self.signals,
                                                           ttl_sec=0),
             gateway_available=lambda h, p: True, expected_account=SYN, clock=self.clock,
-            ack_wait_seconds=0, cancel_wait_seconds=1, close_fill_wait_seconds=1, poll_seconds=0.5)
+            ack_wait_seconds=0, cancel_wait_seconds=1, close_fill_wait_seconds=1, poll_seconds=0.5,
+            market_open=lambda: verify_market_open(ms, now=self.clock()))      # A50-3: the real check, given clock
         ms = make_market_state_provider(sources=[self.alpaca()], clock=self.clock)
         gate = make_risk_authority_gate(conn_factory=lambda: sqlite3.connect(self.signals),
                                         market_state=ms, clock=self.clock,

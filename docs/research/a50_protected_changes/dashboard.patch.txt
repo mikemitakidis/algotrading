@@ -1,0 +1,205 @@
+--- a/dashboard/app.py
++++ b/dashboard/app.py
+@@ -1012,9 +1012,8 @@
+   <div class="card">
+     <div class="ct">Dashboard Password</div>
+     <div style="max-width:400px">
+-      <input type="password" id="newPw" placeholder="New password" style="background:#0d1117;border:1px solid #30363d;color:#e6edf3;padding:8px 12px;border-radius:7px;font-size:14px;width:100%;font-family:inherit;margin-bottom:12px">
+-      <button class="btn gs" style="font-size:13px" onclick="savePw()">Save Password</button>
+-      <span id="pwSaveMsg" style="font-size:13px;color:#8b949e;margin-left:12px"></span>
++      <p style="font-size:13px;color:#8b949e;line-height:1.6;margin:0">The password is changed on the server, not here:<br>
++      <code>python3 tools/set_dashboard_password.py --remove-plaintext</code><br>then restart the dashboard. Google Authenticator stays on.</p>
+     </div>
+   </div>
+ 
+@@ -1495,17 +1494,6 @@
+   }).catch(function(e){ if(el) el.textContent = 'Error: ' + e.message; });
+ }
+ 
+-function savePw(){
+-  var pw = document.getElementById('newPw').value;
+-  if(!pw){ alert('Enter a password'); return; }
+-  fetch('/api/settings/password', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:pw})})
+-  .then(function(r){ return r.json(); })
+-  .then(function(d){
+-    var msg = document.getElementById('pwSaveMsg');
+-    if(msg){ msg.textContent = d.ok ? 'Saved!' : 'Error: ' + (d.error||'failed'); msg.style.color = d.ok ? '#3fb950' : '#f85149'; }
+-  }).catch(function(e){ alert('Error: ' + e.message); });
+-}
+-
+ // ─── utils ───
+ function setText(id, val){
+   var el = document.getElementById(id);
+@@ -1865,7 +1853,7 @@
+     if(runSt === 'partial' || runSt === 'cancelled' || runSt === 'timeout'){
+       var symsComp = (d.meta && d.meta.symbols_completed) || 0;
+       var symsAll  = (d.meta && d.meta.symbols_count) || (d.symbols||[]).length || 0;
+-      var rsn  = d.stop_reason ? (' Reason: ' + d.stop_reason + '.') : '';
++      var rsn  = d.stop_reason ? (' Reason: ' + _mrEscapeHtml(d.stop_reason) + '.') : '';
+       warnEl.innerHTML = '\u26A0 <b>' + runSt.toUpperCase() + '</b> run \u2014 '
+         + symsComp + '/' + symsAll + ' symbols completed.' + rsn
+         + ' Results below are partial only.';
+@@ -1905,7 +1893,7 @@
+       var covHtml = '';
+       if(ferr && Object.keys(cov).length === 0){
+         covHtml = '<span style="color:#f85149;font-weight:700">no data loaded</span>'
+-                + '<br><span style="font-size:10px;color:#f85149">' + ferr + '</span>';
++                + '<br><span style="font-size:10px;color:#f85149">' + _mrEscapeHtml(ferr) + '</span>';
+       } else {
+         covHtml = allTfs.map(function(k){
+           if(!fst[k]) return '';
+@@ -1913,7 +1901,7 @@
+           var bars  = cov[k]  ? cov[k]+'b'  : '0b';
+           var range = (fir[k] && las[k]) ? (' <span style="color:#6e7681">'+fir[k]+' → '+las[k]+'</span>') : '';
+           return '<span style="color:'+col+'">'
+-               + '<b>' + k + '</b>:' + bars + ' [' + fst[k] + ']'
++               + '<b>' + k + '</b>:' + bars + ' [' + _mrEscapeHtml(fst[k]) + ']'
+                + '</span>' + range;
+         }).filter(Boolean).join('<br>');
+         if(!covHtml) covHtml = '<span style="color:#f85149">no data loaded</span>';
+@@ -2272,26 +2260,27 @@
+         : ('Fetch failed: ' + (d.error_class||d.status||'unknown'));
+       msg.style.color = ok ? '#3fb950' : '#f85149';
+     }
++    var x = _mrEscapeHtml;      // A50-7: every value from outside is text, never code
+     var rows = [
+-      ['Symbol',          '<b>' + d.symbol + '</b>'],
+-      ['Source requested',d.source_requested],
+-      ['Source used',     d.source_used],
+-      ['Mode configured', d.mode_configured],
+-      ['Threshold',       '±' + d.threshold],
++      ['Symbol',          '<b>' + x(d.symbol) + '</b>'],
++      ['Source requested',x(d.source_requested)],
++      ['Source used',     x(d.source_used)],
++      ['Mode configured', x(d.mode_configured)],
++      ['Threshold',       '±' + x(d.threshold)],
+       ['Cache used',      '<span style="color:'+(d.cache_used?'#d29922':'#3fb950')+';font-weight:700">' + (d.cache_used?'YES (cached result)':'NO (live fetch)') + '</span>'],
+       ['Force live',      d.force_live ? '<span style="color:#58a6ff">YES</span>' : 'No'],
+       ['Fetch attempted', d.fetch_attempted ? 'Yes' : 'No'],
+       ['Fetch success',   '<span style="color:'+scol+';font-weight:700">' + (ok?'YES':'NO') + '</span>'],
+-      ['Article count',   d.article_count||0],
+-      ['Score',           d.score!=null ? '<b style="color:'+lcol+'">' + d.score + '</b>' : '<span style="color:#6e7681">null</span>'],
+-      ['Label',           '<span style="color:'+lcol+';font-weight:700">' + lbl + '</span>'],
+-      ['Status',          '<code>' + (d.status||'?') + '</code>'],
+-      ['Error class',     d.error_class ? '<span style="color:#f85149">' + d.error_class + '</span>' : '<span style="color:#3fb950">none</span>'],
+-      ['Error detail',    d.error ? '<span style="color:#f85149;font-size:11px">' + d.error.slice(0,200) + '</span>' : '—'],
+-      ['Item keys (debug)', d.item_keys_debug ? '<code style="font-size:11px">' + JSON.stringify(d.item_keys_debug) + '</code>' : null],
+-      ['Headlines',       d.headlines&&d.headlines.length ? '<ul style="margin:0;padding-left:16px;font-size:11px;color:#8b949e">' + d.headlines.map(function(h){return '<li>'+h+'</li>';}).join('')+'</ul>' : '—'],
+-      ['Elapsed',         (d.elapsed_s||0) + 's'],
+-      ['Tested at',       d.tested_at||'—'],
++      ['Article count',   x(d.article_count||0)],
++      ['Score',           d.score!=null ? '<b style="color:'+lcol+'">' + x(d.score) + '</b>' : '<span style="color:#6e7681">null</span>'],
++      ['Label',           '<span style="color:'+lcol+';font-weight:700">' + x(lbl) + '</span>'],
++      ['Status',          '<code>' + x(d.status||'?') + '</code>'],
++      ['Error class',     d.error_class ? '<span style="color:#f85149">' + x(d.error_class) + '</span>' : '<span style="color:#3fb950">none</span>'],
++      ['Error detail',    d.error ? '<span style="color:#f85149;font-size:11px">' + x(String(d.error).slice(0,200)) + '</span>' : '—'],
++      ['Item keys (debug)', d.item_keys_debug ? '<code style="font-size:11px">' + x(JSON.stringify(d.item_keys_debug)) + '</code>' : null],
++      ['Headlines',       d.headlines&&d.headlines.length ? '<ul style="margin:0;padding-left:16px;font-size:11px;color:#8b949e">' + d.headlines.map(function(h){return '<li>'+x(h)+'</li>';}).join('')+'</ul>' : '—'],
++      ['Elapsed',         x(d.elapsed_s||0) + 's'],
++      ['Tested at',       x(d.tested_at||'—')],
+     ];
+     body.innerHTML = '<table style="width:100%;font-size:13px;border-collapse:collapse">' +
+       rows.filter(function(r){ return r[1] !== null && r[1] !== undefined; }).map(function(r){
+@@ -3371,9 +3360,9 @@
+           var trans = (e.status_before||'') + ' \u2192 ' + (e.status_after||'');
+           return '<tr style="border-bottom:1px solid #21262d">' +
+             '<td style="padding:3px 6px;color:#8b949e">'+ts+'</td>' +
+-            '<td style="padding:3px 6px">'+e.event_type+'</td>' +
+-            '<td style="padding:3px 6px;color:#8b949e">'+e.broker_mode+'</td>' +
+-            '<td style="padding:3px 6px;color:#8b949e">'+trans+'</td></tr>';
++            '<td style="padding:3px 6px">'+_mrEscapeHtml(e.event_type)+'</td>' +
++            '<td style="padding:3px 6px;color:#8b949e">'+_mrEscapeHtml(e.broker_mode)+'</td>' +
++            '<td style="padding:3px 6px;color:#8b949e">'+_mrEscapeHtml(trans)+'</td></tr>';
+         }).join('');
+         evEl.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:11px">' +
+           '<tr style="border-bottom:1px solid #30363d"><th style="padding:3px 6px;text-align:left;color:#8b949e">ts</th>' +
+@@ -3483,8 +3472,8 @@
+       return '<tr style="border-bottom:1px solid #30363d">' +
+         '<td style="padding:4px 8px;color:#8b949e">'+r.timestamp.substring(0,16)+'</td>' +
+         '<td style="padding:4px 8px;font-weight:600">'+r.symbol+'</td>' +
+-        '<td style="padding:4px 8px;color:#da3633">'+r.rejection_reason+'</td>' +
+-        '<td style="padding:4px 8px;font-size:11px;color:#8b949e;max-width:300px;white-space:pre-wrap">'+checks+'</td>' +
++        '<td style="padding:4px 8px;color:#da3633">'+_mrEscapeHtml(r.rejection_reason)+'</td>' +
++        '<td style="padding:4px 8px;font-size:11px;color:#8b949e;max-width:300px;white-space:pre-wrap">'+_mrEscapeHtml(checks)+'</td>' +
+         '</tr>';
+     }).join('');
+     el.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:12px">' +
+@@ -3869,7 +3858,7 @@
+         msg.style.color = '#da3633';
+         var errs = (o.body && o.body.errors) ? o.body.errors : [{msg: o.body && o.body.error || 'unknown'}];
+         msg.innerHTML = 'Save rejected: <code style="font-size:11px">'+
+-          errs.map(function(e){ return (e.path||'')+': '+(e.code||'')+' '+(e.msg||''); }).join(' | ')+'</code>';
++          errs.map(function(e){ return _baEscape((e.path||'')+': '+(e.code||'')+' '+(e.msg||'')); }).join(' | ')+'</code>';
+         return;
+       }
+       msg.style.color = '#3fb950';
+@@ -4623,14 +4612,17 @@
+     data = request.get_json(silent=True) or {}
+     try:
+         updates = {
+-            'TELEGRAM_ENABLED':       'true' if data.get('enabled') else 'false',
+-            'TELEGRAM_COOLDOWN_SECS': str(int(data.get('cooldown', 14400))),
++            'TELEGRAM_ENABLED':       'true' if data.get('enabled') is True else 'false',
++            'TELEGRAM_COOLDOWN_SECS': str(data.get('cooldown', 14400)),
+         }
+-        if data.get('token', '').strip():
+-            updates['TELEGRAM_BOT_TOKEN'] = data['token'].strip()
+-        if data.get('chat_id', '').strip():
+-            updates['TELEGRAM_CHAT_ID'] = data['chat_id'].strip()
+-        _write_env(updates)
++        for field, key in (('token', 'TELEGRAM_BOT_TOKEN'), ('chat_id', 'TELEGRAM_CHAT_ID')):
++            value = str(data.get(field) or '').strip()
++            if value:
++                updates[key] = value
++        try:
++            _write_env(updates)
++        except ValueError as e:
++            return jsonify({'ok': False, 'error': str(e)}), 400
+         load_dotenv(BASE_DIR / '.env', override=True)
+         code, res = _bot_after_settings_change()
+         return jsonify(res), code
+@@ -4691,16 +4683,10 @@
+ @require_auth
+ @csrf_required
+ def save_password():
+-    data = request.get_json(silent=True) or {}
+-    pw = data.get('password', '').strip()
+-    if not pw:
+-        return jsonify({'ok': False, 'error': 'Password cannot be empty'}), 400
+-    try:
+-        _write_env({'DASHBOARD_PASSWORD': pw})
+-        load_dotenv(BASE_DIR / '.env', override=True)
+-        return jsonify({'ok': True})
+-    except Exception as e:
+-        return jsonify({'ok': False, 'error': str(e)}), 500
++    # A50-6: this used to store the new password readable and to say "ok", while
++    # the old one stayed valid as long as a hash was set. Nothing is written here.
++    return jsonify({'ok': False, 'error': 'Nothing was changed. Change the password on the server with '
++                    'tools/set_dashboard_password.py --remove-plaintext and restart the dashboard.'}), 409
+ 
+ 
+ 
+@@ -6166,7 +6152,23 @@
+     return result
+ 
+ 
++# A50-5: the only settings the dashboard may write into .env, each with its exact form. A line break,
++# a quote or ${...} in a value would otherwise set, hide or read any other setting of the bot.
++_ENV_WRITABLE = {
++    'TELEGRAM_ENABLED':       r'true|false',
++    'TELEGRAM_COOLDOWN_SECS': r'[0-9]{1,6}',
++    'TELEGRAM_BOT_TOKEN':     r'[0-9]{5,20}:[A-Za-z0-9_-]{30,100}',
++    'TELEGRAM_CHAT_ID':       r'-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31}',
++}
++
++
+ def _write_env(updates: dict):
++    import re
++    for k, v in updates.items():         # all of them before anything is written; the value is never repeated
++        if k not in _ENV_WRITABLE:
++            raise ValueError(f'{k} cannot be set here')
++        if not isinstance(v, str) or not re.fullmatch(_ENV_WRITABLE[k], v, re.ASCII):
++            raise ValueError(f'{k} does not have the expected form; nothing was saved')
+     env_path = BASE_DIR / '.env'
+     existing, lines_with_comments = {}, []
+     if env_path.exists():

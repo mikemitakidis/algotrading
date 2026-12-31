@@ -1,0 +1,59 @@
+--- a/bot/risk_authority/engine.py
++++ b/bot/risk_authority/engine.py
+@@ -58,6 +58,7 @@
+ from __future__ import annotations
+ 
+ import logging
++import math
+ import os
+ import uuid
+ from dataclasses import dataclass, field
+@@ -286,6 +287,13 @@
+     return _d0_until_active(lane)
+ 
+ 
++def _limit(value: Any) -> float:
++    """A50-1: a stored limit. Missing, not a finite number or not above 0: 0, which allows nothing."""
++    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
++        return 0.0
++    return max(0.0, float(value))
++
++
+ def policy_view_from_allocation_policy(
+     policy: dict,
+     *,
+@@ -335,12 +343,11 @@
+         for s in scopes:
+             broker_kill[s] = family_kill
+             broker_auto[s] = family_auto
+-            if isinstance(family_cap_capital, (int, float)) and family_cap_capital > 0:
+-                broker_capital_cap[s] = float(family_cap_capital)
+-            if isinstance(family_cap_positions, int) and family_cap_positions > 0:
+-                broker_open_positions_cap[s] = family_cap_positions
+-            if isinstance(family_cap_daily_loss, (int, float)) and family_cap_daily_loss > 0:
+-                broker_daily_loss_cap[s] = float(family_cap_daily_loss)
++            # A50-1: a limit of 0, or one that is missing or no number, allows
++            # nothing. It never means "no limit": the dashboard says the same.
++            broker_capital_cap[s] = _limit(family_cap_capital)
++            broker_open_positions_cap[s] = int(_limit(family_cap_positions))
++            broker_daily_loss_cap[s] = _limit(family_cap_daily_loss)
+ 
+     # M21 PR-a (BLK-4): IBKR authority from the D0 lanes. A lane kill switch
+     # kills its scope; the family kill still kills both. ibkr_paper is
+@@ -381,14 +388,10 @@
+         cap = block.get("max_single_trade_amount")
+         if isinstance(cap, (int, float)) and cap > 0:
+             single_caps.append(float(cap))
+-    single_trade_cap_usd = min(single_caps) if single_caps else 1000.0
++    single_trade_cap_usd = min(single_caps) if single_caps else 0.0      # A50-1
+ 
+     # Global capital cap from policy.global.max_auto_trading_capital.
+-    global_capital_cap = g.get("max_auto_trading_capital")
+-    if not isinstance(global_capital_cap, (int, float)) or global_capital_cap <= 0:
+-        global_capital_cap = None
+-    else:
+-        global_capital_cap = float(global_capital_cap)
++    global_capital_cap = _limit(g.get("max_auto_trading_capital"))       # A50-1
+ 
+     # Knobs M13.4A does not store today — fall back to env (or fixed default).
+     combined_exposure_cap = (

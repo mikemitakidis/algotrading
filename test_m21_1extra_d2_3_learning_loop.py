@@ -190,7 +190,7 @@ class D23HappyPathAndOutcomes(unittest.TestCase):
         self.assertEqual(r1["entry"]["state"], "SUBMITTED")
         self.assertEqual(h.submits(), 1)
         self.assertEqual(h.calls["risk"], 1)
-        self.assertEqual(h.last_risk_kw["notional_usd"], 100.0)
+        self.assertEqual(h.last_risk_kw["notional_usd"], 102.0)     # A50-3: the most the allowed drift can cost
         r2 = h.tick(15)                                   # entry fill observed
         self.assertEqual(r2["opened"], [r1["entry"]["client_ref"]])
         self.assertEqual(r2["entry_block"], "max_open_trades")
@@ -694,7 +694,14 @@ class D23MarketStateBoundary(_AlpacaCreds):
 
     def gate(self, state, now=MS_NOW, **kw):
         from bot.paper_loop_d2.risk_gate import make_risk_authority_gate
-        return make_risk_authority_gate(conn_factory=lambda: sqlite3.connect(":memory:"),
+
+        def with_limits():                       # A50-1: without stored limits M14 is not even asked
+            import test_m14_f_preflight as F
+            from bot.broker_allocation import save_policy
+            c = sqlite3.connect(":memory:")
+            save_policy(c, F._valid_policy())
+            return c
+        return make_risk_authority_gate(conn_factory=with_limits,
                                         market_state=state, clock=lambda: now, **kw)
 
     def call(self, g):
@@ -1487,7 +1494,7 @@ class D23IbkrAdapter(unittest.TestCase):
                     runtime_policy=lambda: state["policy"],
                     gateway_available=lambda h, p: state["gw"], clock=lambda: T0,
                     ack_wait_seconds=0, cancel_wait_seconds=1, close_fill_wait_seconds=1,
-                    poll_seconds=0.5)
+                    poll_seconds=0.5, market_open=lambda: (True, "market_open"))
         args.update(kw)
         return IbkrLoopBroker(**args)
 

@@ -26,7 +26,10 @@ DAY parent, GTC take-profit limit, GTC stop) — and adds:
     from ALL clients (``reqAllOpenOrders`` + ``openTrades``), completed
     orders, and executions filtered to the paper account with ``orderRef``;
   * ``lookup_order_ref`` that reports ``complete=False`` whenever any source
-    failed or the execution history may not cover the window;
+    failed or the execution history may not cover the window (A50-4: the gateway
+    lists executions only since midnight, so never across a midnight);
+  * a last look at the kill switch, the policy and the market clock when the
+    connection stands and the contract is known, right before the order (A50-3);
   * a live quote (``reqTickers``) with its market-data type and time;
   * ``flatten_owned``: closes only the trade's own quantity after proving the
     contract position equals it and no foreign order works on the contract;
@@ -45,6 +48,7 @@ needs explicit approval).
 from __future__ import annotations
 
 import math
+import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -72,6 +76,24 @@ def _default_runtime_policy() -> Tuple[bool, str]:
 def _default_gateway(host: str, port: int) -> bool:
     from bot.brokers.ibkr_broker import _gateway_available
     return _gateway_available(host, port)
+
+
+def _default_market_open() -> Tuple[bool, str]:
+    """The real market clock, asked now. Without credentials or network: not open."""
+    from bot.paper_loop_d2.risk_gate import make_market_state_provider, verify_market_open
+    return verify_market_open(make_market_state_provider(), now=datetime.now(timezone.utc))
+
+
+def _same_day_everywhere(since: datetime, now: datetime) -> bool:
+    """No midnight lies between the two moments: not in UTC, not in New York, and not in the zone
+    the gateway is said to run in (IBKR_GATEWAY_TZ). Which of them the gateway follows is not
+    measured yet, so each one counts. An unknown zone: False."""
+    from zoneinfo import ZoneInfo
+    try:
+        zones = [ZoneInfo(z) for z in ("UTC", "America/New_York", (os.environ.get("IBKR_GATEWAY_TZ") or "").strip() or "UTC")]
+    except Exception:
+        return False
+    return since <= now and all(since.astimezone(z).date() == now.astimezone(z).date() for z in zones)
 
 
 def _assert_paper(get_params: Callable[[], tuple], is_live: Callable[[], bool],
@@ -139,7 +161,8 @@ class IbkrLoopBroker:
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  ack_wait_seconds: float = 3.0, cancel_wait_seconds: float = 6.0,
                  close_fill_wait_seconds: float = 10.0, poll_seconds: float = 0.5,
-                 exec_history_hours: float = 12.0, market_data_type: int = 1):
+                 exec_history_hours: float = 12.0, market_data_type: int = 1,
+                 market_open: Callable[[], Tuple[bool, str]] = _default_market_open):
         from bot.brokers import ibkr_broker as _ib       # read-only reuse of constants/helpers
         self._get_params = get_params or _ib._get_connection_params
         self._is_live = is_live or _ib._is_live_mode
@@ -157,6 +180,7 @@ class IbkrLoopBroker:
         self._poll = poll_seconds
         self._exec_hours = exec_history_hours
         self._mdt = market_data_type
+        self._market_open = market_open
 
     # ── safety ──
     def _preflight(self, *, entry: bool) -> Optional[str]:
@@ -184,6 +208,17 @@ class IbkrLoopBroker:
             if skip:
                 return "signal_only_skipped:%s" % reason
         return None
+
+    def _last_look(self) -> Optional[str]:
+        """Right before an entry leaves. Connecting and qualifying took time."""
+        why = self._preflight(entry=True)
+        if why:
+            return why
+        try:
+            ok, reason = self._market_open()
+        except Exception as exc:
+            return "market_not_open:%s" % type(exc).__name__
+        return None if ok is True else "market_not_open:%s" % reason
 
     def _only_our_account(self, managed: Any) -> bool:
         """C02: exactly the one paper account, as the monitor's reader requires. A session
@@ -330,7 +365,8 @@ class IbkrLoopBroker:
         refs = (order_ref, flatten_ref(order_ref))
         since = datetime.fromisoformat(since_utc)
         reasons: List[str] = []
-        if self._clock() - since > timedelta(hours=self._exec_hours):
+        now = self._clock()
+        if now - since > timedelta(hours=self._exec_hours) or not _same_day_everywhere(since, now):
             reasons.append("outside_execution_history_window")
         orders: List[OrderView] = []
         fills: List[FillView] = []
@@ -407,6 +443,9 @@ class IbkrLoopBroker:
             for o in (parent, tp, sl):
                 o.orderRef = req.order_ref
                 o.account = self.account
+            why = self._last_look()
+            if why:
+                return SubmitAck(accepted=False, status=why.split(":")[0], reason=why)
             parent.orderId = ib.client.getReqId()
             tp.parentId = parent.orderId
             sl.parentId = parent.orderId
