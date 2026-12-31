@@ -438,7 +438,7 @@ class ThirdReview(Base):
         self.book.readable = False
         blind = self.book.look(ref)
         self.book.readable = True
-        for kw in (dict(operator=""), dict(operator=None), dict(reason=" "), dict(days=0), dict(seen=blind), dict(seen=dataclasses.replace(look, orders=[OrderView("1", "AAPL", "BUY", 1.0, order_ref=ref)])),
+        for kw in (dict(operator=""), dict(operator=None), dict(reason=" "), dict(days=0), dict(seen=blind), dict(seen=self.book.look("another-order")), dict(seen=dataclasses.replace(look, orders=[OrderView("1", "AAPL", "BUY", 1.0, order_ref=ref)])),
                    dict(seen=dataclasses.replace(look, fills=[FillView("x", "AAPL", "BUY", 1.0, 1.0, now.isoformat())])), dict(ended=59), dict(ended=2 * 86400), dict(sender_ended_at=now - 3600 * SEC)):
             with self.assertRaises(ValueError, msg=str(kw)):
                 self.release(ref, **kw)
