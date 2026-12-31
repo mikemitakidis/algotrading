@@ -455,6 +455,17 @@ class ThirdReview(Base):
         with self.assertRaisesRegex(ValueError, "has not found"):
             self.release(o.order_ref)                                                              # never claimed
 
+    def test_statements_of_the_caller_release_nothing(self):
+        """The program that sent the order is this one, and it is running. The caller says that it has ended, and that it is tomorrow."""
+        d, o = self.missing()
+        future = datetime.now(UTC) + timedelta(days=1)
+        with closing(self.conn()) as c:
+            try:
+                A.release(c, o.order_ref, OrderLookup(o.order_ref, True), looked_at=future, sender_ended_at=future - 3600 * SEC, operator="anybody", reason="it has ended, believe me")
+            except (TypeError, ValueError):
+                pass
+        self.assertEqual(self.waiting(), [o.order_ref])
+
     def test_the_day_is_the_day_in_new_york(self):
         d, o = self.missing()
         for hours, ok in ((1, False), (48, True)):
