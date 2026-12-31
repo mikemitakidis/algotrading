@@ -253,8 +253,8 @@ class TheLoop(unittest.TestCase):
     def test_everything_is_asked_again_after_the_slow_part(self):
         """The refresh inside the risk gate can take minutes. What was true before it must still be true after it."""
         for name, change, expect in (("kill", lambda h: setattr(h, "kill", True), "kill_switch_active_after_risk"), ("d0", lambda h: setattr(h, "d0", (False, "expired")), "d0_blocked_after_risk:expired"),
-                                     ("d1", lambda h: setattr(h, "d1", (False, "market_closed")), "d1_blocked_after_risk:market_closed"), ("price", lambda h: h.prices.update(AAA=103.0), "after_risk:entry_drift:AAA:0.0300"),
-                                     ("stop", lambda h: h.prices.update(AAA=94.0), "after_risk:price_outside_bracket:AAA")):
+                                     ("d1", lambda h: setattr(h, "d1", (False, "market_closed")), "d1_blocked_after_risk:market_closed"), ("price", lambda h: h.prices.update(AAA=103.0), "entry_drift:AAA:0.0300"),
+                                     ("stop", lambda h: h.prices.update(AAA=94.0), "price_outside_bracket:AAA")):
             h = D23.LoopHarness(self)
 
             def risk(change=change, h=h, **kw):
@@ -265,12 +265,26 @@ class TheLoop(unittest.TestCase):
             r = h.tick()
             self.assertEqual((r["entry_block"], r["entry"], h.submits(), h.orders()), (expect, None, 0, []), name)
 
+    def second_look(self, change):
+        h = D23.LoopHarness(self)
+
+        def risk(**kw):
+            change(h)
+            return True, "allow", "dec-1"
+        h.loop = h.make_loop(risk_gate=risk)
+        return h.tick()["entry_block"], h.submits()
+
     def test_only_a_real_yes_opens_a_gate(self):
         for name in ("d0", "d1"):
             for no in ("yes", 1, None):
                 h = D23.LoopHarness(self)
                 setattr(h, name, (no, "unclear"))
                 self.assertEqual((h.tick()["entry_block"], h.submits()), ("%s_blocked:unclear" % name, 0))
+                self.assertEqual(self.second_look(lambda h: setattr(h, name, (no, "unclear"))), ("%s_blocked_after_risk:unclear" % name, 0))
+            self.assertEqual(self.second_look(lambda h: setattr(h, name, None)), ("%s_error_after_risk:TypeError" % name, 0))
+        for unclear in (None, 0, "off"):
+            self.assertEqual(self.second_look(lambda h: setattr(h, "kill", unclear)), ("kill_switch_active_after_risk", 0))
+        self.assertEqual(self.second_look(lambda h: setattr(h.loop, "kill_switch_active", lambda: 1 / 0)), ("kill_switch_error_after_risk:ZeroDivisionError", 0))
 
     def test_a_quote_from_before_the_refresh_is_not_enough(self):
         from bot.paper_loop_d2.broker_port import Quote
@@ -283,7 +297,7 @@ class TheLoop(unittest.TestCase):
             return True, "allow", "dec-1"
         h.loop = h.make_loop(risk_gate=risk)
         r = h.tick()
-        self.assertEqual((r["entry_block"], h.submits()), ("after_risk:quote_stale:180s", 0))
+        self.assertEqual((r["entry_block"], h.submits()), ("quote_stale:180s", 0))
 
     def test_m14_is_asked_for_the_largest_amount_that_may_be_sent(self):
         """The price may still move inside the allowed distance. M14 must have allowed that amount."""

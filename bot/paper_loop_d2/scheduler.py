@@ -622,20 +622,21 @@ class PaperLearningLoop:
             return "entry_drift:%s:%.4f" % (cand.symbol, drift), None
         return None, float(px)
 
-    def _may_enter(self) -> Optional[str]:
-        """Kill switch, D0 and D1, asked now. None = yes. Asked twice per entry: before and after the slow part."""
+    def _changed_meanwhile(self) -> Optional[str]:
+        """A50-3: kill switch, D0 and D1 once more after the slow part. None = still allowed. The names
+        differ from those of the first look: these prove that the market's clock had said "open"."""
         try:
             if self.kill_switch_active() is not False:
-                return "kill_switch_active{}"
+                return "kill_switch_active_after_risk"
         except Exception as exc:
-            return "kill_switch_error{}:%s" % type(exc).__name__
+            return "kill_switch_error_after_risk:%s" % type(exc).__name__
         for name, gate in (("d0", self.d0_gate), ("d1", self.d1_gate)):
             try:
                 ok, why = gate()
             except Exception as exc:
-                return "%s_error{}:%s" % (name, type(exc).__name__)
+                return "%s_error_after_risk:%s" % (name, type(exc).__name__)
             if ok is not True:
-                return "%s_blocked{}:%s" % (name, why)
+                return "%s_blocked_after_risk:%s" % (name, why)
         return None
 
     def _drawdown_block(self, snap: Any) -> Optional[str]:
@@ -662,9 +663,18 @@ class PaperLearningLoop:
             return block("journal_needs_review")
         if self.journal.orders(["PENDING_SUBMIT"]):
             return block("unresolved_pending_submit")
-        why = self._may_enter()
-        if why:
-            return block(why.replace("{}", "", 1))
+        try:
+            if self.kill_switch_active() is not False:
+                return block("kill_switch_active")
+        except Exception as exc:
+            return block("kill_switch_error:%s" % type(exc).__name__)
+        for name, gate in (("d0", self.d0_gate), ("d1", self.d1_gate)):
+            try:
+                ok, why = gate()
+            except Exception as exc:
+                return block("%s_error:%s" % (name, type(exc).__name__))
+            if ok is not True:
+                return block("%s_blocked:%s" % (name, why))
         active = self.journal.orders(list(ACTIVE_STATES))
         if len(active) >= cfg.max_open_trades:
             return block("max_open_trades")
@@ -722,12 +732,12 @@ class PaperLearningLoop:
             return reject("risk_gate_error:%s" % type(exc).__name__)
         if allowed is not True:
             return reject("risk:%s" % why, decision_id, notional)
-        why = self._may_enter()
+        why = self._changed_meanwhile()
         if why:
-            return reject(why.replace("{}", "_after_risk", 1), decision_id, notional)
+            return reject(why, decision_id, notional)
         why, px = self._quote_block(cand, self._now())
         if why:
-            return reject("after_risk:%s" % why, decision_id, notional)
+            return reject(why, decision_id, notional)
         res["quote"] = px
         self._ledger_call("risk", res, cand, passed=True, reason=None, now=now, cycle_key=key,
                           decision_id=decision_id, notional_usd=notional)

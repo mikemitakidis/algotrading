@@ -151,12 +151,13 @@ class OneDay(unittest.TestCase):
 
     def test_normal_and_technical_reasons(self):
         for reason in ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift:AAA:0.0300", "price_outside_bracket:AAA", "notional_cap:9.00>5.00", "risk:risk_authority_block:drawdown_throttle_hit",
-                       "risk:risk_authority_block:spread_too_wide,global_capital_cap_exceeded"):
+                       "risk:risk_authority_block:spread_too_wide,global_capital_cap_exceeded", "drawdown_limit:0.1000"):
             self.assertEqual(judge(cycles=cycles(reason=reason))["verdict"], R.QUALIFIES, reason)
         self.assertEqual(judge(cycles=cycles(reason=None, outcome="entry_submitted"))["verdict"], R.QUALIFIES)
         for reason in ("d0_blocked:expired", "d1_blocked:closed", "kill_switch_active", "quote_delayed", "quote_stale:90s", "equity_unavailable", "broker_state_unavailable", "journal_needs_review",
                        "candidate_provider_error:X", "internal_error", "risk:risk_refresh_block:pnl_refresh_rc_1", "risk:risk_refresh_block:spread_too_wide", "risk:risk_authority_block:exposure_unknown", "risk:risk_authority_block:broker_auto_disabled",
-                       "risk:risk_authority_block:drawdown_throttle_hit,exposure_stale", "risk:risk_authority_block:unspecified", "risk:risk_authority_error:X", "risk:", "risk_gate_error:X", "never seen before", "", None):
+                       "risk:risk_authority_block:drawdown_throttle_hit,exposure_stale", "risk:risk_authority_block:unspecified", "risk:risk_authority_error:X", "risk:", "risk_gate_error:X", "never seen before", "", None,
+                       "drawdown_unknown:currency", "kill_switch_active_after_risk", "d1_blocked_after_risk:market_closed", "risk:risk_limits_not_set:ibkr.max_daily_loss", "risk:market_state_block_after_refresh:market_session_ended"):
             c = cycles()
             for k in range(3):
                 c[k] = dict(c[k], reason=reason)
@@ -177,6 +178,13 @@ class OneDay(unittest.TestCase):
             "duplicate_or_symbol_busy", "equity_below_minimum", "equity_unavailable", "journal_needs_review", "kill_switch_active",
             "kill_switch_error", "ledger_audit_unavailable", "maintenance_incomplete", "risk", "risk_gate_error", "submit_outcome_unknown",
             "unattributed_open_orders", "unresolved_pending_submit"])
+        returned = {}                                                             # A50: reasons that two helpers hand to block() or reject()
+        for f in ast.walk(ast.parse((REPO / "bot/paper_loop_d2/scheduler.py").read_text())):
+            if isinstance(f, ast.FunctionDef) and f.name in ("_drawdown_block", "_changed_meanwhile"):
+                returned[f.name] = {c.value.split(":")[0] for x in ast.walk(f) if isinstance(x, ast.Return) and x.value is not None for c in ast.walk(x.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+        self.assertEqual(returned, {"_drawdown_block": {"drawdown_unknown", "drawdown_limit"}, "_changed_meanwhile": {"kill_switch_active_after_risk", "kill_switch_error_after_risk", "%s_error_after_risk", "%s_blocked_after_risk"}})
+        self.assertEqual({x for v in returned.values() for x in v if x in R.NORMAL}, {"drawdown_limit"})
+        self.assertFalse({x for v in returned.values() for x in v} & set(R.BEFORE_THE_CLOCK))      # each of them comes after the exchange's clock
         self.assertIn('"entry_drift:%s:%.4f"', (REPO / "bot/paper_loop_d2/scheduler.py").read_text())
         from bot.risk_authority.engine import REASON_CODES
         self.assertLessEqual(set(R.RISK_LIMITS), set(REASON_CODES))

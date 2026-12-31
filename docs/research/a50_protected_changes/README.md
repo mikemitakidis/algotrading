@@ -19,6 +19,7 @@ Base: #50 at `2b8b31a8b149c218b66dfc43532894518d70de72`. Nothing here has run on
 - A crash shortly before the end of the day ends in a review by the operator the next morning.
 - M14 is asked for 2 percent more than the price of the moment, so the cap on one trade acts 2 percent earlier.
 - One entry asks the market clock five times.
+- **For the day rule (#49):** a day on which the loop's own drawdown limit stops new entries counts as a normal day, like M14's drawdown limit. Everything else that is new counts as technical. This is a proposal and belongs to the decisions about #49.
 
 **Open**
 - **M14's own drawdown gate still does not work.** `tools/ingest_exposure_state.py` passes no reader for the account's equity (known as R2-3). **New:** M14 also keeps the peak per day only (`ingest_exposure.py`, `_read_existing_row`): even with a reader it would forget the peak at every midnight in UTC. Protected files; its own proposal. Until then only the loop's own limit protects, and only the loop.

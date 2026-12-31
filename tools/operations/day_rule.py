@@ -45,7 +45,8 @@ from tools.operations.result_plan import FINAL, Plan, answer_once, as_dict, eval
 NY = ZoneInfo("America/New_York")
 QUALIFIES, FAILS, UNKNOWN = "QUALIFIES", "DOES NOT QUALIFY", "UNKNOWN"
 # Results of a scan that worked. Everything else is technical, also a reason this rule has never seen.
-NORMAL = ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift", "price_outside_bracket", "notional_cap")
+# "drawdown_limit" is the loop's own limit (A50-2): normal like M14's "drawdown_throttle_hit". "drawdown_unknown" is technical.
+NORMAL = ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift", "price_outside_bracket", "notional_cap", "drawdown_limit")
 # The loop checks these before it asks the exchange's clock ("d1"). Any other reason proves that the clock said "open".
 BEFORE_THE_CLOCK = ("maintenance_incomplete", "journal_needs_review", "unresolved_pending_submit", "kill_switch_active", "kill_switch_error", "d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error")
 # M14 said no because a limit was reached: also a normal result. Any other answer of M14 (unknown, old, switched off) is technical.
