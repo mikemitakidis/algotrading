@@ -114,7 +114,9 @@ class Correction(unittest.TestCase):
         # Places outside the app become folders of this test; the process table is not this test's subject.
         c = CHECK.read_text().replace('app="/opt/algo-trader"', "app=%r" % str(self.app))
         for a, b in (('"/opt", (app,)', "%r, (app,)" % str(self.d / "opt")), ('"/root", ()', "%r, ()" % str(self.d / "root")),
-                     ('"/home", ()', "%r, ()" % str(self.d / "home")), ("proc=\"/proc\"", "proc=%r" % str(self.d / "proc"))):
+                     ('"/home", ()', "%r, ()" % str(self.d / "home")), ("proc=\"/proc\"", "proc=%r" % str(self.d / "proc")),
+                     # The machine that runs the test has its own units and cron folders, and a user without rights cannot read all of them.
+                     *(('"%s", ()' % x, "%r, ()" % str(self.d / x[1:])) for x in ("/etc/systemd", "/etc/cron.d", "/etc/cron.daily", "/etc/crontab", "/var/spool/cron", "/usr/local/bin"))):
             self.assertIn(a, c)
             c = c.replace(a, b)
         (self.d / "proc").mkdir()
@@ -226,6 +228,16 @@ class Correction(unittest.TestCase):
             self.assertIn(l + "\n", out)
         self.assertIn("exact offline rollback possible: yes", out)
         self.assertEqual(len(re.findall("^  - ", out, re.M)), 2, out)
+
+    def test_the_machine_that_runs_the_test_does_not_matter(self):
+        """GitHub's machine has a cron folder that a user without rights cannot read. The report must not depend on it."""
+        text = (self.run_dir / "a2_dependency_check.py").read_text()
+        self.assertEqual(re.findall(r'\("[^"]+", "(/[^"]*)", \(', text), [])
+        (self.d / "var/spool/cron").mkdir(parents=True)
+        (self.d / "var/spool/cron/root").write_text("0 1 * * * /usr/bin/python3 -c 'import pandas_ta'\n")
+        out = self.check()[1]
+        self.assertIn("  user cron tables           files read 1, unreadable 0, mentions: tracked 0, other 1", out)
+        self.assertIn("REMOVAL SUPPORTED BY THIS EVIDENCE: NO", out)
 
     def test_every_kind_of_use_blocks_the_removal(self):
         (self.d / "opt/tool").mkdir(parents=True)
