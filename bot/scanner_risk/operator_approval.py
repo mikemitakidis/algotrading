@@ -1,6 +1,6 @@
 """Proof that the OPERATOR approved exactly this step, once. Verified offline with his signature.
 
-Used by ``admission.release``. The same file as docs/runbooks/paper/operator_approval.py of pull request #55, except for this line.
+Used by ``admission.release``. The same file as docs/runbooks/paper/operator_approval.py of pull request #55, except for this paragraph and the base class of NotApproved.
 
 Why not a GitHub comment: the operator and both assistants write under the same GitHub account. A comment therefore shows what was
 recorded, not who approved it. An address of a comment shows even less.
