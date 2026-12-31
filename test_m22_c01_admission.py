@@ -418,6 +418,34 @@ class Recovery(Base):
                     self.assertEqual((again.state, len(self.book.placed)), ("handed_over", 1))
 
 
+class ThirdReview(Recovery):
+    """Two findings of the independent review of 31 December."""
+
+    def test_room_is_not_given_away_before_a_late_order_arrives(self):
+        """The first order breaks off and is not to be seen after 61 seconds. A second one takes the room. Then the first turns up."""
+        self.limits()
+        d, first = self.ready()
+        self.crash(d, first, "before")
+        self.resolve(first.order_ref, 61)
+        d, second = self.ready("MSFT")
+        self.send(d, second)
+        self.book.placed.append(first.order_ref)                                                   # late, but it is there
+        self.resolve(first.order_ref, 90)
+        at_stake = sum(o.quantity * 100.0 for o in (first, second) if o.order_ref in self.book.placed)
+        self.assertLessEqual(at_stake, 1500.0)
+
+    def test_shares_that_were_there_before_prove_nothing(self):
+        """Ten shares are in the account already. The order buys ten more, but the reading still shows the old ten."""
+        self.account(("AAPL", "long", 10))
+        d, o = self.ready()
+        self.send(d, o)
+        self.book.fill(o.order_ref, "BUY", 10, datetime.now(UTC) - 10 * SEC)
+        self.resolve(o.order_ref)
+        self.account(("AAPL", "long", 10))
+        self.assertFalse(self.settle(o.order_ref))
+        self.assertEqual(self.waiting(), [o.order_ref])
+
+
 class Random(Base):
     def test_whatever_happens_no_order_is_sent_twice_and_no_limit_is_broken(self):
         """Orders, crashes, blind and clear looks, fills, exits and account readings in random order. The broker keeps the truth."""
