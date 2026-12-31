@@ -1,0 +1,72 @@
+# INACTIVE EXAMPLE: not in .github/workflows, so GitHub never runs it. Switching it on needs the operator's explicit approval (E09).
+#
+# Purpose: run the complete test suite of every open M21/M22 branch once, on GitHub's own machines, so that the result does
+# not come from the author's computer. Read-only, no secrets, no deployment, nothing is stored or published except the log.
+# It is meant for ONE run in the draft PR of the branch ci/independent-suite. That PR is closed afterwards and never merged.
+name: independent-suite
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/independent-suite.yml"]      # only a change of this file starts it, so no other PR ever does
+permissions:
+  contents: read
+concurrency:
+  group: independent-suite
+  cancel-in-progress: true
+jobs:
+  suite:
+    name: ${{ matrix.head.name }}
+    if: github.run_attempt == 1                              # no second try without a new decision; a skipped job is not a pass
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        head:
+          - {name: "PR 34 roadmap", modules: 130, sha: 76179faa4d1406c0f454a01033754efc8a5a8be6}
+          - {name: "PR 36 M14 domains", modules: 136, sha: dc39c2e6598af141dd034b415644dd0305c5fc03}
+          - {name: "PR 37 paper P&L", modules: 137, sha: 2b51d66d860e8ff4824f77fda5a3df4487c4e23d}
+          - {name: "PR 38 fresh risk data", modules: 138, sha: f09543b7d2d0c32539db7e933b12799cb7f2e7cf}
+          - {name: "PR 39 services", modules: 139, sha: b3207fdc9fadd38bcb94aa64d9751b34a23e98cb}
+          - {name: "PR 40 dashboard", modules: 140, sha: 5f23352e7bd3fffc6747acc3b630b4f581d8b5b5}
+          - {name: "PR 41 end to end", modules: 142, sha: 187e787b90fda7c44203cf56943d232446c0ce3c}
+          - {name: "PR 42 monitoring", modules: 143, sha: a8a53fe3887313543e88b6654d04db3899f40c84}
+          - {name: "PR 44 server steps", modules: 131, sha: 2e4082ec62f3f5e85f0d011e1e2790bd59425128}
+          - {name: "PR 45 paper and live apart", modules: 144, sha: 08bb84408c1c81838e68e012cf9b7df8fc666eb2}
+          - {name: "PR 46 historical plan", modules: 136, sha: 31ebed8b1603ef3127546afc901b88047dd73d62}
+          - {name: "PR 47 backups", modules: 144, sha: 2e7212df1e1b3c185bd95167bf641a93bee6a661}
+          - {name: "PR 49 day rule", modules: 145, sha: 6e5e3baebc46abd2df4d6e0966a466a14c059724}
+          - {name: "PR 51 historical prices", modules: 138, sha: b987e7cecf643d9f066dee3f7defdc00baeb0858}
+          - {name: "PR 53 portfolio exposure", modules: 136, sha: 2088bc723b062fe1b33d2ab791394db860673117}
+          - {name: "PR 54 scanner risk gate", modules: 146, sha: 6a78e505e4c47f3f766384c277a976eb82a1a86b}
+          - {name: "PR 55 M14 short proposal", modules: 137, sha: da30c59afe1cb5f8cd6f3f649ecb2940395fd6ca}
+          - {name: "ALL TOGETHER", modules: 150, sha: 2b8b31a8b149c218b66dfc43532894518d70de72}
+    env: {OMP_NUM_THREADS: "1"}      # no other setting: an empty value is not the same as no value
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10          # v6.0.3
+        with:
+          ref: ${{ matrix.head.sha }}
+          fetch-depth: 0                       # the tests compare with older commits
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1      # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Install exactly what requirements.txt asks for
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+      - name: Complete isolated suite
+        env:
+          WANT: ${{ matrix.head.sha }}
+          MODULES: ${{ matrix.head.modules }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$WANT"
+          test -z "$(git status --porcelain)"
+          python --version; python -m pip freeze
+          df -h /tmp; test "$(df --output=avail -BG /tmp | tail -n 1 | tr -dc 0-9)" -ge 8        # some programs refuse to work with little free disk
+          env | cut -d= -f1 | grep -E '^(IBKR|ETORO|RISK|BROKER|ALPACA|TELEGRAM|DASHBOARD|SCANNER)' && { echo "a setting of the bot is present"; exit 1; }
+          python _test_isolation.py --all 2>&1 | tee "$RUNNER_TEMP/suite.txt" || echo "the suite reports failures"
+          line=$(grep '^ISOLATED_RUN ' "$RUNNER_TEMP/suite.txt" | tail -n 1)
+          echo "$WANT $line" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$line" =~ ^ISOLATED_RUN\ modules="$MODULES"\ failed=0\ no_tests=1\ *$ ]]
