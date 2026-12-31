@@ -118,6 +118,27 @@ class Program(unittest.TestCase):
             got, out, n = self.main(both(), env)
             self.assertEqual((got, n, "REFUSED" in out), (2, 0, True))
 
+    def whole(self, orders=(), rows_=()):
+        """The program as it is started, with the broker library replaced: nothing of the check itself is replaced."""
+        import ib_insync
+        ib = unittest.mock.Mock(spec=ib_insync.IB)
+        ib.managedAccounts.return_value, ib.reqAllOpenOrders.return_value, ib.isConnected.return_value = [ACC], list(orders), True
+        out = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {C.APPROVAL: "https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-999999999999"}), contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(R, "_read_portfolio_via_ib", side_effect=lambda **k: both(*rows_)), unittest.mock.patch.object(R, "_default_health_checker", return_value=GOOD), \
+                unittest.mock.patch.object(ib_insync, "IB", return_value=ib), unittest.mock.patch.object(C, "APP", str(REPO)), unittest.mock.patch("sys.path", list(__import__("sys").path)):
+            return C.main(), out.getvalue()
+
+    def test_the_address_of_a_comment_that_does_not_exist_is_no_approval(self):
+        self.assertNotEqual(self.whole()[0], 0)
+
+    def test_an_order_that_could_open_a_short_is_noticed(self):
+        """No position, but an order to sell ten shares is waiting: a short position as soon as it is filled."""
+        order = N(contract=N(conId=1, symbol="S1"), order=N(permId=7, orderId=3, action="SELL", totalQuantity=10.0, orderType="LMT", account=ACC), orderStatus=N(status="Submitted", filled=0.0, remaining=10.0, permId=7))
+        code, out = self.whole([order])
+        self.assertRegex(out, "(?i)order")
+        self.assertNotEqual(code, 0)
+
     def test_nothing_private_is_printed(self):
         for raw in (both(row(765432, -123.0, symbol="SECRET")), both(portfolio_items=[row(765432, 123.0, symbol="SECRET")], position_records=[]), both(row(765432, 123.0, symbol="SECRET"), row(2, 1.0, account="U9"))):
             out = self.main(raw)[1]
