@@ -13,8 +13,10 @@ the broker's side must ``claim`` it with the order that it is really about to se
 NOT send: it may already be at the broker. ``admission.resolve`` finds out, by looking for the reference.
 A permission lives 30 seconds. Any error refuses. Rows are never changed or deleted.
 
-A claim says "may be sent once", not "was sent". Its room stays reserved until the broker's answer proves that the order never
-arrived, was rejected, is closed again, or is counted as a position. An order that was claimed and never sent is over: a new one
+A claim says "may be sent once", not "was sent". Its room stays reserved until it is PROVEN that the order was cancelled without
+a fill, is closed again, or is counted by M14 as a position. **Not being seen at the broker is no such proof, however long it
+lasts**: a late order would then meet room that somebody else has taken. Only the operator can release a missing order
+(``admission.release``). If it turns up even then, every new claim is refused until its end is proven. An order that was claimed and never sent is over: a new one
 needs a new reference and a new decision. The tables are created only by ``create`` (a deployment step with its own approval).
 """
 from __future__ import annotations
@@ -31,7 +33,7 @@ from typing import Any, Dict, List, Optional
 from bot.broker_allocation import POLICY_KEY, load_policy
 from bot.risk_authority.authority import Authority
 from bot.risk_authority.engine import RiskContext, TradeRequest, decide, policy_view_from_allocation_policy
-from bot.risk_authority.snapshot import RiskSnapshot, _build_global_view, assemble_snapshot
+from bot.risk_authority.snapshot import RiskSnapshot, ScopeView, _build_global_view, assemble_snapshot
 from bot.scanner_risk import governor_store
 
 ACTOR = "scanner"
@@ -58,12 +60,15 @@ CREATE TABLE IF NOT EXISTS risk_order_claims (
   symbol TEXT NOT NULL,
   side TEXT NOT NULL CHECK (side IN ('long','short')),
   quantity INTEGER NOT NULL CHECK (quantity >= 1),
-  amount_usd REAL NOT NULL CHECK (amount_usd > 0)
+  amount_usd REAL NOT NULL CHECK (amount_usd > 0),
+  contract TEXT NOT NULL,
+  before_qty REAL,
+  before_read_at TEXT
 );
 CREATE TABLE IF NOT EXISTS risk_order_events (
   n INTEGER PRIMARY KEY AUTOINCREMENT,
   order_ref TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('arrived','not_arrived','rejected','counted','closed')),
+  kind TEXT NOT NULL CHECK (kind IN ('arrived','missing','released','rejected','counted','closed')),
   evidence TEXT NOT NULL,
   at_utc TEXT NOT NULL
 );
@@ -71,7 +76,7 @@ CREATE TABLE IF NOT EXISTS risk_order_events (
               for t in ("risk_order_permits", "risk_order_claims", "risk_order_events") for a in ("UPDATE", "DELETE"))
 
 
-SETTLED = ("not_arrived", "rejected", "counted", "closed")      # the last event decides: an order that turns up later is open again
+SETTLED = ("released", "rejected", "counted", "closed")         # the last event decides: an order that turns up later is open again
 
 
 class PermitError(ValueError):
@@ -158,10 +163,27 @@ class Claim:
 
 def unsettled(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     """Every claimed order whose end is not proven, of all brokers."""
-    rows = conn.execute("SELECT c.order_ref, c.broker_scope, c.symbol, c.side, c.quantity, c.amount_usd, c.claimed_at_utc,"
+    rows = conn.execute("SELECT c.order_ref, c.broker_scope, c.symbol, c.side, c.quantity, c.amount_usd, c.claimed_at_utc, c.contract,"
                         " (SELECT kind FROM risk_order_events e WHERE e.order_ref=c.order_ref ORDER BY n DESC LIMIT 1) FROM risk_order_claims c ORDER BY c.claimed_at_utc, c.order_ref").fetchall()
-    names = ("order_ref", "scope", "symbol", "side", "quantity", "amount_usd", "claimed_at_utc", "last")
+    names = ("order_ref", "scope", "symbol", "side", "quantity", "amount_usd", "claimed_at_utc", "contract", "last")
     return [d for d in (dict(zip(names, r)) for r in rows) if d["last"] not in SETTLED]
+
+
+def number_of(contract: str) -> int:
+    return int(contract.split(":")[1])
+
+
+def turned_up(conn: sqlite3.Connection) -> List[str]:
+    """Orders that arrived after the operator had released their room, and whose end is not proven yet."""
+    released = {r[0] for r in conn.execute("SELECT DISTINCT order_ref FROM risk_order_events WHERE kind='released'")}
+    return [o["order_ref"] for o in unsettled(conn) if o["order_ref"] in released]
+
+
+def held(view: ScopeView, contract: str) -> Optional[float]:
+    """Signed quantity of exactly this contract in M14's reading. None = not known: one position without its number could be this one."""
+    if not view.is_exposure_known() or view.exposure_fetched_at_utc is None or any(type(p.get("instrument_id")) is not int for p in view.positions):
+        return None
+    return float(sum(p["qty"] if p["side"] == "long" else -p["qty"] for p in view.positions if p["instrument_id"] == number_of(contract)))
 
 
 def with_reservations(snap: RiskSnapshot, orders: List[Dict[str, Any]]) -> RiskSnapshot:
@@ -170,7 +192,7 @@ def with_reservations(snap: RiskSnapshot, orders: List[Dict[str, Any]]) -> RiskS
     for o in orders:
         v = scopes[o["scope"]]
         scopes[o["scope"]] = replace(v, open_positions=v.open_positions + 1, capital_deployed=v.capital_deployed + o["amount_usd"],
-                                     positions=(*v.positions, dict(symbol=o["symbol"], side=o["side"], qty=float(o["quantity"]), exposure_usd=o["amount_usd"], instrument_id=None)))
+                                     positions=(*v.positions, dict(symbol=o["symbol"], side=o["side"], qty=float(o["quantity"]), exposure_usd=o["amount_usd"], instrument_id=number_of(o["contract"]))))
     return replace(snap, scopes=scopes, global_view=_build_global_view(scopes))
 
 
@@ -218,15 +240,19 @@ def _claim(conn: sqlite3.Connection, decision_id: str, order: Order, claimed_by:
     state, _, unusable = governor_store.read(conn, order.scope)
     if unusable or state.authority < Authority.from_string(permit[3]):
         return Claim(False, "authority_lowered_since_the_decision")
+    if turned_up(conn):
+        return Claim(False, "an_order_turned_up_after_its_room_was_released")
+    snap = assemble_snapshot(conn)
     # The market was proven open and the quote fresh for this decision, at most 30 seconds ago; both are not asked again.
     ask = RiskContext(broker_scope=order.scope, requested_action="trade_open", current_authority=state.authority, market_open=True)
-    full = decide(ask, with_reservations(assemble_snapshot(conn), unsettled(conn)), TradeRequest(symbol=order.symbol, amount_usd=r["amount_usd"], side=order.side, sl=order.stop, tp=order.target),
+    full = decide(ask, with_reservations(snap, unsettled(conn)), TradeRequest(symbol=order.symbol, amount_usd=r["amount_usd"], side=order.side, sl=order.stop, tp=order.target),
                   policy=policy_view_from_allocation_policy(load_policy(conn)))
     if full.result != "allow":
         return Claim(False, "no_room_with_the_orders_on_their_way:%s" % ",".join(full.reason_codes))
-    conn.execute("INSERT INTO risk_order_claims VALUES (?,?,?,?,?,?,?,?,?,?)", (decision_id, order.order_ref, order.digest(), claimed_by, now.astimezone(timezone.utc).isoformat(), order.scope, order.symbol,
-                                                                               order.side, order.quantity, float(r["amount_usd"])))
+    before = snap.scopes[order.scope]                               # what the account held of this contract before the order, for ``admission.settle``
+    conn.execute("INSERT INTO risk_order_claims VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (decision_id, order.order_ref, order.digest(), claimed_by, now.astimezone(timezone.utc).isoformat(), order.scope, order.symbol,
+                                                                               order.side, order.quantity, float(r["amount_usd"]), order.contract, held(before, order.contract), before.exposure_fetched_at_utc))
     return Claim(True, "claimed")
 
 
-__all__ = ["Claim", "Order", "PermitError", "SETTLED", "claim", "create", "grant", "order_from", "order_quantity", "policy_digest", "unsettled", "with_reservations"]
+__all__ = ["Claim", "Order", "PermitError", "SETTLED", "claim", "create", "grant", "held", "number_of", "order_from", "order_quantity", "policy_digest", "turned_up", "unsettled", "with_reservations"]

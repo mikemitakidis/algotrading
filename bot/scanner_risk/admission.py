@@ -3,13 +3,18 @@
 ``send_once``  compares the legs that would really be sent with the approved order, claims it, and hands it over ONE time. Whatever
                goes wrong after the claim, it never tries again: the state is then "unknown", and only the broker can tell.
 ``resolve``    writes down what the broker shows for one reference. It sends nothing and allows nothing to be sent.
-      found                          -> arrived; its room stays reserved
-      entry dead and nothing filled  -> rejected; the room is free
-      bought and sold again in full  -> closed; the room is free
-      not found                      -> not arrived, but only if EVERY source of the broker could be read and enough time has passed
-      not found, a source missing    -> nothing is known, nothing changes
+      found                              -> arrived; its room stays reserved
+      entry cancelled, nothing filled    -> rejected; the room is free
+      bought and sold again in full      -> closed; the room is free
+      not found by a complete look       -> missing; **its room stays reserved**. No waiting time proves that it will not arrive
+      not found, a source missing        -> nothing is known, nothing changes
   An order that turns up after all is open again.
-``settle``     when a later reading of the account contains the position, M14 counts it itself and the reservation ends.
+``release``    the operator gives the room of a missing order back: with a name and a reason, on a later day, after the session that
+               sent it has ended, and after one more complete look. If the order turns up even then, every new claim is refused.
+``settle``     ends a reservation because M14 counts the position itself. Shares that were there before prove nothing. So the
+               quantity of exactly this contract before the order, plus EVERY execution in it since, must be exactly what M14's
+               later reading shows, and the executions of this order must be among them.
+               **The IBKR reader does not deliver the contract number yet. Until then a reservation ends only by ``closed``.**
 Broker, clock and connection are handed in. This module knows no broker library.
 """
 from __future__ import annotations
@@ -20,14 +25,17 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
-from bot.paper_loop_d2.broker_port import DEAD_STATUSES, OrderLookup
+from bot.paper_loop_d2.broker_port import FillView, OrderLookup
 from bot.risk_authority.snapshot import assemble_snapshot
 from bot.scanner_risk import permits
 
 SEND_WITHIN_SEC = 10.0                   # a process that stood still after its claim must not wake up and send
-NOT_ARRIVED_AFTER_SEC = 60.0             # an order on its way is not "missing"; far more than SEND_WITHIN_SEC
-COUNTED_AFTER_SEC = 5.0                  # the reading of the account must be that much younger than the last fill
+MISSING_AFTER_SEC = 60.0                 # before that, "not found" is not even worth a note
+CLEAR_OF_READING_SEC = 5.0               # an execution so close to a reading of the account could be in it or not
+CANCELLED = ("Cancelled", "ApiCancelled")        # "Inactive" can become active again: it proves no end
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 @dataclass(frozen=True)
@@ -59,7 +67,7 @@ def differences(order: permits.Order, legs: Legs, *, account: str) -> List[str]:
     way, back = ("BUY", "SELL") if order.side == "long" else ("SELL", "BUY")
     parent = getattr(legs.entry, "orderId", 0)
     same = dict(totalQuantity=order.quantity, account=account, orderRef=order.order_ref)
-    want = (("contract", legs.contract, dict(secType="STK", conId=int(order.contract.split(":")[1]), symbol=order.symbol, currency="USD"), ("exchange", "primaryExchange", "localSymbol", "tradingClass")),
+    want = (("contract", legs.contract, dict(secType="STK", conId=permits.number_of(order.contract), symbol=order.symbol, currency="USD"), ("exchange", "primaryExchange", "localSymbol", "tradingClass")),
             ("entry", legs.entry, dict(same, action=way, orderType="MKT", tif="DAY", transmit=False), ("orderId",)),
             ("target", legs.target, dict(same, action=back, orderType="LMT", tif="GTC", transmit=False, lmtPrice=order.target, parentId=parent), ("orderId",)),
             ("stop", legs.stop, dict(same, action=back, orderType="STP", tif="GTC", auxPrice=order.stop, parentId=parent), ("orderId",)))
@@ -104,8 +112,8 @@ def send_once(conn: sqlite3.Connection, decision_id: str, order: permits.Order, 
 
 
 def _claimed(conn: sqlite3.Connection, order_ref: str) -> Optional[Dict[str, Any]]:
-    row = conn.execute("SELECT broker_scope, symbol, side, quantity, claimed_at_utc FROM risk_order_claims WHERE order_ref=?", (order_ref,)).fetchone()
-    return None if row is None else dict(zip(("scope", "symbol", "side", "quantity", "claimed_at_utc"), row))
+    row = conn.execute("SELECT broker_scope, symbol, side, quantity, claimed_at_utc, contract, before_qty, before_read_at FROM risk_order_claims WHERE order_ref=?", (order_ref,)).fetchone()
+    return None if row is None else dict(zip(("scope", "symbol", "side", "quantity", "claimed_at_utc", "contract", "before_qty", "before_read_at"), row))
 
 
 def _last(conn: sqlite3.Connection, order_ref: str) -> Optional[str]:
@@ -119,6 +127,13 @@ def _note(conn: sqlite3.Connection, order_ref: str, kind: str, evidence: Dict[st
     return kind
 
 
+def _time(t: Any) -> datetime:
+    out = datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+    if out.tzinfo is None:
+        raise ValueError("a time without zone")
+    return out
+
+
 def _judge(c: Dict[str, Any], seen: OrderLookup, looked_at: datetime) -> Tuple[Optional[str], Dict[str, Any]]:
     way = "BUY" if c["side"] == "long" else "SELL"
     bought = sum(f.qty for f in seen.fills if f.side == way)
@@ -126,14 +141,14 @@ def _judge(c: Dict[str, Any], seen: OrderLookup, looked_at: datetime) -> Tuple[O
     entry = [o for o in seen.orders if o.side == way]
     proof = dict(orders=len(seen.orders), entry_status=sorted({str(o.status) for o in entry}), filled=bought, filled_back=sold, complete=seen.complete)
     if not seen.orders and not seen.fills:
-        waited = (looked_at - datetime.fromisoformat(c["claimed_at_utc"])).total_seconds()
-        return ("not_arrived" if seen.complete is True and waited >= NOT_ARRIVED_AFTER_SEC else None), dict(proof, waited_sec=waited)
-    if seen.complete is True and entry and all(o.status in DEAD_STATUSES for o in entry):
-        if not bought and not sold:
-            return "rejected", proof
-        if bought == sold:
-            return "closed", proof
-    if seen.complete is True and bought == sold == c["quantity"]:
+        waited = (looked_at - _time(c["claimed_at_utc"])).total_seconds()
+        return ("missing" if seen.complete is True and waited >= MISSING_AFTER_SEC else None), dict(proof, waited_sec=waited)
+    number = str(permits.number_of(c["contract"]))
+    if seen.complete is not True or any(str(x.con_id) != number for x in (*entry, *seen.fills)):
+        return "arrived", proof             # something is there. Its end is proven only by a complete look at exactly this contract
+    if entry and all(o.status in CANCELLED for o in entry) and bought == sold:
+        return ("closed" if bought else "rejected"), proof
+    if bought == sold == c["quantity"]:
         return "closed", proof
     return "arrived", proof
 
@@ -154,36 +169,80 @@ def resolve(conn: sqlite3.Connection, order_ref: str, seen: OrderLookup, *, look
         if c is None:
             raise ValueError("this reference was never claimed")
         kind, proof = _judge(c, seen, looked_at)
-        if kind is None:
-            return _last(conn, order_ref) or "unknown"
-        if kind == "arrived" and _last(conn, order_ref) == "counted":
-            return "counted"                # M14 sees the position itself
+        last = _last(conn, order_ref)
+        if kind is None or kind == "missing" and last not in (None, "missing"):
+            return last or "unknown"        # not being seen (any more) changes nothing that was known or decided before
+        if kind == "arrived" and (last == "counted" or last in ("closed", "rejected") and seen.complete is not True):
+            return last                     # M14 sees the position itself; and half a look does not undo a proven end
         return _note(conn, order_ref, kind, proof, looked_at)
 
 
-def settle(conn: sqlite3.Connection, order_ref: str, seen: OrderLookup, *, now: datetime) -> bool:
-    """End the reservation once M14's own reading of the account, taken after the last fill, holds the whole position."""
+def release(conn: sqlite3.Connection, order_ref: str, seen: OrderLookup, *, looked_at: datetime, sender_ended_at: datetime, operator: str, reason: str) -> str:
+    """Give the room of a missing order back. ``sender_ended_at``: when the program AND the gateway session that could have sent it had both ended."""
     _check(conn, order_ref, seen)
+    if not all(isinstance(t, str) and t.strip() for t in (operator, reason)):
+        raise ValueError("a release needs a name and a reason")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         c = _claimed(conn, order_ref)
-        if c is None or _last(conn, order_ref) != "arrived":
+        if c is None or _last(conn, order_ref) != "missing":
+            raise ValueError("only an order that a complete look has not found can be released")
+        if seen.complete is not True or seen.orders or seen.fills:
+            raise ValueError("the last look before the release must be complete and find nothing")
+        claimed_at = _time(c["claimed_at_utc"])
+        if not claimed_at < sender_ended_at <= looked_at - timedelta(seconds=MISSING_AFTER_SEC) or looked_at.astimezone(NEW_YORK).date() <= claimed_at.astimezone(NEW_YORK).date():
+            raise ValueError("the sender must have ended before the look, and the look must be on a later day in New York")
+        return _note(conn, order_ref, "released", dict(operator=operator, reason=reason, sender_ended_at=sender_ended_at.isoformat(), complete=True), looked_at)
+
+
+@dataclass(frozen=True)
+class Executions:
+    """EVERY purchase and sale in one contract of one account between two moments, by whomever. ``complete``: the broker's list covers all of it."""
+    scope: str
+    contract: str
+    since: datetime
+    until: datetime
+    complete: bool
+    fills: Tuple[FillView, ...]
+
+
+def settle(conn: sqlite3.Connection, order_ref: str, trades: Executions, *, now: datetime) -> bool:
+    """End the reservation if the account proves that M14 now counts these very shares. Every doubt keeps it."""
+    if not isinstance(trades, Executions):
+        raise ValueError("the executions of the contract are needed")
+    if conn.in_transaction:
+        raise ValueError("inside another transaction")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        c = _claimed(conn, order_ref)
+        if c is None or _last(conn, order_ref) != "arrived" or c["before_qty"] is None or c["before_read_at"] is None:
             return False
-        way = "BUY" if c["side"] == "long" else "SELL"
-        if seen.complete is not True or sum(f.qty for f in seen.fills if f.side == way) != c["quantity"] or any(f.side != way for f in seen.fills):
-            return False                    # not filled completely, or already being closed: the reservation stays
         v = assemble_snapshot(conn).scopes[c["scope"]]
-        if not v.is_exposure_known() or v.exposure_fetched_at_utc is None:
+        after = permits.held(v, c["contract"])
+        if after is None or trades.complete is not True or (trades.scope, trades.contract) != (c["scope"], c["contract"]):
             return False
-        read_at, last_fill = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (v.exposure_fetched_at_utc, max(f.time_utc for f in seen.fills)))
-        if read_at < last_fill + timedelta(seconds=COUNTED_AFTER_SEC):
+        first, last, clear = _time(c["before_read_at"]), _time(v.exposure_fetched_at_utc), timedelta(seconds=CLEAR_OF_READING_SEC)
+        if not trades.since <= first < last <= trades.until or last > now + clear:
             return False
-        here = sum(p["qty"] for p in v.positions if p["symbol"] == c["symbol"] and p["side"] == c["side"])
-        others = sum(o["quantity"] for o in permits.unsettled(conn) if o["order_ref"] != order_ref and (o["scope"], o["symbol"], o["side"]) == (c["scope"], c["symbol"], c["side"]) and o["last"] == "arrived")
-        if here < c["quantity"] + others:   # the shares in the account could belong to another order of ours
+        way, number, change, mine, ids = ("BUY" if c["side"] == "long" else "SELL"), str(permits.number_of(c["contract"])), 0.0, 0.0, set()
+        for f in trades.fills:
+            at, trade = _time(f.time_utc), f.exec_id.rpartition(".")[0] or f.exec_id        # IBKR counts corrections of one execution in the last part
+            if str(f.con_id) != number or f.side not in ("BUY", "SELL") or not f.qty > 0 or trade in ids or min(abs(at - first), abs(at - last)) <= clear:
+                return False
+            ids.add(trade)
+            if not first < at < last:
+                if f.order_ref == order_ref:
+                    return False                # a part of this order lies outside the two readings
+                continue
+            change += f.qty if f.side == "BUY" else -f.qty
+            if f.order_ref == order_ref:
+                if f.side != way:
+                    return False                # already being closed
+                mine += f.qty
+        if mine != c["quantity"] or c["before_qty"] + change != after:
             return False
-        _note(conn, order_ref, "counted", dict(read_at=v.exposure_fetched_at_utc, quantity=here), now)
+        _note(conn, order_ref, "counted", dict(before=c["before_qty"], executed=change, after=after, own=mine, read_at=v.exposure_fetched_at_utc), now)
         return True
 
 
-__all__ = ["Legs", "Sent", "differences", "protection_of", "resolve", "send_once", "settle"]
+__all__ = ["Executions", "Legs", "Sent", "differences", "protection_of", "release", "resolve", "send_once", "settle"]

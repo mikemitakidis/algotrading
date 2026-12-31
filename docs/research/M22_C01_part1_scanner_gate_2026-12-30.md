@@ -1,6 +1,6 @@
 # M14 for the scanner's own order path, part 1 (M22 C01)
 
-**Date:** 30 December 2026. **Status:** built and tested offline. **Corrected after the independent review of 30 December: one permission, one order.** **Not connected, default off.** `main.py` and all brokers are unchanged.
+**Date:** 30 December 2026. **Status:** built and tested offline. **Corrected after the independent reviews of 30 and 31 December.** **Not connected, default off.** `main.py` and all brokers are unchanged.
 **It may not be merged before day 20 of the paper period and the review of its evidence.** Design: `docs/M22_C01_risk_authority_parity_design.md`, revision 3.
 
 ## Why
@@ -41,20 +41,44 @@ The paper loop asks M14 before every order. The older scanner path in `main.py` 
 | Is exactly the approved order sent? | `admission.differences` compares the real leg objects of `ib_insync` field by field: contract number, side, shares, type, price, duration, account, our reference, links between the legs. **A field that nobody expected refuses too** |
 | Breakdown between claim and sending | Never sent a second time. `resolve` looks for the reference at the broker |
 | The broker cannot be read | Nothing is known, nothing changes, the room stays reserved |
-| Not found | "Never arrived" only if every source could be read and 60 seconds have passed. A process that stood still for more than 10 seconds after its claim does not send any more |
-| It turns up later | Open again, room reserved again |
-| When is the room free? | Never arrived; rejected without a fill; closed in full; or M14's own later reading of the account holds the position |
+| Not found | "Missing", and **the room stays reserved** (corrected on 31 December, below). A process that stood still for more than 10 seconds after its claim does not send any more |
+| It turns up later | Its room was still reserved. If the operator had released it: every new claim is refused until its end is proven |
+| When is the room free? | Cancelled without a fill; closed in full; M14 provably counts these very shares; or released by the operator |
 
 Files: `permits.py` (claim and reservation), `admission.py` (legs, sending once, recovery). Both know no broker library.
 
-**Tests:** all limits of M14 with two orders; eight orders at the same moment; the real legs of `IBKRBroker._make_bracket` with every single change; a process that really dies before the claim, between claim and sending, and right after sending; 600 random steps with crashes, blind looks, fills and exits: no order twice, no limit broken.
+## Late orders and older shares (corrected 31 December)
+**Both errors confirmed. Each has a test that failed on the reviewed code (`1b7e4e6`), in commit `1ac3dc5`.**
+
+| | Error | Result on the reviewed code | Now |
+|---|---|---|---|
+| **1** | "Not found" for 60 seconds freed the room. Another order took it, then the first one arrived | 2,000 USD deployed, limit 1,500 | No waiting time frees room. Only the operator can release it |
+| **2** | Shares of the same symbol that were there before counted as proof that M14 already sees the new order | reservation ended | Exact account of one contract, see below |
+
+**Release by the operator** (`admission.release`): with name and reason, on a later day in New York, after program and gateway session have both ended, and after one more complete look that finds nothing. If the order arrives even then, all new claims are refused.
+
+**When does M14 count the shares?** (`admission.settle`) All of this must hold, for exactly one contract number:
+- quantity before the order + **every** execution in this contract since = quantity in M14's later reading
+- the executions of this order are among them, by our reference, each one counted once
+- the list of executions is complete and covers both readings
+- no execution within 5 seconds of a reading
+
+Every doubt keeps the reservation.
+
+**The price of this**
+- **One order that breaks off blocks its room at least until the next trading day.** Too strict, never too loose.
+- **The IBKR reader delivers no contract number today, so `settle` never succeeds with it.** A reservation then ends only when the position is closed, rejected or released. Until then a filled order counts twice. Adding the number changes a protected file and needs its own approval.
+- "Inactive" at IBKR is no longer taken as an end: such an order can become active again.
+
+**Tests:** all limits of M14 with two orders; eight orders at the same moment; the real legs of `IBKRBroker._make_bracket` with every single change; a process that really dies before the claim, between claim and sending, and right after sending; random steps with crashes, blind looks, late arrivals, other people's trades, fills and exits, also with 30 other random seeds: no order twice, no limit broken.
 
 **What this does not prove**
-- **No real broker.** How fast IBKR shows an order after a breakdown, and whether 60 seconds are enough, must be measured on the paper gateway.
+- **No real broker.** How IBKR shows an order after a breakdown must be measured on the paper gateway. No limit depends on that time any more.
+- **Completeness of the broker's list of executions is the caller's statement.** IBKR's list covers the current day only; the part that fetches it does not exist yet.
 - **The scanner's adapter of today would be refused**, because it writes no reference on its legs. That is a change of a protected file.
 - Only orders of this path are reserved. **The paper loop does not write into the same list.** Both must not run on one account at the same time, or the loop has to join first.
 - A part-filled order keeps its whole room until it is closed. That is too strict, never too loose.
-- Reservations use symbols, as M14 does. M14 itself subtracts short positions today (see `docs/research/m14_short_exposure/` on branch `m22/m14-short-exposure`); **that has to be corrected before the connection**.
+- The limits use symbols, as M14 does. M14 itself subtracts short positions today (see `docs/research/m14_short_exposure/` on branch `m22/m14-short-exposure`); **that has to be corrected before the connection**.
 - A refused claim is returned to the caller but not yet written into M14's audit table.
 
 **To know:**

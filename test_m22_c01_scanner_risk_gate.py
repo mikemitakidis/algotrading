@@ -412,7 +412,7 @@ class Permission(Base):
         def look(conn):
             with closing(sqlite3.connect(self.path, timeout=0)) as other:
                 try:
-                    other.execute("INSERT INTO risk_order_claims VALUES ('d','r','x','a','t','ibkr_paper','A','long',1,1.0)")
+                    other.execute("INSERT INTO risk_order_claims VALUES ('d','r','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)")
                     tried.append("written")
                 except sqlite3.OperationalError as exc:
                     tried.append(str(exc))
@@ -424,9 +424,9 @@ class Permission(Base):
 
     def test_the_database_itself_allows_one(self):
         with closing(self.conn()) as c:
-            c.execute("INSERT INTO risk_order_claims VALUES ('d1','r1','x','a','t','ibkr_paper','A','long',1,1.0)")
+            c.execute("INSERT INTO risk_order_claims VALUES ('d1','r1','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)")
             c.execute("INSERT INTO risk_order_events (order_ref, kind, evidence, at_utc) VALUES ('r1','arrived','{}','t')")
-            for row in ("('d1','r2','x','a','t','ibkr_paper','A','long',1,1.0)", "('d2','r1','x','a','t','ibkr_paper','A','long',1,1.0)", "('d3','r3','x','a','t','ibkr_paper','A','long',0,1.0)", "('d4','r4','x','a','t','ibkr_paper','A','long',1,0.0)"):
+            for row in ("('d1','r2','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)", "('d2','r1','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)", "('d3','r3','x','a','t','ibkr_paper','A','long',0,1.0,'ibkr_conid:1',NULL,NULL)", "('d4','r4','x','a','t','ibkr_paper','A','long',1,0.0,'ibkr_conid:1',NULL,NULL)"):
                 with self.assertRaises(sqlite3.IntegrityError):
                     c.execute("INSERT INTO risk_order_claims VALUES " + row)
             c.execute("INSERT INTO risk_order_permits VALUES ('d1','r1','x','{}','p','AUTO_ALLOWED','t')")
