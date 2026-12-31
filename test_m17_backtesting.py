@@ -3723,7 +3723,18 @@ _PROTECTED_APPROVED_SHA256 = {
     # keeps the warned fallback). No route/auth/CSRF logic changed.
     # M21.1extra-D3 integration: registers the read-only paper-metrics blueprint
     # (GET-only, auth-required) and adds one nav link. No other change.
-    "dashboard/app.py": "97a3d678418add7be62ec14564a8bce1446ee6b261a7bc8c38250687c30180cd",
+    # M21 PR-e (H-1/F-7): bot control only through systemd and Gate A-0's
+    # ALLOW_BOT_START; no route launches, kills or signals a process (re-pinned).
+    "dashboard/app.py": "c1dab756f648f9baf2deafb667f7da2771c21c9cbe98a3d5477c74bd72b4e6df",
+    # M21 PR-a (BLK-1/BLK-4): paper entries aggregate the cross-scope gates over
+    # their own paper account; ibkr_paper authorised by its own time-boxed D0
+    # lane, ibkr_live by family AND lane. Exact transition proven in
+    # test_m21_c5b_protected_baselines; no threshold changed.
+    # M21 PR-c (BLK-3): reading ages enforced (re-pinned after PR-a).
+    # M22 C02: an empty or malformed broker list allows nothing (re-pinned).
+    "bot/risk_authority/engine.py": "c444817dd6b27b73fa240c6d8f16a67af329cb60ef00a3d686ac4220cea86be5",
+    # M21 PR-c (BLK-3): ScopeView carries the readings' fetch times.
+    "bot/risk_authority/snapshot.py": "d886ed4c639e586dc7e91eb246e71cb87a968d8afd9e16ae9bfe440382fa7e9e",
 }
 
 # Forbidden imports for any module in bot/backtesting/ (except
@@ -4247,6 +4258,7 @@ class G10_Hygiene(unittest.TestCase):
                             "tools/universe_quality/",
                             "tools/signal_scoring/",
                             "tools/paper_loop/",
+                            "tools/historical_data/",
                             "bot/market_clock/",
                             "bot/paper_loop_d2/",
                             # M21.1 A01 truthful scoring contract (pure;
@@ -4271,11 +4283,41 @@ class G10_Hygiene(unittest.TestCase):
             # content additionally pinned in _protected_baselines.py).
             "bot/gateway_watchdog.py",
             "test_m21_a18_gw_watchdog.py",
+            "test_m21_lane2_historical_acquisition.py",
             "MILESTONE_STATUS.md",
             "ROADMAP.md",
             "docs/NEXT_WORK_REGISTER.md",
             # C01 (M22 blocker): Risk Authority parity design (documentation only).
             "docs/M22_C01_risk_authority_parity_design.md",
+            # M21 roadmap v3.0 consolidated review report (documentation only).
+            "docs/reviews/M21_Operational_Readiness_Roadmap_v3_2026-11-05.md",
+            "docs/reviews/M21_Gate_A1_Review_Package_2026-11-06.md",
+            "docs/reviews/M21_Gate_A1_Engineering_Review_2026-11-06.md",
+            # Gate A-1 record, Gate A-2 deployment plan + runbook scripts, IBKR PAPER plan + P0 (docs/runbooks only).
+            "docs/reviews/M21_Gate_A1_Execution_Record_2026-11-07.md",
+            "docs/reviews/M21_Gate_A2_Deployment_Plan_2026-11-07.md",
+            "docs/reviews/M21_IBKR_Paper_Operations_Plan_2026-11-07.md",
+            "docs/runbooks/a2/a2_containment.sh",
+            "docs/runbooks/a2/a2_precheck.sh",
+            "docs/runbooks/a2/a2_deploy.sh",
+            "docs/runbooks/a2/a2_rollback_code.sh",
+            "docs/runbooks/a2/a2_alpaca_keys.sh",
+            "docs/runbooks/a2/a2_dashboard_password.sh",
+            "docs/runbooks/paper/paper_p0_readonly.sh",
+            # P0 gateway time-zone evidence (acceptance test A1) and its tests.
+            "docs/runbooks/paper/paper_p0_timezone.py",
+            "docs/runbooks/a2/a2_dependency_check.py",
+            "docs/runbooks/a2/a2_remove_pandas_ta.sh",
+            "docs/runbooks/a2/capture.sh",
+            "docs/runbooks/paper/paper_gateway_evidence.py",
+            "docs/runbooks/paper/paper_p2_gateway.sh",
+            "docs/runbooks/paper/paper_gateway_install_check.py",
+            "docs/runbooks/paper/gateway_update_exclusion.sh",
+            "docs/reviews/M21_A2_Dependency_and_Gateway_Recovery_2026-12-29.md",
+            "test_m21_paper_p0_timezone.py",
+            # Read-only VPS bundle: output allowlist tests.
+            "test_m21_readonly_bundle_output.py",
+            "test_m21_a2_dependency_and_gateway.py",
             # pre-M19 docs/test-infra cleanup: repo-wide duplicate-class
             # hygiene guard + testing notes (operator-approved bump).
             "test_hygiene_suite.py",
@@ -4468,6 +4510,63 @@ class G10_Hygiene(unittest.TestCase):
             "bot/monitoring/checks.py",
             "bot/monitoring/probe.py",
             "test_m21_1_wp10_monitoring.py",
+            # M21 PR-a: M14 paper/live domain split + lane-based IBKR authority (tests).
+            "test_m21_paper_a_m14_domain_split.py",
+            # M21 PR-a: paper/live domain split + D0 lane authority in the M14
+            # engine (protected transition: _protected_baselines + sha256 pin).
+            "bot/risk_authority/engine.py",
+            # M21 PR-b: read-only IBKR PAPER daily P&L source, wired for ibkr_paper
+            # only in the M14.C ingest CLI (ibkr_live stays UNKNOWN).
+            "bot/risk_authority/ibkr_paper_pnl_reader.py",
+            "tools/ingest_risk_state.py",
+            "test_m21_paper_b_pnl_source.py",
+            # M21 PR-c: M14 reading ages + fail-closed paper risk refresh.
+            "bot/risk_authority/snapshot.py",
+            "bot/paper_loop_d2/risk_refresh.py",
+            "bot/paper_loop_d2/risk_gate.py",
+            "tools/paper_loop/m21_1extra_d2_3_scheduler.py",
+            "test_m21_paper_c_fresh_risk_data.py",
+            # M21 PR-d: paper-loop + monitoring units (installed disabled) and runner.
+            "bot/monitoring/risk_data.py",
+            "infra/systemd/algo-paper-loop.service",
+            "infra/systemd/algo-paper-loop.timer",
+            "infra/systemd/algo-paper-monitor.service",
+            "infra/systemd/algo-paper-monitor.timer",
+            "infra/systemd/install_paper_units.sh",
+            "tools/monitoring/__init__.py",
+            "tools/monitoring/run_checks.py",
+            "tools/monitoring/broker_orders_reader.py",
+            "tools/paper_loop/loop_journal_setup.py",
+            "tools/paper_loop/paper_live_isolation.py",
+            "test_m21_paper_d_services.py",
+            # M21 PR-e: dashboard bot-start route hardening (protected transition).
+            "dashboard/app.py",
+            "test_m21_paper_e_dashboard_start_routes.py",
+            # M21 paper E2E: cross-lane end-to-end (real M14, simulated IBKR) and the
+            # A-1 review F4 carry-forward of the integration-branch cross-lane test.
+            "test_m21_paper_e2e_ibkr_paper.py",
+            # M21 PR-f (RD-12 a, b): broker-side duplicate check and the loop's data states.
+            "bot/monitoring/broker_orders.py",
+            "bot/monitoring/data_states.py",
+            "bot/monitoring/host.py",
+            "infra/logrotate/algo-paper",
+            "infra/systemd/algo-paper-daily.service",
+            "infra/systemd/algo-paper-daily.timer",
+            "tools/operations/__init__.py",
+            "tools/operations/backup.py",
+            "tools/operations/daily.py",
+            "tools/operations/day_rule.py",
+            "tools/operations/day_evidence.py",
+            "tools/operations/market_calendar.py",
+            "tools/operations/result_plan.py",
+            "tools/operations/us_market_calendar_2027.json",
+            "test_m21_paper_f_monitoring_sources.py",
+            "test_m21_paper_g_operations.py",
+            "test_m21_paper_h_day_rule.py",
+            "test_m22_c02_paper_live_isolation.py",
+            "test_m21_e2e_cross_lane.py",
+            # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
+            "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
             # M21.1extra-B2flat: deliberate, ChatGPT-approved narrow edit to add
             # the paper-only flatten_paper_position primitive (purely additive;
             # existing submit/reconcile/cancel behaviour unchanged).

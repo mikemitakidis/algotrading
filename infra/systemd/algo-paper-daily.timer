@@ -1,0 +1,13 @@
+[Unit]
+# M21 A14. Installed DISABLED. After the US close (20:00 or 21:00 UTC), before the
+# gateway's nightly restart, and well away from the automatic updates (06:00-07:00 UTC).
+Description=Algo Trader - M21 daily backup and summary schedule
+
+[Timer]
+OnCalendar=*-*-* 22:20:00 UTC
+AccuracySec=1s
+Persistent=false
+Unit=algo-paper-daily.service
+
+[Install]
+WantedBy=timers.target

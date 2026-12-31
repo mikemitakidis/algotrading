@@ -1,0 +1,21 @@
+# M21 A14: logs of the paper loop, the monitor and the daily run. Installed only under its own approval as
+# /etc/logrotate.d/algo-paper. Each of these programs opens its log again on every run, so renaming is safe.
+# The gateway's own log is not here: that program keeps its log open.
+/opt/algo-trader/logs/paper_loop.systemd.log
+/opt/algo-trader/logs/paper_loop.systemd.err
+/opt/algo-trader/logs/paper_monitor.systemd.log
+/opt/algo-trader/logs/paper_monitor.systemd.err
+/opt/algo-trader/logs/paper_daily.systemd.log
+/opt/algo-trader/logs/paper_daily.systemd.err
+/opt/algo-trader/logs/monitoring.log
+{
+    su root root
+    weekly
+    maxsize 20M
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root root
+}

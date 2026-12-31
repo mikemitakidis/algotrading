@@ -56,7 +56,15 @@ _GUARD_BASELINES = {
     # M21 A18: the M15.3.A/.A.2/.B/.C, M15.5 and M16 guards freeze the watchdog.
     "bot/gateway_watchdog.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
                                 "d73a04a", "ceb8cd5"),
+    # M21 PR-a: the same six guards freeze the M14 engine.
+    "bot/risk_authority/engine.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
+                                     "d73a04a", "ceb8cd5"),
+    # M21 PR-c: ...and the snapshot.
+    "bot/risk_authority/snapshot.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
+                                       "d73a04a", "ceb8cd5"),
 }
+# M21.1extra-D3's approved dashboard/app.py content (7f65141); M21 PR-e builds on it.
+_D3_APP_BLOB = "564fc812ef15e2cc088ab84f1e377021a18b8e99"
 # M21.1 A01's approved scanner content (produced by 6242bde); WP6 builds on it.
 _A01_SCANNER_BLOB = "08dc7512f019ae9fa1706dcf7776c2b2036e1ee3"
 
@@ -122,11 +130,74 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
                     "def is_healthy_for_submission", "_declared_state ="):
             self.assertFalse([l for l in removed if tok in l], tok)
 
+    def test_risk_engine_transition_is_only_pr_a_pr_c_and_c02(self):
+        # PR-a replaces exactly five four-scope reads with the domain-aware
+        # view, time-boxes global auto, and adds the D0 lane rule. PR-c adds
+        # the reading-age checks (and rewrites one comment). C02 removes the fallback
+        # that read an empty broker list as "all" (and rewrites one comment). None
+        # removes a gate or a threshold or adds I/O or an order call.
+        e = PB.APPROVED_CHANGES["bot/risk_authority/engine.py"]
+        rc, out = _git("diff", "--unified=0", e.from_blob, e.to_blob)
+        self.assertEqual(rc, 0)
+        removed = [l[1:].strip() for l in out.splitlines()
+                   if l.startswith("-") and not l.startswith("---")]
+        added = [l[1:].strip() for l in out.splitlines()
+                 if l.startswith("+") and not l.startswith("+++")]
+        self.assertEqual(sorted(removed), sorted([
+            "from datetime import datetime, timezone",
+            'global_auto_enabled=bool(g.get("auto_trading_enabled", False)),',
+            "g = snap.global_view.combined_capital_deployed",
+            "# Correction #4: combined-exposure cap covers ALL four scopes.",
+            "g = snap.global_view.combined_capital_deployed",
+            "g = snap.global_view.combined_open_positions",
+            "g = snap.global_view.combined_realised_daily_loss",
+            "cur = snap.global_view.per_symbol_exposure.get(req.symbol, 0.0)",
+            "# Staleness thresholds (seconds) — applied at gate 24 / 17 / 20",
+            "# knows the four canonical scopes, not 'paper').",
+            "allowed_brokers=allowed if allowed else tuple(ALL_BROKER_SCOPES),",
+        ]))
+        self.assertEqual([l for l in added if l.startswith("allowed_brokers=")], ["allowed_brokers=allowed,"])
+        code = [l for l in added if l and not l.startswith("#")]
+        for tok in ("subprocess", "systemctl", "placeOrder", "cancelOrder",
+                    "os.system", "Popen", "sqlite3", "open(",
+                    "_cap_usd =", "_cap =", "_limit ="):
+            self.assertFalse([l for l in code if tok in l], tok)
+        # the only environment read added: the IBKR live confirmation
+        env_reads = [l for l in code if "environ" in l or "getenv" in l]
+        self.assertEqual(len(env_reads), 1, env_reads)
+        self.assertIn('os.environ.get("IBKR_LIVE_CONFIRMED")', env_reads[0])
+        self.assertTrue(env_reads[0].startswith("ibkr_live_confirmed = (env_overrides and"))
+        self.assertEqual(sum("_aggregate_view(snap, ctx.broker_scope)" in l
+                             for l in code), 5)
+        rc, new = _git("cat-file", "-p", e.to_blob)                 # thresholds unchanged
+        self.assertEqual(rc, 0)
+        self.assertIn("pnl_max_age_sec: int = 300", new)
+        self.assertIn("exposure_max_age_sec: int = 120", new)
+        self.assertFalse([l for l in removed if "max_age_sec" in l and "=" in l])
+
+    def test_snapshot_transition_only_adds_the_fetch_times(self):
+        e = PB.APPROVED_CHANGES["bot/risk_authority/snapshot.py"]
+        rc, out = _git("diff", "--unified=0", e.from_blob, e.to_blob)
+        self.assertEqual(rc, 0)
+        removed = [l for l in out.splitlines()
+                   if l.startswith("-") and not l.startswith("---")]
+        added = [l[1:].strip() for l in out.splitlines()
+                 if l.startswith("+") and not l.startswith("+++")]
+        self.assertEqual(removed, [])
+        code = [l for l in added if l and not l.startswith("#")
+                and not l.startswith(('"""', "times", "stored", "M21"))]
+        for tok in ("execute", "INSERT", "UPDATE", "DELETE", "connect", "open(",
+                    "subprocess", "environ"):
+            self.assertFalse([l for l in code if tok in l], tok)
+        self.assertEqual(sum(l.startswith(("pnl_fetched_at_utc", "exposure_fetched_at_utc"))
+                             for l in code), 4)
+
     def test_dashboard_app_transition_is_exactly_the_d3_wiring(self):
         # The fourth transition is narrow: from the frozen app.py it adds the
         # nav link and the read-only blueprint registration, removes nothing.
+        # (M21 PR-e builds on the D3 content, blob _D3_APP_BLOB; checked below.)
         e = PB.APPROVED_CHANGES["dashboard/app.py"]
-        rc, out = _git("diff", "--unified=0", e.from_blob, e.to_blob)
+        rc, out = _git("diff", "--unified=0", e.from_blob, _D3_APP_BLOB)
         self.assertEqual(rc, 0)
         removed = [l for l in out.splitlines()
                    if l.startswith("-") and not l.startswith("---")]
@@ -140,6 +211,36 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
             "_d3_paper_metrics_bp  # noqa: E402",
             "app.register_blueprint(_d3_paper_metrics_bp)",
         ])
+
+    def test_dashboard_app_pr_e_only_rewires_the_bot_start_routes(self):
+        # PR-e: from the D3 content, the only removals are the old launcher
+        # (_run_bot's Popen of main.py), /api/stop's pkill and the four copies of
+        # the pkill-then-relaunch thread; no route, decorator or auth line goes,
+        # and the only command added is systemctl through _systemctl.
+        e = PB.APPROVED_CHANGES["dashboard/app.py"]
+        rc, out = _git("diff", "--unified=0", _D3_APP_BLOB, e.to_blob)
+        self.assertEqual(rc, 0)
+        removed = [l[1:].strip() for l in out.splitlines()
+                   if l.startswith("-") and not l.startswith("---")]
+        added = [l[1:].strip() for l in out.splitlines()
+                 if l.startswith("+") and not l.startswith("+++")]
+        for l in removed:
+            self.assertFalse(l.startswith(("@app.route", "@require_auth", "@csrf_required",
+                                           "def start", "def stop", "def restart",
+                                           "def telegram_save", "def strategy_save",
+                                           "def strategy_reset")), l)
+        self.assertEqual(sum("subprocess.Popen(" in l for l in removed), 1)
+        self.assertEqual(sum("'pkill'" in l for l in removed), 5)    # every pkill removed
+        for bad in ("Popen", "pkill", "os.kill", "killpg", "send_signal", "_run_bot"):
+            self.assertFalse([l for l in added if bad in l], bad)
+        self.assertFalse([l for l in added if l.startswith(("@app.route", "def stop("))])
+        self.assertIn("_BOT_START_ALLOW_FILE = Path('/var/lib/algo-trader/ALLOW_BOT_START')", added)
+        self.assertIn("_BOT_UNIT = 'algo-trader.service'", added)
+        runs = [l for l in added if "subprocess.run(" in l]
+        self.assertEqual(runs, ["r = subprocess.run(['systemctl', *args], capture_output=True, text=True,"])
+        rc, new = _git("cat-file", "-p", e.to_blob)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("pkill", new)
 
     def test_approving_commit_is_ancestor_and_produced_to_blob(self):
         for rel, e in PB.APPROVED_CHANGES.items():

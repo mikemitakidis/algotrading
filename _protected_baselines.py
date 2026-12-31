@@ -92,11 +92,18 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
     ),
     "dashboard/app.py": ApprovedChange(
         from_blob="1bd8712c660348d0471ac8a56759c5880e868908",
-        to_blob="564fc812ef15e2cc088ab84f1e377021a18b8e99",
-        commit="7f65141329bb1a3af4e5a84203b3a1cf06037ca5",
+        to_blob="44f890223538e4b74c40f3e09db7aff1eadac309",
+        commit="e01ec2694a85c866c1582f280868e24021d4cfbb",
         approval="M21.1extra-D3b: one nav link + registration of the read-only, "
                  "GET-only, auth-required paper-metrics blueprint (reviewed "
-                 "patch a4986d2; sha256 97a3d678... pinned in test_m17)",
+                 "patch a4986d2, commit 7f65141, blob 564fc81); then M21 PR-e "
+                 "(H-1/F-7) [923ef3b + 94bafc6 + e01ec26]: bot control only through systemd "
+                 "(start/restart need ALLOW_BOT_START, read-back before success; "
+                 "settings try-restart a running bot only; stop via systemctl; no "
+                 "pkill, Popen or signals; external-bot inspection compares "
+                 "files and fails closed). sha256 pinned in test_m17. PR-e: operator "
+                 "GO 2026-11-08 for offline development and draft PRs only — PENDING "
+                 "independent review and protected-transition approval",
     ),
     "bot/gateway_watchdog.py": ApprovedChange(
         from_blob="6393afb93b1fce8f925fd5d5ff3b13fb4632ff2d",
@@ -107,6 +114,32 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
                  "probes; no state-machine rule changed). Operator approval "
                  "2026-11-05 15:48 UTC: offline fix on an isolated branch, "
                  "draft PR, no merge/deploy — PENDING independent review",
+    ),
+    "bot/risk_authority/engine.py": ApprovedChange(
+        from_blob="e9251bc4e0e850b6c61af0b46346aebbfb9a8466",
+        to_blob="080898e4b30136152fdb4288e7602511f842a76d",
+        commit="2ef3a0f6e918d46b7d7e78603c8cb36f44c332f2",
+        approval="M21 PR-a (BLK-1/BLK-4) [6feb45d + cb69449]: paper entries "
+                 "aggregate the cross-scope gates over their own paper account (real "
+                 "entries unchanged); ibkr_paper authorised by its own time-boxed D0 "
+                 "lane, ibkr_live by family flag AND lane AND IBKR_LIVE_CONFIRMED=yes; "
+                 "global auto time-boxed. "
+                 "Then M21 PR-c (BLK-3) [da810df]: reading ages enforced over the "
+                 "aggregation domain. No threshold changed. "
+                 "Then M22 C02 [2ef3a0f]: an empty, missing or malformed broker list allows "
+                 "nothing (it allowed every scope). Operator GO 2026-11-08 for "
+                 "offline development and draft PRs only — PENDING independent review "
+                 "and protected-transition approval",
+    ),
+    "bot/risk_authority/snapshot.py": ApprovedChange(
+        from_blob="8a882cbf1f478bfdf2bb30d4bf05f3c32d690cac",
+        to_blob="f5e0b1eed05e83927fa67f5a8f30fec3a83d0038",
+        commit="da810df1a7ef95b97a94107612077ff54a327fed",
+        approval="M21 PR-c (BLK-3): ScopeView carries the P&L and exposure fetch "
+                 "times recorded by the M14.C/M14.D writers (two defaulted fields, "
+                 "read-only). Operator GO 2026-11-08 for offline development and "
+                 "draft PRs only — PENDING independent review and protected-transition "
+                 "approval",
     ),
 }
 

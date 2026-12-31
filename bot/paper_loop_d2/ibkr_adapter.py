@@ -185,6 +185,11 @@ class IbkrLoopBroker:
                 return "signal_only_skipped:%s" % reason
         return None
 
+    def _only_our_account(self, managed: Any) -> bool:
+        """C02: exactly the one paper account, as the monitor's reader requires. A session
+        that also reaches any other account is refused."""
+        return [str(a).strip() for a in (managed or [])] == [self.account]
+
     @contextmanager
     def _session(self) -> Iterator[Any]:
         try:
@@ -196,8 +201,8 @@ class IbkrLoopBroker:
                 managed = list(ib.managedAccounts() or [])
             except Exception as exc:
                 raise BrokerUnavailable("managedAccounts failed: %s" % type(exc).__name__)
-            if self.account not in managed:
-                raise BrokerUnavailable("paper account not managed by this connection")
+            if not self._only_our_account(managed):
+                raise BrokerUnavailable("this connection is not for the paper account alone")
             yield ib
         finally:
             try:
@@ -388,9 +393,9 @@ class IbkrLoopBroker:
         except Exception as exc:
             return SubmitAck(accepted=False, status="connection_failed", reason=type(exc).__name__)
         try:
-            if self.account not in list(ib.managedAccounts() or []):
+            if not self._only_our_account(ib.managedAccounts()):
                 return SubmitAck(accepted=False, status="account_mismatch",
-                                 reason="paper account not managed by this connection")
+                                 reason="this connection is not for the paper account alone")
             contract = self._qualify(ib, req.symbol)
             from bot.brokers.base import OrderIntent
             from bot.brokers.ibkr_broker import IBKRBroker

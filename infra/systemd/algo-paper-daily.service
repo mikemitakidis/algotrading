@@ -1,0 +1,23 @@
+[Unit]
+# M21 A14: once a day, one verified backup of the databases and a plain-text summary.
+# Writes only /var/lib/algo-trader/backups and logs/daily. No broker, no network, no
+# message. Installed DISABLED; shares the monitor's allow-file.
+Description=Algo Trader - M21 daily backup and summary (no broker, no orders)
+Documentation=https://github.com/mikemitakidis/algotrading
+ConditionPathExists=/var/lib/algo-trader/ALLOW_PAPER_MONITOR
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/algo-trader
+ExecStart=/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/operations/daily.py
+TimeoutStartSec=1800
+StandardOutput=append:/opt/algo-trader/logs/paper_daily.systemd.log
+StandardError=append:/opt/algo-trader/logs/paper_daily.systemd.err
+SyslogIdentifier=algo-paper-daily
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+# No [Install] section: only the timer starts it.
