@@ -10456,9 +10456,18 @@ class G10_Hygiene(unittest.TestCase):
             "docs/runbooks/paper/paper_p0_readonly.sh",
             # P0 gateway time-zone evidence (acceptance test A1) and its tests.
             "docs/runbooks/paper/paper_p0_timezone.py",
+            "docs/runbooks/a2/a2_dependency_check.py",
+            "docs/runbooks/a2/a2_remove_pandas_ta.sh",
+            "docs/runbooks/a2/capture.sh",
+            "docs/runbooks/paper/paper_gateway_evidence.py",
+            "docs/runbooks/paper/paper_p2_gateway.sh",
+            "docs/runbooks/paper/paper_gateway_install_check.py",
+            "docs/runbooks/paper/gateway_update_exclusion.sh",
+            "docs/reviews/M21_A2_Dependency_and_Gateway_Recovery_2026-12-29.md",
             "test_m21_paper_p0_timezone.py",
             # Read-only VPS bundle: output allowlist tests.
             "test_m21_readonly_bundle_output.py",
+            "test_m21_a2_dependency_and_gateway.py",
             "docs/NEXT_WORK_REGISTER.md",
             # M18 recovery-scope artifacts (this branch reconstructs
             # M18 from transcripts; these document/support that effort).
