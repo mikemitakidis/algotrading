@@ -108,7 +108,7 @@ def collect(*, journal_db: str, now: datetime, interval: timedelta,
     from bot.monitoring.data_states import read_states
     from bot.monitoring.checks import CheckResult, CRITICAL, UNKNOWN
     from bot.monitoring.probe import read_journal, run_checks
-    from bot.monitoring.risk_data import check_risk_data_blocks
+    from bot.monitoring.risk_data import check_permanent_stop, check_risk_data_blocks
     extra: List[Any] = []
     # The broker is read BEFORE the journal (see bot.monitoring.broker_orders).
     reading, broker_why = None, ""
@@ -147,6 +147,7 @@ def collect(*, journal_db: str, now: datetime, interval: timedelta,
         results = [CheckResult(r.check, r.status, r.severity, data_why)
                    if r.check == "data_freshness" and r.status == UNKNOWN else r for r in results]
     results.append(check_risk_data_blocks(journal["cycles"], market_open=market_open))
+    results.append(check_permanent_stop(journal["cycles"]))
     if host is not None:
         from bot.monitoring.host import check_backups, check_disk
         results += [check_disk(host.get("free_bytes")), *check_backups(host.get("backups"), now)]

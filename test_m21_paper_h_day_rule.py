@@ -120,7 +120,7 @@ class OneDay(unittest.TestCase):
             self.assertIn(w, "; ".join(r["reasons"]))
 
     def test_a_normal_day_counts(self):
-        self.assertEqual(judge(), dict(day="2027-01-20", verdict=R.QUALIFIES, reasons=[], changed=False, unattended=True, touched=[]))
+        self.assertEqual(judge(), dict(day="2027-01-20", verdict=R.QUALIFIES, reasons=[], changed=False, halted=False, unattended=True, touched=[]))
 
     def test_the_slots_are_those_of_the_loop_in_winter_summer_and_on_half_days(self):
         loop = PaperLearningLoop.__new__(PaperLearningLoop)
@@ -150,14 +150,14 @@ class OneDay(unittest.TestCase):
             self.no(judge(cycles=c), "1 scan(s) interrupted")
 
     def test_normal_and_technical_reasons(self):
-        for reason in ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift:AAA:0.0300", "price_outside_bracket:AAA", "notional_cap:9.00>5.00", "risk:risk_authority_block:drawdown_throttle_hit",
-                       "risk:risk_authority_block:spread_too_wide,global_capital_cap_exceeded", "drawdown_limit:0.1000"):
+        for reason in ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift:AAA:0.0300", "price_outside_bracket:AAA", "notional_cap:9.00>5.00", "risk:risk_authority_block:broker_daily_loss_exceeded",
+                       "risk:risk_authority_block:spread_too_wide,global_capital_cap_exceeded"):
             self.assertEqual(judge(cycles=cycles(reason=reason))["verdict"], R.QUALIFIES, reason)
         self.assertEqual(judge(cycles=cycles(reason=None, outcome="entry_submitted"))["verdict"], R.QUALIFIES)
         for reason in ("d0_blocked:expired", "d1_blocked:closed", "kill_switch_active", "quote_delayed", "quote_stale:90s", "equity_unavailable", "broker_state_unavailable", "journal_needs_review",
                        "candidate_provider_error:X", "internal_error", "risk:risk_refresh_block:pnl_refresh_rc_1", "risk:risk_refresh_block:spread_too_wide", "risk:risk_authority_block:exposure_unknown", "risk:risk_authority_block:broker_auto_disabled",
-                       "risk:risk_authority_block:drawdown_throttle_hit,exposure_stale", "risk:risk_authority_block:unspecified", "risk:risk_authority_error:X", "risk:", "risk_gate_error:X", "never seen before", "", None,
-                       "drawdown_unknown:currency", "kill_switch_active_after_risk", "d1_blocked_after_risk:market_closed", "risk:risk_limits_not_set:ibkr.max_daily_loss", "risk:market_state_block_after_refresh:market_session_ended"):
+                       "risk:risk_authority_block:broker_daily_loss_exceeded,exposure_stale", "risk:risk_authority_block:unspecified", "risk:risk_authority_error:X", "risk:", "risk_gate_error:X", "never seen before", "", None,
+                       "risk_halt_unknown:currency", "short_entry_not_bounded", "risk:risk_limits_not_signed:signature", "kill_switch_active_after_risk", "d1_blocked_after_risk:market_closed", "risk:risk_limits_not_set:ibkr.max_daily_loss", "risk:market_state_block_after_refresh:market_session_ended"):
             c = cycles()
             for k in range(3):
                 c[k] = dict(c[k], reason=reason)
@@ -173,22 +173,27 @@ class OneDay(unittest.TestCase):
                 a = a.left if isinstance(a, ast.BinOp) else a
                 if isinstance(a, ast.Constant):
                     found.add(a.value.split(":")[0])
-        self.assertEqual({x for x in found if x in R.NORMAL}, {"no_candidate", "max_open_trades", "daily_entry_cap", "notional_cap"})
+        self.assertEqual({x for x in found if x in R.NORMAL}, {"no_candidate", "max_open_trades", "daily_entry_cap", "notional_cap", "entry_drift"})
         self.assertEqual(sorted(x for x in found if x not in R.NORMAL), ["%s_blocked", "%s_error", "ack_order_ref_mismatch", "broker_rejected", "broker_state_unavailable", "candidate_provider_error",
             "duplicate_or_symbol_busy", "equity_below_minimum", "equity_unavailable", "journal_needs_review", "kill_switch_active",
-            "kill_switch_error", "ledger_audit_unavailable", "maintenance_incomplete", "risk", "risk_gate_error", "submit_outcome_unknown",
+            "kill_switch_error", "ledger_audit_unavailable", "maintenance_incomplete", "risk", "risk_gate_error", "short_entry_not_bounded", "submit_outcome_unknown",
             "unattributed_open_orders", "unresolved_pending_submit"])
         returned = {}                                                             # A50: reasons that two helpers hand to block() or reject()
         for f in ast.walk(ast.parse((REPO / "bot/paper_loop_d2/scheduler.py").read_text())):
-            if isinstance(f, ast.FunctionDef) and f.name in ("_drawdown_block", "_changed_meanwhile"):
+            if isinstance(f, ast.FunctionDef) and f.name == "_changed_meanwhile":
                 returned[f.name] = {c.value.split(":")[0] for x in ast.walk(f) if isinstance(x, ast.Return) and x.value is not None for c in ast.walk(x.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
-        self.assertEqual(returned, {"_drawdown_block": {"drawdown_unknown", "drawdown_limit"}, "_changed_meanwhile": {"kill_switch_active_after_risk", "kill_switch_error_after_risk", "%s_error_after_risk", "%s_blocked_after_risk"}})
-        self.assertEqual({x for v in returned.values() for x in v if x in R.NORMAL}, {"drawdown_limit"})
+        self.assertEqual(returned, {"_changed_meanwhile": {"kill_switch_active_after_risk", "kill_switch_error_after_risk", "%s_error_after_risk", "%s_blocked_after_risk"}})
+        self.assertFalse({x for v in returned.values() for x in v if x in R.NORMAL})
         self.assertFalse({x for v in returned.values() for x in v} & set(R.BEFORE_THE_CLOCK))      # each of them comes after the exchange's clock
         self.assertIn('"entry_drift:%s:%.4f"', (REPO / "bot/paper_loop_d2/scheduler.py").read_text())
         from bot.risk_authority.engine import REASON_CODES
         self.assertLessEqual(set(R.RISK_LIMITS), set(REASON_CODES))
-        self.assertEqual({c for c in REASON_CODES if c.endswith(("_exceeded", "_hit"))} - set(R.RISK_LIMITS), set())
+        self.assertEqual({c for c in REASON_CODES if c.endswith(("_exceeded", "_hit"))} - set(R.RISK_LIMITS), {R.STOPPED_M14})
+        import inspect
+        from bot.paper_loop_d2 import risk_halt
+        kinds = {c.value.split(":")[0] for c in ast.walk(ast.parse(inspect.getsource(risk_halt.look))) if isinstance(c, ast.Constant) and str(c.value).startswith("risk_halt")}
+        self.assertEqual(kinds, {R.STOPPED, "risk_halt_unknown"})
+        self.assertLessEqual(kinds, set(R.BEFORE_THE_CLOCK))
 
     def test_a_dead_monitor_proves_nothing(self):
         self.no(judge(records=[]), "monitor is not proven")
@@ -298,14 +303,15 @@ class Unattended(unittest.TestCase):
 
 class TheRun(unittest.TestCase):
     def days(self, text):
-        """q = qualifies, t = qualifies but was touched, f = does not, u = unknown, c = changed system"""
-        m = dict(q=(R.QUALIFIES, False, True), t=(R.QUALIFIES, False, False), f=(R.FAILS, False, True), u=(R.UNKNOWN, False, True), c=(R.FAILS, True, True))
-        return [dict(day=str(i), verdict=m[x][0], reasons=[], changed=m[x][1], unattended=m[x][2], closed=1) for i, x in enumerate(text)]
+        """q = qualifies, t = qualifies but was touched, f = does not, u = unknown, c = changed system, h = trading was stopped by a permanent limit"""
+        m = dict(q=(R.QUALIFIES, False, True), t=(R.QUALIFIES, False, False), f=(R.FAILS, False, True), u=(R.UNKNOWN, False, True), c=(R.FAILS, True, True), h=(R.FAILS, False, True))
+        return [dict(day=str(i), verdict=m[x][0], reasons=[], changed=m[x][1], halted=x == "h", unattended=m[x][2], closed=1) for i, x in enumerate(text)]
 
     def test_both_counts(self):
         for text, total, row, ok in (("q" * 20, 20, 20, True), ("q" * 19, 19, 19, False), ("q" * 9 + "f" + "q" * 9 + "f" + "q" * 9, 27, 9, False), ("q" * 10 + "f" * 5 + "q" * 5 + "u" + "q" * 5, 20, 10, True),
                                      ("q" * 9 + "u" + "q" * 11, 20, 11, True), ("q" * 19 + "c", 0, 0, False), ("q" * 19 + "c" + "q" * 19, 19, 19, False), ("c" + "q" * 20, 20, 20, True), ("", 0, 0, False),
-                                     ("q" * 9 + "t" + "q" * 9 + "t", 20, 9, False), ("t" * 10 + "q" * 10, 20, 10, True), ("t" * 25, 25, 0, False)):
+                                     ("q" * 9 + "t" + "q" * 9 + "t", 20, 9, False), ("t" * 10 + "q" * 10, 20, 10, True), ("t" * 25, 25, 0, False),
+                                     ("q" * 19 + "h" + "q", 1, 1, False), ("q" * 20 + "h", 0, 0, False), ("h" * 3 + "q" * 20, 20, 20, True)):
             r = R.judge_run(self.days(text), RULE, 0)
             self.assertEqual((r["qualifying"], r["in_a_row"], r["reached"]), (total, row, ok), text)
 
@@ -316,6 +322,9 @@ class TheRun(unittest.TestCase):
             r = R.judge_run(d, RULE, 0)
             self.assertEqual((r["reached"], r["closed"]), (ok, n))
         d = [dict(x, closed=5 * (k == 0)) for k, x in enumerate(self.days("qc" + "q" * 20))]
+        for lost in ("qh", "hq"):                                                                                             # nor those from before or during a stop
+            e = [dict(x, closed=5 * (x["halted"] or k == 0)) for k, x in enumerate(self.days(lost + "q" * 20))]
+            self.assertEqual(R.judge_run(e, RULE, 0)["closed"], 0, lost)
         self.assertEqual((R.judge_run(d, RULE, 0)["closed"], R.judge_run(d, RULE, 0)["reached"]), (0, False))                  # trades of the old system do not count
         o = dict(state="CLOSED", entry_fill_price=1.0, exit_fill_price=1.0, exit_filled_at_utc="2027-01-21T00:30:00+00:00")
         self.assertTrue(R.completed(o, "2027-01-20"))                                                                         # New York date
@@ -379,7 +388,8 @@ class TheDaysToJudge(unittest.TestCase):
         import re
         before = {x.split(":")[0] for x in re.findall(r'block\("([^"]+)"', body[:gate])}
         after = {x.split(":")[0] for x in re.findall(r'(?:block|reject|return)\(?\s*"([a-z_0-9]+)', body[gate + 200:])}
-        self.assertEqual(before | {"d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error"}, set(R.BEFORE_THE_CLOCK))
+        self.assertEqual(before | {"d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error"}, set(R.BEFORE_THE_CLOCK) - {"risk_halt", "risk_halt_unknown"})
+        self.assertLess(body.index("self.journal.risk_block("), gate)                                            # its two reasons come from risk_halt.look
         self.assertFalse(after & set(R.BEFORE_THE_CLOCK) - {"internal_error"}, after)
         self.assertGreater(len(after), 8)
 

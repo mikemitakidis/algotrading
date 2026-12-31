@@ -11,16 +11,19 @@ Each ``tick()`` handles one scheduler slot (``interval_minutes`` wide):
        * crash recovery of PENDING_SUBMIT entries (see ``_recover``);
        * outcome capture (see ``_capture``);
        * broker equity snapshot (net liquidation) for drawdown tracking.
-  4. Entry (new slots only), fail-closed in this order: maintenance complete,
-     no NEEDS_REVIEW, no unresolved PENDING_SUBMIT, kill switch, D0, D1, max
-     open trades, daily entry cap, equity, distance from the highest equity this
-     journal has seen (A50-2: M14 gets no equity of the paper account, so its own
-     drawdown gate never acts there), broker state readable and fully
+  4. Entry (new slots only), fail-closed in this order: no permanent stop and a
+     signed starting point (R56-1, see risk_halt; M14 gets no equity of the
+     paper account, so its own drawdown gate never acts there), maintenance
+     complete, no NEEDS_REVIEW, no unresolved PENDING_SUBMIT, kill switch, D0, D1, max
+     open trades, daily entry cap, equity, broker state readable and fully
      attributable, a valid candidate on a symbol with no exposure, a FRESH
      LIVE QUOTE within the drift limit and inside the bracket, notional cap,
      Risk Authority allow; then, because reading the risk data can take minutes
-     (A50-3), kill switch, D0, D1 and the quote once more; write-ahead journal row (with the broker-visible
-     order_ref), then ONE bracket submit carrying that order_ref.
+     (A50-3), kill switch, D0, D1 and the quote once more; write-ahead journal
+     row (with the broker-visible order_ref), then ONE bracket submit carrying
+     that order_ref. The entry is a LIMIT order at the most M14 has allowed per
+     share (R56-6). If the broker reports a worse price anyway, the loop stops
+     for good.
 
 OWNERSHIP (see broker_port): every broker order / execution is attributed to
 a trade only through its order_ref or a recorded leg permId — never by symbol,
@@ -113,6 +116,14 @@ def _iso(dt: datetime) -> str:
 
 def _parse(s: str) -> datetime:
     return datetime.fromisoformat(s)
+
+
+def max_entry_price(ref_price: float, take_profit: float, drift: float) -> float:
+    """The limit price of a purchase: ``drift`` above the signal's price, rounded DOWN to a price the
+    exchange accepts, and never above the take-profit."""
+    raw = min(ref_price * (1 + drift), take_profit)
+    ticks = 100 if raw >= 1 else 10000
+    return math.floor(raw * ticks + 1e-6) / ticks
 
 
 def _fees(fills) -> Optional[float]:
@@ -260,7 +271,8 @@ class PaperLearningLoop:
                 res["_maintenance_incomplete"] = True
         try:
             snap = self.broker.account_snapshot()
-            self.journal.record_equity(cycle_key=key, snap=snap)
+            self.journal.record_equity(cycle_key=key, snap=snap, now=now,
+                                       max_drawdown=self.config.max_drawdown_from_peak)
             res["equity"] = snap.net_liquidation
             res["_equity_snapshot"] = snap
         except BrokerUnavailable as exc:
@@ -373,7 +385,12 @@ class PaperLearningLoop:
                         fields[col] = perm
                 if not o.get("con_id"):
                     fields["con_id"] = next((f.con_id for f in att.entry if f.con_id), None)
-                self.journal.transition(ref, "SUBMITTED", "OPEN", now,
+                # R56-6: a limit order cannot be filled above its price. If it was, or if the price
+                # was never recorded, something is not as this program believes.
+                most = o.get("max_entry_price")
+                worst = max(f.price for f in att.entry)
+                halt = "fill_without_a_limit" if most is None else "fill_%.4f_above_limit_%.4f" % (worst, most) if worst > most + 1e-9 else None
+                self.journal.transition(ref, "SUBMITTED", "OPEN", now, halt=halt,
                                         claims=[(f.exec_id, LEG_ENTRY) for f in att.entry], **fields)
                 res["opened"].append(ref)
                 o = self.journal.get_order(ref)
@@ -639,24 +656,17 @@ class PaperLearningLoop:
                 return "%s_blocked_after_risk:%s" % (name, why)
         return None
 
-    def _drawdown_block(self, snap: Any) -> Optional[str]:
-        """A50-2. Deposits, withdrawals or a reset of the paper account count as gains or losses here:
-        after a withdrawal of 10 percent nothing is traded until the operator decides."""
-        try:
-            peaks = self.journal.equity_history(account=snap.account, data_source=snap.data_source)["peaks"]
-            if set(peaks) != {snap.currency}:
-                return "drawdown_unknown:currency"
-            lost = 1.0 - float(snap.net_liquidation) / max(float(peaks[snap.currency]), float(snap.net_liquidation))
-        except Exception as exc:
-            return "drawdown_unknown:%s" % type(exc).__name__
-        return "drawdown_limit:%.4f" % lost if not lost < self.config.max_drawdown_from_peak - 1e-9 else None
-
     def _entry(self, now: datetime, key: str, res: Dict[str, Any]) -> None:
         cfg = self.config
 
         def block(reason: str) -> None:
             res["entry_block"] = reason
 
+        # R56-1: first of all, whatever else is wrong: a permanent stop is on every cycle's record.
+        why = self.journal.risk_block(account=str(self._account), data_source=self.broker.data_source,
+                                      max_drawdown=cfg.max_drawdown_from_peak)
+        if why:
+            return block(why)
         if res.get("_maintenance_incomplete"):
             return block("maintenance_incomplete")
         if self.journal.orders(["NEEDS_REVIEW"]):
@@ -685,9 +695,6 @@ class PaperLearningLoop:
             return block("equity_unavailable")
         if snap.net_liquidation < cfg.min_equity_usd:
             return block("equity_below_minimum")
-        why = self._drawdown_block(snap)
-        if why:
-            return block(why)
         try:
             positions = self.broker.positions()
             orders = self.broker.open_orders()
@@ -718,9 +725,12 @@ class PaperLearningLoop:
         if why:
             return reject(why)
         res["quote"] = px
-        # The most this entry may cost: the price is read again after M14 has decided, and may then
-        # be anywhere inside the allowed drift.
-        notional = cand.entry_ref_price * (1 + cfg.max_entry_drift_pct) * cfg.qty
+        if cand.direction != "long":
+            # A limit price bounds what a purchase costs. A short sale at a better price is a LARGER position.
+            return reject("short_entry_not_bounded")
+        # The most this entry may cost: the limit price of the order. M14 is asked for exactly that.
+        most = max_entry_price(cand.entry_ref_price, cand.take_profit, cfg.max_entry_drift_pct)
+        notional = most * cfg.qty
         cap = min(cfg.max_notional_usd, cfg.max_notional_pct_of_equity * snap.net_liquidation)
         if notional > cap:
             return reject("notional_cap:%.2f>%.2f" % (notional, cap))
@@ -738,6 +748,8 @@ class PaperLearningLoop:
         why, px = self._quote_block(cand, self._now())
         if why:
             return reject(why, decision_id, notional)
+        if px > most:
+            return reject("entry_drift:%s:above_the_limit" % cand.symbol, decision_id, notional)
         res["quote"] = px
         self._ledger_call("risk", res, cand, passed=True, reason=None, now=now, cycle_key=key,
                           decision_id=decision_id, notional_usd=notional)
@@ -764,14 +776,14 @@ class PaperLearningLoop:
                 stop_loss=cand.stop_loss, take_profit=cand.take_profit, score=cand.score,
                 data_source=data_source, risk_decision_id=decision_id,
                 equity_at_entry=snap.net_liquidation, now=now, order_ref=order_ref,
-                account=self._account, candidate_id=candidate_id)
+                account=self._account, candidate_id=candidate_id, max_entry_price=most)
         except sqlite3.IntegrityError:
             self._ledger_call("not_persisted", res, cand, "duplicate_or_symbol_busy", now, key)
             return block("duplicate_or_symbol_busy")
         req = BracketRequest(client_ref=ref, symbol=cand.symbol, direction=cand.direction,
                              qty=cfg.qty, entry_ref_price=cand.entry_ref_price,
                              stop_loss=cand.stop_loss, take_profit=cand.take_profit,
-                             strategy_id=cand.strategy_id, order_ref=order_ref)
+                             strategy_id=cand.strategy_id, order_ref=order_ref, max_entry_price=most)
         try:
             ack = self.broker.submit_bracket(req)
         except Exception as exc:

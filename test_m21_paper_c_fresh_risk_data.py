@@ -205,7 +205,9 @@ class GateWithRefresh(unittest.TestCase):
         lane = {"ibkr_paper.auto_trading_enabled": True,
                 "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}
         with self.fx.conn() as c:
-            save_policy(c, F._valid_policy(**lane))
+            save_policy(c, F._valid_policy(**{"global.max_auto_trading_capital": 50_000.0}, **lane))
+            import _test_operator
+            _test_operator.signed_limits(self, c)
         self.db = self.fx.path
 
     def gate(self, refresher, **kw):

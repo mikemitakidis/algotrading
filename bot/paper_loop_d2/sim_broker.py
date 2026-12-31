@@ -3,7 +3,7 @@
 Implements the ``LoopBroker`` surface for tests and for the scheduler CLI's
 default mode, with the same identity model as the IBKR adapter: every order
 and execution carries ``order_ref``, ``perm_id``, ``con_id`` and ``account``.
-A bracket entry fills at market; take-profit (limit) and stop-loss (stop) form
+A bracket entry fills at market if that is not above its limit; take-profit (limit) and stop-loss (stop) form
 one OCA group. Prices come from an injected ``price_fn(symbol, now)``.
 
 It can also model what the real account can contain and the real gateway can
@@ -61,6 +61,8 @@ class SimulatedPaperBroker:
         self.hold_commissions = False                    # new fills report commission as unknown
         self.close_fill_not_before: Optional[datetime] = None   # time-stop close fills late
         self.lose_flatten_ack = False                    # close placed, then the call fails
+        self.slip_next_entry = 0.0                       # the market jumps while the entry is on its way
+        self.ignore_entry_limit = False                  # a broker that does not keep the limit price
         self.calls: List[str] = []
         self.cancelled: List[str] = []                   # perm ids cancelled by flatten_owned
         self._s: Dict[str, Any] = {"cash": float(starting_cash), "positions": {},
@@ -134,9 +136,17 @@ class SimulatedPaperBroker:
         """Evaluate working bracket legs (OCA) against the current price."""
         now = self._now()
         changed = False
+        waiting = {o["group"] for o in self._s["orders"] if o["kind"] == "entry" and o["status"] == WORKING}
+        for o in list(self._s["orders"]):                 # a limit entry waits for its price; its exits wait for the entry
+            if o["kind"] == "entry" and o["status"] == WORKING:
+                px = float(self._price_fn(o["symbol"], now))
+                if px <= o["limit"]:
+                    self._fill(o, px)
+                    waiting.discard(o["group"])
+                    changed = True
         groups: Dict[str, List[Dict[str, Any]]] = {}
         for o in self._s["orders"]:
-            if o["group"] and o["kind"] in ("take_profit", "stop_loss") and o["status"] == WORKING:
+            if o["group"] and o["kind"] in ("take_profit", "stop_loss") and o["status"] == WORKING and o["group"] not in waiting:
                 groups.setdefault(o["group"], []).append(o)
         for legs in groups.values():
             px = float(self._price_fn(legs[0]["symbol"], now))
@@ -232,11 +242,15 @@ class SimulatedPaperBroker:
         if self.reject_next_submit:
             reason, self.reject_next_submit = self.reject_next_submit, None
             return SubmitAck(accepted=False, status="rejected", reason=reason)
+        if not req.max_entry_price or req.direction != "long":
+            return SubmitAck(accepted=False, status="rejected", reason="a purchase with max_entry_price is required")
         self._process()
-        px = float(self._price_fn(req.symbol, self._now()))
+        px = float(self._price_fn(req.symbol, self._now())) + self.slip_next_entry
+        self.slip_next_entry = 0.0
         group = "G%s" % self._id()
         ent = self._order(symbol=req.symbol, side=entry_side(req.direction), qty=req.qty,
-                          order_type="MKT", kind="entry", order_ref=req.order_ref, group=group)
+                          order_type="LMT", kind="entry", order_ref=req.order_ref, group=group,
+                          limit=req.max_entry_price)
         xs = exit_side(req.direction)
         tp = self._order(symbol=req.symbol, side=xs, qty=req.qty, order_type="LMT",
                          kind="take_profit", order_ref=req.order_ref, parent_perm=ent["perm_id"],
@@ -248,7 +262,7 @@ class SimulatedPaperBroker:
             self.cancel_entry_next_submit = False
             for o in (ent, tp, sl):
                 o["status"] = "Cancelled"
-        else:
+        elif px <= req.max_entry_price or self.ignore_entry_limit:
             self._fill(ent, px)
         self._save()
         if self.lose_ack_next_submit:

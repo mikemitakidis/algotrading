@@ -84,16 +84,23 @@ def _default_market_open() -> Tuple[bool, str]:
     return verify_market_open(make_market_state_provider(), now=datetime.now(timezone.utc))
 
 
+def _zones() -> Optional[list]:
+    """UTC, New York and the gateway's own zone (IBKR_GATEWAY_TZ, which the operator sets only after
+    measuring it). None if that one is not set or unknown."""
+    from zoneinfo import ZoneInfo
+    own = (os.environ.get("IBKR_GATEWAY_TZ") or "").strip()
+    try:
+        return [ZoneInfo(z) for z in ("UTC", "America/New_York", own)] if own else None
+    except Exception:
+        return None
+
+
 def _same_day_everywhere(since: datetime, now: datetime) -> bool:
     """No midnight lies between the two moments: not in UTC, not in New York, and not in the zone
-    the gateway is said to run in (IBKR_GATEWAY_TZ). Which of them the gateway follows is not
-    measured yet, so each one counts. An unknown zone: False."""
-    from zoneinfo import ZoneInfo
-    try:
-        zones = [ZoneInfo(z) for z in ("UTC", "America/New_York", (os.environ.get("IBKR_GATEWAY_TZ") or "").strip() or "UTC")]
-    except Exception:
-        return False
-    return since <= now and all(since.astimezone(z).date() == now.astimezone(z).date() for z in zones)
+    the gateway runs in. Which of them the gateway follows is not measured yet, so each one counts.
+    R56-3: no zone, or one that does not exist: False. It is never guessed."""
+    zones = _zones()
+    return zones is not None and since <= now and all(since.astimezone(z).date() == now.astimezone(z).date() for z in zones)
 
 
 def _assert_paper(get_params: Callable[[], tuple], is_live: Callable[[], bool],
@@ -416,6 +423,11 @@ class IbkrLoopBroker:
     def submit_bracket(self, req: BracketRequest) -> SubmitAck:
         if not req.order_ref:
             return SubmitAck(accepted=False, status="rejected", reason="order_ref required")
+        most = req.max_entry_price
+        if req.direction != "long" or isinstance(most, bool) or not isinstance(most, (int, float)) or not math.isfinite(most) or most <= 0:
+            return SubmitAck(accepted=False, status="rejected", reason="only a purchase with a limit price (max_entry_price)")
+        if _zones() is None:                         # R56-3: after a crash nobody could say what became of it
+            return SubmitAck(accepted=False, status="gateway_zone_unknown", reason="gateway_zone_unknown: IBKR_GATEWAY_TZ")
         why = self._preflight(entry=True)
         if why:
             return SubmitAck(accepted=False, status=why.split(":")[0], reason=why)
@@ -440,6 +452,9 @@ class IbkrLoopBroker:
                                  stop_loss=float(req.stop_loss), target_price=float(req.take_profit),
                                  valid_count=1, strategy_version=0, position_size=float(req.qty))
             parent, tp, sl = IBKRBroker()._make_bracket(intent, self.account)
+            # R56-6: a market order has no highest price. The builder is shared and stays as it is; here its
+            # entry becomes a limit order at the most that was allowed. Filled at once when the market is below.
+            parent.orderType, parent.lmtPrice = "LMT", float(most)
             for o in (parent, tp, sl):
                 o.orderRef = req.order_ref
                 o.account = self.account

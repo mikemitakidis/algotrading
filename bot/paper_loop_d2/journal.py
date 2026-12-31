@@ -11,6 +11,8 @@ uses and the D3 dashboard reads) holds:
                                         \\-> REJECTED | NOT_SUBMITTED | NEEDS_REVIEW
   paper_trade_outcomes    closed trades with realised P&L (edge outcomes)
   paper_equity_snapshots  broker net-liquidation per cycle
+  loop_risk_events        the permanent stop and the operator's signed starting
+                          points (bot.paper_loop_d2.risk_halt); never changed
 
 Idempotency (finding R2-4 / D5):
   * a slot's cycle_key is a primary key, so the same slot never runs twice;
@@ -43,6 +45,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
+
+from bot.paper_loop_d2 import risk_halt
 
 ACTIVE_STATES = ("PENDING_SUBMIT", "SUBMITTED", "OPEN", "NEEDS_REVIEW")
 TERMINAL_STATES = ("CLOSED", "REJECTED", "NOT_SUBMITTED")
@@ -156,6 +160,8 @@ _ADDED_COLUMNS = (
     ("close_state", "TEXT"), ("close_attempts", "INTEGER NOT NULL DEFAULT 0"),
     # M21 WP7: the candidate-ledger id carried from the scanner (nullable)
     ("candidate_id", "TEXT"),
+    # R56-6: the limit price of the entry order = the most this entry may cost per share
+    ("max_entry_price", "REAL"),
 )
 # Outcome columns added later (also migrated onto older DBs).
 _ADDED_OUTCOME_COLUMNS = (
@@ -207,6 +213,7 @@ class LoopJournal:
                 if col not in have_o:
                     c.execute("ALTER TABLE paper_trade_outcomes ADD COLUMN %s %s" % (col, decl))
             c.executescript(_INDEXES)
+            c.executescript(risk_halt.SCHEMA)
             c.execute("INSERT OR IGNORE INTO loop_meta (key, value) VALUES ('journal_id', ?)",
                       (secrets.token_hex(4),))
 
@@ -311,7 +318,8 @@ class LoopJournal:
                    risk_decision_id: Optional[str], equity_at_entry: Optional[float],
                    now: datetime, order_ref: Optional[str] = None,
                    account: Optional[str] = None,
-                   candidate_id: Optional[str] = None) -> None:
+                   candidate_id: Optional[str] = None,
+                   max_entry_price: Optional[float] = None) -> None:
         """Write-ahead record BEFORE the broker is called, including the
         broker-visible order_ref. Raises sqlite3.IntegrityError if this
         client_ref / order_ref exists or the symbol already has an active order."""
@@ -319,17 +327,19 @@ class LoopJournal:
             c.execute("INSERT INTO loop_orders (client_ref, cycle_key, strategy_id, symbol, direction,"
                       " qty, entry_ref_price, stop_loss, take_profit, score, state, data_source,"
                       " risk_decision_id, equity_at_entry, planned_at_utc, updated_at_utc,"
-                      " order_ref, account, candidate_id)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING_SUBMIT',?,?,?,?,?,?,?,?)",
+                      " order_ref, account, candidate_id, max_entry_price)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING_SUBMIT',?,?,?,?,?,?,?,?,?)",
                       (client_ref, cycle_key, strategy_id, symbol, direction, qty, entry_ref_price,
                        stop_loss, take_profit, score, data_source, risk_decision_id,
-                       equity_at_entry, _utc(now), _utc(now), order_ref, account, candidate_id))
+                       equity_at_entry, _utc(now), _utc(now), order_ref, account, candidate_id,
+                       max_entry_price))
 
     def transition(self, client_ref: str, expected: str, new: str, now: datetime,
-                   claims: Optional[List[tuple]] = None, **fields: Any) -> None:
+                   claims: Optional[List[tuple]] = None, halt: Optional[str] = None, **fields: Any) -> None:
         """Compare-and-set state change. ``claims`` = [(exec_id, leg), ...]
         are recorded in the SAME transaction; an execution already claimed
-        (by any trade) aborts the whole change."""
+        (by any trade) aborts the whole change. ``halt``: the change also
+        stops the loop for good (risk_halt), for this reason."""
         sets = ["state=?", "updated_at_utc=?"] + ["%s=?" % k for k in fields]
         args = [new, _utc(now)] + list(fields.values()) + [client_ref, expected]
         with self._tx() as c:
@@ -338,6 +348,9 @@ class LoopJournal:
             if cur.rowcount != 1:
                 raise JournalConflict("%s: expected state %s" % (client_ref, expected))
             self._claim(c, client_ref, claims, now)
+            if halt:
+                o = c.execute("SELECT account, data_source FROM loop_orders WHERE client_ref=?", (client_ref,)).fetchone()
+                risk_halt.add(c, risk_halt.HALT, at_utc=_utc(now), account=o["account"] or "", data_source=o["data_source"], why=halt)
 
     @staticmethod
     def _claim(c: sqlite3.Connection, client_ref: str, claims: Optional[List[tuple]],
@@ -441,16 +454,17 @@ class LoopJournal:
                 "SELECT * FROM paper_trade_outcomes ORDER BY exit_filled_at_utc").fetchall()]
 
     # ── equity ──
-    def record_equity(self, *, cycle_key: str, snap) -> None:
+    def record_equity(self, *, cycle_key: str, snap, max_drawdown: float, now: datetime) -> None:
+        """The reading, and in the same transaction the permanent stop if it shows one."""
         with self._tx() as c:
             c.execute("INSERT OR IGNORE INTO paper_equity_snapshots VALUES (?,?,?,?,?,?,?,?)",
                       ("%s|%s" % (cycle_key, snap.as_of_utc), cycle_key, snap.as_of_utc, snap.account,
                        snap.net_liquidation, snap.cash, snap.currency, snap.data_source))
+            risk_halt.write_down(c, at_utc=_utc(now), account=snap.account, data_source=snap.data_source, limit=max_drawdown)
 
-    def equity_history(self, *, account: str, data_source: str) -> Dict[str, Any]:
-        """The highest net liquidation this journal has seen for the account, and in which currencies."""
+    def risk_block(self, *, account: str, data_source: str, max_drawdown: float) -> Optional[str]:
+        """Why no new entry is allowed (risk_halt.look), or None. Signatures are checked."""
+        me = self.journal_id
         with self._conn() as c:
-            rows = c.execute("SELECT currency, MAX(net_liquidation) FROM paper_equity_snapshots"
-                             " WHERE account=? AND data_source=? GROUP BY currency",
-                             (account, data_source)).fetchall()
-            return {"peaks": {r[0]: r[1] for r in rows}}
+            return risk_halt.look(c, account=account, data_source=data_source, limit=max_drawdown,
+                                  is_signed=lambda e, before: risk_halt.signed(e, before, me))["blocked"]

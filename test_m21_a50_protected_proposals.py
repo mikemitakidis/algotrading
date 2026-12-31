@@ -111,20 +111,38 @@ class EngineToday(_Engine, unittest.TestCase):
 class EngineProposed(_Engine, unittest.TestCase):
     patched = True
 
-    def test_zero_allows_nothing(self):
-        self.assertEqual(self.ask()[0], "block")
-        self.assertEqual(self.ask(self.SET), ("allow", ()))
-        for key, why in (("ibkr.max_auto_trading_capital", "broker_capital_cap_exceeded"), ("ibkr.max_open_positions", "broker_open_positions_exceeded"), ("global.max_auto_trading_capital", "global_capital_cap_exceeded"),
-                         ("ibkr.max_single_trade_amount", "single_trade_cap_exceeded")):
-            for bad in (0, 0.0, None, "1500", True, float("nan"), float("inf"), -5.0, [1500]):
-                if key == "ibkr.max_single_trade_amount" and bad not in (0, None):
-                    continue                                                       # this number is chosen by older code that the patch leaves alone
-                self.assertEqual(self.ask(dict(self.SET, **{key: bad})), ("block", (why,)), (key, bad))
+    LIVE = {"ibkr_live.auto_trading_enabled": True, "ibkr.auto_trading_enabled": True, "routing.allowed_brokers": ["ibkr_paper", "ibkr_live", "etoro_paper", "etoro_real"], "routing.etoro_live_enabled": True}
 
-    def test_a_daily_loss_limit_of_zero_allows_no_loss(self):
-        change = dict(self.SET, **{"ibkr.max_daily_loss": 0.0})
-        self.assertEqual(self.ask(change, realised_daily_loss=0.01), ("block", ("broker_daily_loss_exceeded",)))
-        self.assertEqual(self.ask(change), ("allow", ()))                          # the paper loop refuses this case itself
+    def test_without_every_limit_there_is_no_new_trade_paper_or_live(self):
+        """R56-2: also the daily loss of 0 while the loss is still 0, and an IBKR limit of 0 beside an eToro limit that is set."""
+        self.assertEqual(self.ask(), ("block", ("limit_not_set",)))
+        until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        both = dict(self.SET, **{k.replace("ibkr.", "etoro."): v for k, v in self.SET.items()}, **self.LIVE, **{"ibkr_live.auto_trading_enabled_until_utc": until})
+        with mock.patch.dict(os.environ, {"IBKR_LIVE_CONFIRMED": "yes", "ETORO_LIVE_ENABLED": "true"}):
+            for scope in SCOPES:
+                self.assertEqual(self.ask(both, scope=scope), ("allow", ()), scope)
+                own = scope.split("_")[0]
+                for key in ("max_auto_trading_capital", "max_single_trade_amount", "max_daily_loss", "max_open_positions"):
+                    for bad in (0, 0.0, None, "1500", True, float("nan"), float("inf"), -5.0, [1500]):
+                        self.assertEqual(self.ask(dict(both, **{own + "." + key: bad}), scope=scope), ("block", ("limit_not_set",)), (scope, key, bad))
+                self.assertEqual(self.ask(dict(both, **{"global.max_auto_trading_capital": 0}), scope=scope), ("block", ("limit_not_set",)))
+                other = {"ibkr": "etoro", "etoro": "ibkr"}[own]                    # the other broker's limits do not matter
+                self.assertEqual(self.ask(dict(both, **{other + ".max_daily_loss": 0}), scope=scope), ("allow", ()), scope)
+
+    def test_a_missing_block_is_no_limit_either(self):
+        E, p = self.E, copy.deepcopy(DEFAULT_POLICY)
+        for broken in (None, [], "x"):
+            v = E.policy_view_from_allocation_policy(dict(p, ibkr=broken))
+            self.assertEqual(len(v.limits_missing["ibkr_paper"]), 5)
+            self.assertEqual(v.limits_missing["ibkr_paper"], v.limits_missing["ibkr_live"])
+
+    def test_closing_is_never_blocked_by_a_missing_limit(self):
+        E = self.E
+        v = E.policy_view_from_allocation_policy(copy.deepcopy(DEFAULT_POLICY))
+        for action, want in (("trade_close", None), ("query_authority", None), ("trade_open", "limit_not_set")):
+            self.assertEqual(E._gate_limits_set(E.RiskContext("ibkr_paper", action, Authority.AUTO_ALLOWED), None, None, v), want)
+        self.assertIn("limit_not_set", E.RECOVERY_PATHS)
+        self.assertEqual([n for n, _ in E._GATES].index("limits_set") + 1, [n for n, _ in E._GATES].index("amount_valid"))
 
     def test_limits_that_are_set_mean_what_they_meant(self):
         for state, want in ((dict(capital_deployed=1400.0), "allow"), (dict(capital_deployed=1400.5), "block"), (dict(realised_daily_loss=100.0), "allow"), (dict(realised_daily_loss=100.5), "block"), (dict(open_positions=1), "block")):
@@ -166,16 +184,33 @@ class _Dashboard:
             "etoro": {"auto_trading_enabled": False, "max_auto_trading_capital": 0, "max_single_trade_amount": 0, "max_daily_loss": 0, "max_open_positions": 0, "kill_switch": False},
             "routing": {"default_broker": "paper", "route_overrides": {"IBKR": "ibkr_live", "ETORO": "etoro_paper"}, "allowed_brokers": ["paper", "ibkr_paper", "ibkr_live", "etoro_paper"], "etoro_live_enabled": False}}
 
-    def save_form(self, stored=None):
+    def stored_db(self, stored=None):
         db = self.root / "data" / "signals.db"
         db.unlink(missing_ok=True)
         c = sqlite3.connect(db)
         self.addCleanup(c.close)
         if stored:
             save_policy(c, stored)
-        with mock.patch.object(self.D, "DB_PATH", db):
-            answer = self.post("/api/broker-allocation", copy.deepcopy(self.FORM))
-        return answer, load_policy(c)
+        p = mock.patch.object(self.D, "DB_PATH", db)
+        p.start()
+        self.addCleanup(p.stop)
+        return c
+
+    def loaded(self):
+        """What the page gets when it is opened: the policy, and the name of exactly this stored text."""
+        c = self.D.app.test_client()
+        with c.session_transaction() as s:
+            now = datetime.now(timezone.utc)
+            s.update(authed=True, login_at=now.isoformat(), last_seen=now.isoformat(), issued_at=now.timestamp())
+        with mock.patch.object(self.D, "_m153a_enforce_timeout", lambda *a, **k: True):
+            return c.get("/api/broker-allocation").get_json()
+
+    def save_form(self, stored=None):
+        c = self.stored_db(stored)
+        form = copy.deepcopy(self.FORM)
+        if "based_on" in self.loaded():
+            form["based_on"] = self.loaded()["based_on"]
+        return self.post("/api/broker-allocation", form), load_policy(c)
 
     def page(self, answer, action):
         """act() of the page with a given answer of the server. The text the operator reads after five seconds."""
@@ -297,6 +332,100 @@ class DashboardProposed(_Dashboard, unittest.TestCase):
         self.assertEqual((stored["ibkr_paper"], stored["ibkr_live"], stored["global"]["auto_trading_enabled_until_utc"]), (old["ibkr_paper"], old["ibkr_live"], until))
         self.assertIs(stored["global"]["auto_trading_enabled"], False)                       # the page's own box counts, and it was off
 
+    # R56-4
+    def raw(self, c):
+        return c.execute("SELECT value FROM portfolio_risk_state WHERE key='broker_allocation_policy'").fetchone()
+
+    def codes(self, answer):
+        return answer[0], [e["code"] for e in answer[1].get("errors", [])]
+
+    def test_a_damaged_policy_is_never_replaced(self):
+        """load_policy() answers with the defaults then: every page looks normal, and a save would erase the evidence and the lanes."""
+        for broken in ("{not json", "[1]", "null", "5", '"x"', None):
+            c = self.stored_db(DEFAULT_POLICY)
+            c.execute("UPDATE portfolio_risk_state SET value=?", (broken,))
+            c.commit()
+            mark = self.loaded()["based_on"]
+            for form in (dict(self.FORM, based_on=mark), dict(self.FORM), dict(self.FORM, based_on="none")):
+                self.assertEqual(self.codes(self.post("/api/broker-allocation", form)), (409, ["stored_policy_damaged"]), broken)
+                self.assertEqual(self.raw(c), (broken,))
+
+    def test_an_older_page_does_not_undo_a_newer_change(self):
+        c = self.stored_db(DEFAULT_POLICY)
+        old_page = self.loaded()["based_on"]
+        newer = copy.deepcopy(DEFAULT_POLICY)
+        newer["ibkr"].update(max_daily_loss=50.0)
+        newer["ibkr_paper"]["kill_switch"] = True
+        save_policy(c, newer)                                                                  # another page, or the D0 tool
+        calm = copy.deepcopy(self.FORM)
+        calm["global"]["kill_switch"] = False
+        for based in (old_page, None, "", 5, ["x"]):
+            self.assertEqual(self.codes(self.post("/api/broker-allocation", dict(calm, based_on=based))), (409, ["changed_meanwhile"]))
+            self.assertEqual(load_policy(c), newer)
+        self.assertEqual(self.post("/api/broker-allocation", dict(calm, based_on=self.loaded()["based_on"]))[0], 200)
+        self.assertEqual((load_policy(c)["ibkr_paper"], load_policy(c)["ibkr"]["max_daily_loss"]), (newer["ibkr_paper"], 100))
+
+    def test_an_emergency_stop_works_from_an_old_page_too(self):
+        newer = copy.deepcopy(DEFAULT_POLICY)
+        newer["ibkr"].update(max_daily_loss=50.0, kill_switch=True)
+        c = self.stored_db(newer)
+        code, body = self.post("/api/broker-allocation", dict(self.FORM, based_on="old"))       # FORM: global kill ON, ibkr kill OFF, other limits
+        self.assertEqual(code, 409)
+        self.assertIn("Kill switch ACTIVATED: global", body["errors"][0]["msg"])
+        want = copy.deepcopy(newer)
+        want["global"]["kill_switch"] = True
+        self.assertEqual(load_policy(c), want)                                                 # switched on; nothing off, nothing else
+
+    def test_lanes_and_the_end_of_the_authorisation_cannot_be_sent(self):
+        c = self.stored_db(DEFAULT_POLICY)
+        mark = self.loaded()["based_on"]
+        until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        for lane in ("ibkr_paper", "ibkr_live"):
+            on = dict(DEFAULT_POLICY[lane], auto_trading_enabled=True, auto_trading_enabled_until_utc=until)
+            for v in (on, dict(DEFAULT_POLICY[lane], kill_switch=True), None, {}, 1):
+                self.assertEqual(self.codes(self.post("/api/broker-allocation", dict(self.FORM, based_on=mark, **{lane: v}))), (400, ["lane_read_only"]), v)
+        self.assertEqual(self.codes(self.post("/api/broker-allocation", dict(self.FORM, based_on=mark, **{"global": dict(self.FORM["global"], auto_trading_enabled_until_utc=until)}))), (400, ["until_read_only"]))
+        self.assertEqual(load_policy(c), DEFAULT_POLICY)
+        same = dict(self.FORM, based_on=mark, ibkr_paper=DEFAULT_POLICY["ibkr_paper"])
+        self.assertEqual(self.post("/api/broker-allocation", same)[0], 200)                    # the stored value itself may be sent
+
+    def test_two_saves_at_the_same_moment(self):
+        """Both pages were loaded from the same policy. Exactly one save counts; the other one is told."""
+        import threading
+        for _ in range(5):
+            c = self.stored_db(DEFAULT_POLICY)
+            mark, start, got = self.loaded()["based_on"], threading.Barrier(2), []
+
+            def save(loss):
+                form = copy.deepcopy(self.FORM)
+                form["global"]["kill_switch"] = False
+                form["ibkr"]["max_daily_loss"] = loss
+                start.wait()
+                got.append((self.post("/api/broker-allocation", dict(form, based_on=mark))[0], loss))
+            ts = [threading.Thread(target=save, args=(x,)) for x in (10, 20)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            self.assertEqual(sorted(x for x, _ in got), [200, 409])
+            self.assertEqual(load_policy(c)["ibkr"]["max_daily_loss"], dict(got)[200])
+
+    def test_an_error_leaves_the_policy_and_the_database_free(self):
+        c = self.stored_db(DEFAULT_POLICY)
+        mark = self.loaded()["based_on"]
+        bad = dict(self.FORM, based_on=mark, surprise=1)
+        self.assertEqual(self.post("/api/broker-allocation", bad)[0], 400)
+        c.execute("PRAGMA busy_timeout=100")
+        c.execute("BEGIN IMMEDIATE")                                                           # nothing holds a lock
+        c.rollback()
+        c.execute("CREATE TRIGGER no BEFORE INSERT ON portfolio_risk_state BEGIN SELECT RAISE(ABORT, 'disk'); END")
+        c.commit()
+        self.assertEqual(self.post("/api/broker-allocation", dict(self.FORM, based_on=mark))[0], 500)
+        self.assertEqual(load_policy(c), DEFAULT_POLICY)
+
+    def test_the_page_sends_back_what_it_was_loaded_from(self):
+        H = self.D.HTML
+        self.assertIn("_baBasedOn = o.body.based_on;", H)
+        self.assertIn("payload.based_on = _baBasedOn;", H)
+
     def test_a_bad_form_is_still_refused(self):
         for change in ({"global": 5}, {"ibkr": None}, {"ibkr_paper": {"auto_trading_enabled": "yes"}}, {"surprise": 1}):
             with mock.patch.dict(self.FORM, change):
@@ -327,7 +456,7 @@ class DashboardProposed(_Dashboard, unittest.TestCase):
         a = H.index("function runSentimentTest(){")
         fn = H[a:H.index("// ─── run history ───", a)]
         e = H.index("function _mrEscapeHtml(s){")
-        esc = H[e:H.index("function _mrRenderState", e)]
+        esc = H[e:H.index("function _mrRenderState", e)] + H[H.index("function _h(v){"):H.index("function setText(")]
         fields = ("symbol", "source_requested", "source_used", "mode_configured", "threshold", "article_count", "score", "label", "status", "error_class", "error", "elapsed_s", "tested_at")
         answer = dict({f: HOSTILE for f in fields}, headlines=[HOSTILE, "Profits up 5% & more"], item_keys_debug=[HOSTILE], fetch_success=True, cache_used=False)
         js = """
@@ -345,10 +474,164 @@ runSentimentTest(); setTimeout(function(){ console.log(JSON.stringify(els.sentRe
         self.assertEqual(page.count("&lt;img src=x onerror=alert(1)&gt;"), len(fields) + 2)
         self.assertIn("Profits up 5% &amp; more", page)
 
-    def test_the_other_places_that_show_foreign_text(self):
-        for raw in ("'+r.rejection_reason+'", "'+checks+'", "'+e.event_type+'", "'+e.broker_mode+'", "'+trans+'", "+ ferr +", "+ d.stop_reason +", "+ fst[k] +"):
-            self.assertNotIn(raw, self.D.HTML)
-        self.assertIn("return _baEscape((e.path||'')", self.D.HTML)                               # errors when saving the policy
+    # R56-5: the whole page, not only the places somebody thought of.
+    # Pieces of HTML that the page has built itself. Everything else that reaches HTML must be wrapped in one of the escape functions.
+    OWN_HTML = {"_baCard": {"bodyHtml", "title"}, "_baInput": {"attrs"}, "_baRow": {"hint", "hintHtml", "html", "label"}, "_mrRenderState": {"label"}, "colorLine": {"esc"}, "executeRecovery": {"msg"}, "loadGateway": {"rows"},
+                "loadRisk": {"inputHtml", "rangeHint", "rows", "srcBadge"}, "loadRiskAuthority": {"authBadge", "manual"}, "loadSig": {"HDR", "sigs.map ( makeRow ) .join ( '' )"}, "renderSig": {"HDR", "f.map ( makeRow ) .join ( '' )"},
+                "renderBenchmark": {"label"}, "renderBrokerAllocation": {"allowedChecks"}, "renderBtResults": {"covHtml", "range", "rejStr", "rsn"}, "runSentimentTest": {"r [ 0 ]", "r [ 1 ]"}}
+    # Functions of the page that return HTML; each is run with hostile values below.
+    MAKES_HTML = re.compile(r"^(_raFmtUsd|_raFmtInt|_raStatusBadge|_raWarningBadges|_baBadge|row) \(")
+    ESCAPED = re.compile(r"^(x|_h|_mrEscapeHtml|_baEscape|_raEscape) \(")
+
+    def test_every_value_that_reaches_html_is_escaped(self):
+        bad, seen = [], 0
+        for js in re.findall(r"<script>(.*?)</script>", self.D.HTML, re.S):
+            fn = [(m.start(), m.group(1) or m.group(2)) for m in re.finditer(r"^(?:function (\w+)\(|(\w+) = function)", js, re.M)]
+            for at, e in html_operands(js):
+                where = ([n for p, n in fn if p <= at] or ["-"])[-1]
+                if self.ESCAPED.match(e):
+                    seen += 1
+                elif not (e in self.OWN_HTML.get(where, ()) or self.MAKES_HTML.match(e) or " function ( " in e        # what is inside is looked at itself
+                          or re.match(r"^\( [^?]* \? '[^']*' : '[^']*' \)$", e)                                      # one of two fixed texts
+                          or re.match(r"^\( (tfs|cfg\.m(in|ax) !== null) \? .* \+ .* : '' \)$", e)):
+                    bad.append((where, e))
+        self.assertEqual(bad, [])
+        self.assertGreater(seen, 200)
+
+    def test_the_scan_sees_what_it_must_see(self):
+        found = lambda js: [e for _, e in html_operands(js)]                                                        # noqa: E731
+        for js, want in (("a.innerHTML = '<b>' + r.symbol + '</b>';", ["r.symbol"]), ("h += '<td>' + _h(x) + '</td>' + y;", ["_h ( x )", "y"]), ("var t = 'a' + b;", []), ("p('x &nbsp; ' + v.n + '%')", ["v.n"]),
+                         ("m = 'min=\"' + c.min + '\"';", ["c.min"]), ("l.map(function(k){ return '<i>' + k[0] + '</i>'; })", ["k [ 0 ]"]), ('q = ok ? "<a>" + z : w;', ["z"]), ("// '<b>' + no\n/* '<b>' + no */ f(1);", [])):
+            self.assertEqual(found(js), want, js)
+
+    HOSTILE = "\"' onfocus=alert(2) x=\"><img src=x onerror=alert(1)>"
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed: the page cannot be run")
+    def test_the_whole_page_with_hostile_answers(self):
+        """All scripts of the real page run in node; every address answers with hostile texts, as values and as names. Everything the page
+        writes into innerHTML is then read by an HTML parser: no element and no handler may come from outside."""
+        from html.parser import HTMLParser
+        X = self.HOSTILE
+        many = lambda *k, **more: dict({n: X for n in k}, **more)                                                    # noqa: E731
+        stat = dict(total=X, trades=X, win_rate=X, avg_ret=X)
+        backtest = dict(status="partial", stop_reason=X, symbols=[X, "AAPL", "MSFT"], strategy_version=X, strategy_confluence={"min_valid_tfs": X}, outperformance_pct=1.0, equity_curve=[],
+                        meta=many("symbols_completed", "symbols_count", "strategy_version", "confluence_min", "days_range", "data_source", tf_availability={"1D": dict(syms_ok=X, syms_total=X, max_bars=X)}),
+                        benchmark=dict(symbol=X, label=X, annualised_pct=1.0, return_pct=1.0, final_equity=101.0),
+                        stats=dict(by_confluence={X: stat}, by_direction={X: stat}, by_route={X: stat}, by_timeframe={"1D": stat}, by_tf_combo={X: stat}, by_month={X: stat}, by_symbol={X: stat, "B": stat}, final_equity=101.0, annualised_return_pct=1.0),
+                        diagnostics={X: dict(tf_coverage={"1D": X}, fetch_status={"1D": X}, tf_first={"1D": X}, tf_last={"1D": X}, rejected={X: X}, candidates=X), "AAPL": dict(tf_coverage={"1D": 5}, fetch_status={"1D": "ok"}), "MSFT": dict(fetch_error=X)},
+                        trades=[many("date", "symbol", "direction", "route", "valid_count", "entry_price", "stop_loss", "target_price", "rsi", "atr", "outcome", "return_pct", "bars_held", tfs_triggered=[X])])
+        block = many("max_auto_trading_capital", "max_single_trade_amount", "max_daily_loss", "max_open_positions")
+        scope = many("pnl_status", "realised_daily_loss", "exposure_status", "open_positions", "capital_deployed", "exposure_fresh_reads_count", "drawdown_from_peak", "latest_authority_after", "latest_result", "latest_downgrade_reason",
+                     "latest_taken_at", pnl_known=True, exposure_known=True, warnings=[X])
+        scopes = {"scopes": {s: scope for s in SCOPES}}
+        cfg = many("value", "default", "min", "max", "type", "source")
+        answers = {"/api/signals": {"signals": [many("symbol", "timestamp", "direction", "route", "valid_count", "rsi", "macd_hist", "atr", "price", tf_1d=1)]},
+                   "/api/status": many("phase", "mode", "last_cycle_signals", last_cycle_tfs_list=[X]), "/api/logs": {"lines": [X, "[SIGNAL] " + X, "ERROR " + X]}, "/api/backtest/status": backtest,
+                   "/api/backtest/history": {"runs": [many("run_at", "start_date", "days_range", "total_trades", "win_rate", "profit_factor", "max_drawdown_pct", "annualised_return_pct", "strategy_version", symbols=[X])]},
+                   "/api/sentiment/status": many("mode", "provider", "enabled", "threshold"), "/api/strategy": {"strategy": many("version", "updated_at", "updated_by", timeframes={"tf_1d": {"enabled": X}}), "audit": []},
+                   "/api/manual-reset": dict(ok=True, switches_cleared=[X], audit=many("auth_event_id", "decision_id")),
+                   "/api/risk-authority/snapshot/latest": many("snapshot_id", "taken_at", "policy_version", "source", combined=many("combined_capital_deployed", "combined_open_positions", "combined_realised_daily_loss", "any_pnl_unknown")),
+                   "/api/manual-reset/preview": dict(ok=True, preview_token="t", preview_token_ttl_seconds=60, kill_switch_state={X: X}),
+                   "/api/risk-authority/scopes": scopes, "/api/risk-authority/authority": scopes,
+                   "/api/risk-authority/decisions": {"decisions": [many("taken_at", "broker_scope", "requested_action", "result", "authority_before", "authority_after", "snapshot_id", reason_codes=[X])]},
+                   "/api/portfolio-risk/state": {"latest_snapshot": many("cycle_id", "broker", "portfolio_value", "portfolio_value_source", "open_trade_count", "cooldown_until", "created_at", id=1, policy_json="{}",
+                                                                        symbol_exposures_json=json.dumps(dict(symbol=X, pct=X)), sector_exposures_json=json.dumps(dict(sector=X, pct=X))),
+                                                 "daily_state": dict(daily_pnl_available=True, realised_pnl_pct=1.0, daily_pnl_source=X, daily_loss_block_active=X, daily_loss_alert_sent=X)},
+                   "/api/portfolio-risk/rejections": [many("timestamp", "symbol", "rejection_reason", risk_checks=json.dumps({X: X}))], "/api/portfolio-risk/config": {X: cfg, "b": dict(cfg, type="bool", source="env")},
+                   "/api/broker-allocation": {"policy": {"global": block, "ibkr": block, "etoro": block, "routing": dict(default_broker=X, route_overrides={"IBKR": X}, allowed_brokers=[X])}}}
+        gateway = next(m for m in re.findall(r"fetch\('([^']+)'", self.D.HTML[self.D.HTML.index("function loadGateway(){"):]))
+        answers[gateway] = dict(many("status"), state=many("status", "mode", "broker_mode"), events=[many("ts", "event_type", "broker_mode", "status_before", "status_after")])
+        js = """
+var written = {}, errors = [], window = globalThis, X = %s, answers = %s, refuse = false;
+var els = {}; function el(id){ if(!els[id]){ var h = ''; els[id] = {id:id, style:{}, value: ({mrConfirm:'RESET', mrReason:'a long reason', mrTotp:'123456', raDecLimit:'50'})[id] || '', textContent:'', checked:false, classList:{add(){},remove(){},toggle(){}},
+  addEventListener(){}, appendChild(){}, getContext(){ return {}; }, querySelectorAll(){ return []; }};
+  Object.defineProperty(els[id], 'innerHTML', {get: function(){ return h; }, set: function(v){ h = String(v); (written[id] = written[id] || []).push(h); }}); } return els[id]; }
+var document = {getElementById: el, querySelectorAll: function(){ return []; }, querySelector: function(){ return null; }, createElement: function(){ return el('made'); }, addEventListener(){}, body: {appendChild(){}, removeChild(){}}};
+var location = {reload(){}}; var localStorage = {getItem(){ return null; }, setItem(){}}; function alert(){} function confirm(){ return true; } function Chart(){ this.destroy = function(){}; }
+globalThis.setInterval = function(){ return 1; }; globalThis.clearInterval = function(){};
+process.on('unhandledRejection', function(e){ errors.push(String(e)); });
+globalThis.fetch = function(url, o){ var u = String(url).split('?')[0]; if(!(u in answers)) return Promise.reject(new Error('no answer for ' + u));
+  var bad = refuse && o && o.method === 'POST'; return Promise.resolve({ok: !bad, status: bad ? 400 : 200, json: function(){ return Promise.resolve(bad ? {error: X, errors: [{path: X, code: X, msg: X}], hint: X} : JSON.parse(JSON.stringify(answers[u]))); }}); };
+%s
+;(async function(){
+  var wait = function(){ return new Promise(function(r){ setTimeout(r, 15); }); };
+  var step = async function(name, f){ try { f(); } catch(e){ errors.push(name + ': ' + e); } await wait(); };
+  await step('status', loadStatus); await step('sig', loadSig); await step('all', loadAllSig); await step('log', loadLog); await step('full', loadFullLog); await step('sent', loadSentimentConfig);
+  await step('bt', function(){ renderBtResults(answers['/api/backtest/status']); }); await step('hist', loadHistory); await step('strategy', loadStrategy);
+  await step('audit', function(){ renderAudit([{ts:X, version:X, by:X, confluence:{min_valid_tfs:X}, long:{rsi_min:X, rsi_max:X}, short:{rsi_min:X}, risk:{atr_stop_mult:X, atr_target_mult:X}, routing:{etoro_min_tfs:X, ibkr_min_tfs:X}}]); });
+  await step('recovery', loadRecovery); await step('reset', executeRecovery); await step('recovery', loadRecovery); refuse = true; await step('reset2', executeRecovery); await step('ba', saveBrokerAllocation); refuse = false;
+  await step('risk', function(){ loadRisk(); }); await step('ra', loadRiskAuthority);
+  await step('badge', function(){ el('zero').innerHTML = _raStatusBadge(X, true, true) + _raFmtUsd(X) + _raFmtBool(X) + _baBadge(X); });
+  console.log(JSON.stringify([written, errors]));
+})();
+""" % (json.dumps(X), json.dumps(answers), "\n".join(re.findall(r"<script>(.*?)</script>", self.D.HTML, re.S)))
+        r = subprocess.run(["node", "-"], input=js, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        written, errors = json.loads(r.stdout.splitlines()[-1])
+        self.assertEqual(errors, [])
+        own = set(re.findall(r"""on\w+=["']([^"']*)""", self.D.HTML))
+        problems = []
+
+        class Reader(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag in ("img", "script", "iframe") or any(k == "x" or k.startswith("on") and v not in own for k, v in attrs):
+                    problems.append((name, tag, attrs))
+        shown = 0
+        for name, texts in written.items():
+            for t in texts:
+                shown += "onerror=alert(1)" in t
+                Reader().feed(t)
+                self.assertNotIn(X[:12], t, name)
+        self.assertEqual(problems, [])
+        # Every element that any script fills with innerHTML was filled, and the hostile text really arrived there.
+        ids = set(re.findall(r"getElementById\('(\w+)'\)\.innerHTML", self.D.HTML)) | {"sigWrap", "allSig", "logbox", "fullLog", "bs_by_conf", "bs_by_dir", "bs_by_route", "bs_by_tf", "bs_by_tf_combo", "btPartialWarn", "btDataStatus", "btDiagContent",
+               "btTradeTable", "btTFContent", "btMonthlyContent", "btSymContent", "btHistoryContent", "sentConfigBody", "tfToggles", "auditWrap", "mrResult", "gwEvents", "rDailyLossBlock", "rSnapshot", "rRejections", "rConfigForm", "bm_verdict", "baMsg"}
+        self.assertEqual(ids - set(written), set())
+        silent = {n for n in ids if not any("alert(1)" in t for t in written[n])}
+        self.assertEqual(silent, {"rKillSwitch", "rDailyPnl", "raAnyPnlUnknown", "raAnyExpUnknown", "raBanner", "raCombinedCap", "raCombinedLoss", "rDailyLossBlock", "tfToggles", "bm_verdict"})
+        self.assertGreater(shown, 25)
+
+
+TOKENS = re.compile(r"""(?P<c>//[^\n]*|/\*.*?\*/)|(?P<s>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|(?P<r>(?<=[(,=:])\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+/[gimsuy]*)|(?P<w>[\w$.]+)|(?P<n>\s+)|(?P<p>[-+*/%=!<>&|]+|.)""", re.S)
+
+
+def html_operands(js):
+    """[(offset, text)]: every operand of a chain a + b + c in which one fixed text is HTML (has < or > or an entity, or opens an attribute), at any depth."""
+    t = [(m.lastgroup, m.group().strip(), m.start()) for m in TOKENS.finditer(js) if m.lastgroup not in ("c", "n")]
+    out = []
+
+    def fixed(o):
+        return len(o) == 1 and o[0][0] == "s"
+
+    def group(i):
+        chain, cur = [], []
+
+        def end():
+            nonlocal chain, cur
+            chain, whole = [], chain + ([cur] if cur else [])
+            cur = []
+            if len(whole) > 1 and any(fixed(o) and re.search(r"[<>]|&#?\w+;|=[\"'].$", o[0][1]) for o in whole):
+                out.extend((o[0][2], " ".join(x[1] for x in o)) for o in whole if not fixed(o))
+        while i < len(t):
+            kind, v, _ = t[i]
+            if kind == "p" and v in "([{":
+                j = group(i + 1)
+                cur += t[i:j + 1]
+                i = j
+            elif kind == "p" and v in ")]}":
+                end()
+                return i
+            elif kind == "p" and v == "+":
+                chain, cur = chain + ([cur] if cur else []), []
+            elif kind == "p" and v in (";", ",", "?", ":", "=", "+=", "==", "===", "!=", "!==", "&&", "||", "=>", "<", ">", "<=", ">=") or kind == "w" and v in ("return", "var", "if", "else", "for"):
+                end()
+            else:
+                cur.append(t[i])
+            i += 1
+        end()
+        return i
+    group(0)
+    return out
 
 
 class Unchanged(unittest.TestCase):

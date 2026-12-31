@@ -33,6 +33,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import _test_isolation  # noqa: E402
 _test_isolation.install()
@@ -78,11 +79,17 @@ def entry_orders(broker):
     return len([o for o in broker.raw_state()["orders"] if o["kind"] == "entry"])
 
 
+def risk_halt_events(db):
+    with sqlite3.connect(db) as c:
+        return [r[0] for r in c.execute("SELECT kind FROM loop_risk_events ORDER BY n")]
+
+
 class LoopHarness:
     """Temp journal + lock + simulated broker + recording gates."""
 
     def __init__(self, testcase, *, config=None, candidates=None, prices=None, state_path=None,
                  broker=None, once=False):
+        self.test = testcase
         self.dir = tempfile.mkdtemp(prefix="d23_")
         testcase.addCleanup(shutil.rmtree, self.dir, True)
         self.db = os.path.join(self.dir, "paper_lifecycles.db")
@@ -130,12 +137,22 @@ class LoopHarness:
         return self.kill
 
     def make_loop(self, **overrides):
+        kw = self._loop_args(**overrides)
+        b = kw["broker"]
+        if b.data_source != "simulated":                     # R56-1: such an account needs the operator's starting point
+            import _test_operator
+            if not risk_halt_events(self.db):
+                peak = b._s["cash"] if isinstance(b, SimulatedPaperBroker) else 1_000_000.0
+                _test_operator.starting_point(self.test, self.db, b.account, peak, data_source=b.data_source)
+        return PaperLearningLoop(**kw)
+
+    def _loop_args(self, **overrides):
         kw = dict(journal=LoopJournal(self.db), broker=self.broker, d0_gate=self._d0,
                   d1_gate=self._d1, kill_switch_active=self._kill, risk_gate=self._risk,
                   candidate_provider=self._provide, lock_path=self.lock,
                   config=self.config, clock=self.clock, pid=os.getpid())
         kw.update(overrides)
-        return PaperLearningLoop(**kw)
+        return kw
 
     def tick(self, minutes_after=None):
         if minutes_after:
@@ -220,16 +237,11 @@ class D23HappyPathAndOutcomes(unittest.TestCase):
         self.assertEqual(o["exit_price"], 93.0)
         self.assertAlmostEqual(o["realized_pnl"], -9.0)
 
-    def test_short_take_profit(self):
+    def test_no_short_entry_even_when_shorts_are_allowed(self):
+        """R56-6: the limit price of a short sale bounds what it brings in, not how large it becomes."""
         h = LoopHarness(self, config=LoopConfig(allow_short=True, max_hold_minutes=600),
                         candidates=[cand(direction="short", entry=100, sl=105, tp=90)])
-        h.tick()
-        h.tick(15)
-        h.prices["AAA"] = 89.0
-        h.tick(15)
-        o = h.outcomes()[0]
-        self.assertEqual((o["direction"], o["exit_reason"], o["exit_price"]), ("short", "take_profit", 90.0))
-        self.assertAlmostEqual(o["gross_pnl"], 10.0)
+        self.assertEqual((h.tick()["entry_block"], h.submits(), h.calls["risk"]), ("short_entry_not_bounded", 0, 0))
 
     def test_time_stop_flattens_and_records(self):
         h = LoopHarness(self, config=LoopConfig(max_hold_minutes=60), once=True)
@@ -616,7 +628,9 @@ class D23RiskAuthorityReal(_AlpacaCreds):
         lane = {"ibkr_paper.auto_trading_enabled": True,
                 "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}
         with fx.conn() as c:
-            save_policy(c, F._valid_policy(**{**lane, **policy_overrides}))
+            save_policy(c, F._valid_policy(**{**lane, "global.max_auto_trading_capital": 50_000.0, **policy_overrides}))
+            import _test_operator
+            _test_operator.signed_limits(self, c)
             F._seed_fresh_all_scopes(c)
         return fx.path
 
@@ -696,10 +710,12 @@ class D23MarketStateBoundary(_AlpacaCreds):
         from bot.paper_loop_d2.risk_gate import make_risk_authority_gate
 
         def with_limits():                       # A50-1: without stored limits M14 is not even asked
+            import _test_operator
             import test_m14_f_preflight as F
             from bot.broker_allocation import save_policy
             c = sqlite3.connect(":memory:")
-            save_policy(c, F._valid_policy())
+            save_policy(c, F._valid_policy(**{"global.max_auto_trading_capital": 50_000.0}))
+            _test_operator.signed_limits(self, c)
             return c
         return make_risk_authority_gate(conn_factory=with_limits,
                                         market_state=state, clock=lambda: now, **kw)
@@ -1353,6 +1369,7 @@ class FakeWorld:
         self.cancelled = []
         self.calls = []
         self.next_id = 100
+        self.fill_price = 100.0      # a limit entry below it is not filled
         self.next_perm = 9000
         self.parent_status = "Submitted"
         self.fill_market = False
@@ -1451,14 +1468,15 @@ class FakeIB:
         self.w.next_perm += 1
         order.permId = self.w.next_perm
         status = self.w.parent_status if not getattr(order, "parentId", 0) else "PreSubmitted"
-        if order.orderType == "MKT" and getattr(order, "parentId", 0) == 0 and self.w.fill_market:
+        if getattr(order, "parentId", 0) == 0 and self.w.fill_market and (
+                order.orderType == "MKT" or order.lmtPrice >= self.w.fill_price):
             status = "Filled"
             sign = 1 if order.action == "BUY" else -1
             cur = sum(p.position for p in self.w.positions if p.contract.conId == contract.conId)
             if not self.w.position_lags:
                 self.w.set_position(contract.symbol, contract.conId, cur + sign * order.totalQuantity)
             self.w.add_execution(contract.symbol, contract.conId, "BOT" if sign > 0 else "SLD",
-                                 order.totalQuantity, 100.0, ref=order.orderRef, perm=order.permId)
+                                 order.totalQuantity, self.w.fill_price, ref=order.orderRef, perm=order.permId)
         tr = SimpleNamespace(contract=contract, order=order,
                              orderStatus=SimpleNamespace(status=status, permId=order.permId), log=[])
         self.w.placed.append(order)
@@ -1482,6 +1500,11 @@ class FakeIB:
 
 
 class D23IbkrAdapter(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": "America/New_York"})      # R56-3: known, or nothing is sent
+        p.start()
+        self.addCleanup(p.stop)
+
     PARAMS = staticmethod(lambda: ("127.0.0.1", 4002, ACCT, 1))
 
     def adapter(self, world=None, **kw):
@@ -1498,7 +1521,8 @@ class D23IbkrAdapter(unittest.TestCase):
         args.update(kw)
         return IbkrLoopBroker(**args)
 
-    REQ = BracketRequest("slot:x|AAA", "AAA", "long", 1, 100.0, 95.0, 110.0, "s", order_ref="M21L:j:x|AAA")
+    REQ = BracketRequest("slot:x|AAA", "AAA", "long", 1, 100.0, 95.0, 110.0, "s", order_ref="M21L:j:x|AAA",
+                         max_entry_price=102.0)
 
     def test_refuses_non_paper(self):
         for kw in (dict(is_live=lambda: True), dict(get_params=lambda: ("h", 4001, ACCT, 1)),
@@ -1514,7 +1538,7 @@ class D23IbkrAdapter(unittest.TestCase):
         self.assertEqual({o.orderRef for o in (parent, tp, sl)}, {"M21L:j:x|AAA"})
         self.assertEqual({o.account for o in (parent, tp, sl)}, {ACCT})
         self.assertEqual((tp.parentId, sl.parentId), (parent.orderId, parent.orderId))
-        self.assertEqual((parent.orderType, tp.orderType, sl.orderType), ("MKT", "LMT", "STP"))
+        self.assertEqual((parent.orderType, parent.lmtPrice, tp.orderType, sl.orderType), ("LMT", 102.0, "LMT", "STP"))
         self.assertEqual((ack.order_ref, ack.con_id, ack.account), ("M21L:j:x|AAA", "111", ACCT))
         self.assertEqual({k: v.perm_id for k, v in ack.legs.items()},
                          {"entry": str(parent.permId), "take_profit": str(tp.permId),
@@ -1701,6 +1725,8 @@ class D23IbkrAdapter(unittest.TestCase):
         b = self.adapter(w, clock=clock)
         d = tempfile.mkdtemp(prefix="d23ib_")
         self.addCleanup(shutil.rmtree, d, True)
+        import _test_operator
+        _test_operator.starting_point(self, os.path.join(d, "j.db"), ACCT)
         loop = PaperLearningLoop(
             journal=LoopJournal(os.path.join(d, "j.db")), broker=b, d0_gate=lambda: (True, "ok"),
             d1_gate=lambda: (True, "ok"), kill_switch_active=lambda: False,

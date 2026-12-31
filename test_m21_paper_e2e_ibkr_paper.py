@@ -191,7 +191,13 @@ class Chain:
                         "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso(8)})
         from bot.broker_allocation import save_policy
         with sqlite3.connect(self.signals) as c:
-            save_policy(c, F._valid_policy(**pol))
+            save_policy(c, F._valid_policy(**dict({"global.max_auto_trading_capital": 50_000.0}, **pol)))
+            import _test_operator
+            _test_operator.signed_limits(tc, c)
+        _test_operator.starting_point(tc, self.journal_db, SYN)
+        p = mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": gateway_tz})
+        p.start()
+        tc.addCleanup(p.stop)
         self.candidates = [D23.cand()]
         self.loop = self.make_loop()
 

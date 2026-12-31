@@ -19,6 +19,7 @@ from unittest import mock
 import _test_isolation  # noqa: E402
 _test_isolation.install()
 
+import _test_operator  # noqa: E402
 import test_m14_f_preflight as F  # noqa: E402
 import test_m21_1extra_d2_3_learning_loop as D23  # noqa: E402
 import test_m21_paper_e2e_ibkr_paper as E2E  # noqa: E402
@@ -37,11 +38,12 @@ class Limits(D23._AlpacaCreds):
     def gate(self, change=None, policy=None):
         fx = F._DB()
         self.addCleanup(fx.cleanup)
-        lane = {"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}
+        lane = {"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso(), "global.max_auto_trading_capital": 50_000.0}
         with fx.conn() as c:
-            p = policy if policy is not None else F._valid_policy(**lane, **(change or {}))
+            p = policy if policy is not None else F._valid_policy(**dict(lane, **(change or {})))
             if policy is None:
                 save_policy(c, p)
+            _test_operator.signed_limits(self, c)
             F._seed_fresh_all_scopes(c)
         self.db = fx.path
         return make_risk_authority_gate(conn_factory=lambda: sqlite3.connect(fx.path), market_state=D23.market_state(), clock=lambda: D23.MS_NOW)
@@ -90,7 +92,8 @@ class SessionEnd(D23._AlpacaCreds):
         fx = F._DB()
         self.addCleanup(fx.cleanup)
         with fx.conn() as c:
-            save_policy(c, F._valid_policy(**{"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}))
+            save_policy(c, F._valid_policy(**{"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso(), "global.max_auto_trading_capital": 50_000.0}))
+            _test_operator.signed_limits(self, c)
             F._seed_fresh_all_scopes(c)
 
         def slow():
@@ -190,10 +193,11 @@ class Adapter(D23.D23IbkrAdapter):
         evening = datetime(2027, 1, 20, 20, 0, tzinfo=UTC)
         with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": "America/New_York"}):         # a zone that is set does not replace the others
             self.assertFalse(self.lookup(evening, evening + timedelta(hours=4, minutes=30)).complete)
+        self.assertTrue(self.lookup(noon, noon + timedelta(minutes=30)).complete)
         with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": "Nowhere/City"}):
             self.assertFalse(self.lookup(noon, noon + timedelta(minutes=1)).complete)
-        with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": ""}):
-            self.assertTrue(self.lookup(noon, noon + timedelta(minutes=30)).complete)
+        with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": ""}):                       # R56-3: not known
+            self.assertFalse(self.lookup(noon, noon + timedelta(minutes=30)).complete)
 
     def test_twelve_hours_stay_the_longest_look_even_within_one_day(self):
         early = datetime(2027, 1, 20, 5, 30, tzinfo=UTC)                          # 00:30 in New York
@@ -216,20 +220,19 @@ class TheLoop(unittest.TestCase):
         h.broker.account_snapshot = lambda: AccountSnapshot(account=h.broker.account, net_liquidation=value, cash=value, currency=currency, as_of_utc=h.clock().isoformat(), data_source=h.broker.data_source)
 
     def test_a_loss_of_ten_percent_from_the_peak_stops_new_entries(self):
+        """What happens AFTER such a stop is in test_m21_r56_corrections.py."""
         for value, blocked in ((90_100.0, False), (90_000.0, True), (50_000.0, True)):
             h = D23.LoopHarness(self)
             candidates, h.candidates = h.candidates, []
             self.snapshot(h, 100_000.0)
             h.tick()
-            self.snapshot(h, 60_000.0)                                            # in between, and forgotten again
-            h.tick(15)
             h.candidates = candidates
             self.snapshot(h, value)
             h.loop = h.make_loop()                                                # a restart forgets nothing
             r = h.tick(15)
             self.assertEqual((r["entry"] is None, h.submits()), (blocked, 0 if blocked else 1), r["entry_block"])
             if blocked:
-                self.assertTrue(r["entry_block"].startswith("drawdown_limit:"), r["entry_block"])
+                self.assertTrue(r["entry_block"].startswith("risk_halt:drawdown_"), r["entry_block"])
 
     def test_another_currency_or_an_unreadable_history_is_unknown(self):
         h = D23.LoopHarness(self)
@@ -238,11 +241,11 @@ class TheLoop(unittest.TestCase):
         h.tick()
         h.candidates = candidates
         self.snapshot(h, 100_000.0, "USD")
-        self.assertEqual((h.tick(15)["entry_block"], h.submits()), ("drawdown_unknown:currency", 0))
+        self.assertEqual((h.tick(15)["entry_block"], h.submits()), ("risk_halt_unknown:currency", 0))
         h = D23.LoopHarness(self)
-        with mock.patch.object(type(h.loop.journal), "equity_history", side_effect=sqlite3.OperationalError("locked"), create=True):
+        with mock.patch.object(type(h.loop.journal), "risk_block", side_effect=sqlite3.OperationalError("locked")):
             r = h.tick()
-        self.assertEqual((r["entry_block"], h.submits()), ("drawdown_unknown:OperationalError", 0))
+        self.assertEqual((r["entry"], h.submits()), (None, 0), r)
 
     def test_the_limit_can_only_be_made_tighter(self):
         for bad in (0.0, -0.1, 0.11, 1.0, float("nan"), True, None):
@@ -305,6 +308,7 @@ class TheLoop(unittest.TestCase):
         h.tick()
         c = h.candidates[0]
         self.assertAlmostEqual(h.last_risk_kw["notional_usd"], c.entry_ref_price * (1 + h.config.max_entry_drift_pct))
+        self.assertEqual(h.orders()[0]["max_entry_price"], h.last_risk_kw["notional_usd"])            # R56-6: and that is the limit price of the order
 
     def test_an_order_from_before_midnight_is_not_written_down_as_never_sent(self):
         """Crash after sending; the order was filled and closed before midnight; the loop is back in the night."""
@@ -314,6 +318,8 @@ class TheLoop(unittest.TestCase):
         world = D23.FakeWorld()
         a = Adapter("test_a_look_across_midnight_is_never_complete")
         broker = a.adapter(world, clock=loop.clock)
+        a.setUp()
+        self.addCleanup(a.doCleanups)
         loop.loop = loop.make_loop(broker=broker, candidate_provider=lambda now: [])
         loop.loop.journal.begin_cycle("k", 1, sent)
         loop.loop.journal.plan_order(client_ref="k|AAA", cycle_key="k", strategy_id="s", symbol="AAA", direction="long", qty=1, entry_ref_price=100.0, stop_loss=95.0, take_profit=110.0, score=80.0,
@@ -338,7 +344,7 @@ class WholeChain(E2E._E2E):
 class CheckLimits(unittest.TestCase):
     """tools/paper_loop/check_limits.py: read the stored limits before the first supervised trade."""
 
-    def run_it(self, policy=None, path=None):
+    def run_it(self, policy=None, path=None, signed=True):
         import contextlib
         import io
         from tools.paper_loop import check_limits as C
@@ -348,6 +354,8 @@ class CheckLimits(unittest.TestCase):
                 c.execute("CREATE TABLE portfolio_risk_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
                 if policy:
                     save_policy(c, policy)
+                    if signed:
+                        _test_operator.signed_limits(self, c)
         content = lambda: Path(path).read_bytes() if os.path.exists(path) else None  # noqa: E731
         before = content()
         out = io.StringIO()
@@ -356,12 +364,16 @@ class CheckLimits(unittest.TestCase):
         self.assertEqual(content(), before)      # it only reads
         return rc, out.getvalue()
 
-    def test_only_a_complete_set_is_ok(self):
-        self.assertEqual(self.run_it(F._valid_policy())[0], 0)
-        rc, out = self.run_it(F._valid_policy(**{"ibkr.max_daily_loss": 0.0}))
+    def test_only_a_complete_and_signed_set_is_ok(self):
+        ok = {"global.max_auto_trading_capital": 50_000.0}
+        self.assertEqual(self.run_it(F._valid_policy(**ok))[0], 0)
+        rc, out = self.run_it(F._valid_policy(**ok), signed=False)
+        self.assertEqual((rc, "risk_limits_not_signed:no_signed_limits" in out), (1, True))
+        rc, out = self.run_it(F._valid_policy(**ok, **{"ibkr.max_daily_loss": 0.0}))
         self.assertEqual(rc, 1)
         self.assertIn("ibkr.max_daily_loss", out)
         self.assertIn("NOT SET", out)
+        self.assertIn("risk_limits_too_high:global.max_auto_trading_capital", self.run_it(F._valid_policy())[1])
 
     def test_nothing_stored_or_no_database_is_not_ok(self):
         self.assertEqual(self.run_it()[0], 1)
@@ -372,7 +384,7 @@ class CheckLimits(unittest.TestCase):
 
 class SetLimits(unittest.TestCase):
     """tools/paper_loop/set_limits.py: the only supported way to store the limits (A50-8: the page cannot)."""
-    GOOD = {"--capital": "1500", "--single": "1500", "--daily-loss": "100", "--positions": "1", "--global-capital": "5000", "--operator": "op"}
+    GOOD = {"--capital": "1500", "--single": "1500", "--daily-loss": "100", "--positions": "1", "--global-capital": "5000"}
 
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -381,15 +393,30 @@ class SetLimits(unittest.TestCase):
         with sqlite3.connect(self.db) as c:
             c.execute("CREATE TABLE portfolio_risk_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
 
-    def run_it(self, *extra, **change):
+    def run_it(self, *extra, sign="operator", **change):
+        """With --write: the operator (or ``sign``) signs exactly what the tool prints, and the tool gets the file."""
         import contextlib
         import io
         from tools.paper_loop import set_limits as S
-        args = dict(self.GOOD, **{"--" + k.replace("_", "-"): v for k, v in change.items()})
+        args = [x for kv in dict(self.GOOD, **{"--" + k.replace("_", "-"): v for k, v in change.items()}).items() for x in kv] + ["--db", self.db]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            if "--write" in extra and sign:
+                _test_operator.install(self)
+                f = _test_operator.approval_file(self, lambda *t: self.printed(S, args + ["--text", *t]), who=sign)
+                if f is None:
+                    return 2, "refused already when the text was asked for"
+                extra = extra + ("--approval", f)
+            rc = S.main(args + list(extra))
+        return rc, out.getvalue()
+
+    @staticmethod
+    def printed(tool, args):
+        import contextlib
+        import io
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = S.main([x for kv in args.items() for x in kv] + ["--db", self.db, *extra])
-        return rc, out.getvalue()
+            return out.getvalue() if tool.main(args) == 0 else None
 
     def stored(self):
         import json
@@ -403,7 +430,7 @@ class SetLimits(unittest.TestCase):
             c.execute("INSERT OR REPLACE INTO portfolio_risk_state VALUES ('broker_allocation_policy',?,'')", (p if isinstance(p, str) else json.dumps(p),))
 
     def test_only_the_five_numbers_change(self):
-        from bot.paper_loop_d2.risk_gate import limits_not_set
+        from bot.paper_loop_d2.limits import limits_not_set
         old = F._valid_policy(**{"global.auto_trading_enabled": False, "global.auto_trading_enabled_until_utc": None, "global.kill_switch": True, "ibkr_live.kill_switch": True})
         self.put(old)
         self.assertEqual(self.run_it()[0], 3)
@@ -416,7 +443,7 @@ class SetLimits(unittest.TestCase):
             new[b][k] = old[b][k]
         self.assertEqual(new, old)
         with sqlite3.connect(self.db) as c:
-            self.assertEqual(c.execute("SELECT COUNT(*), MAX(operator) FROM risk_limit_changes").fetchone(), (1, "op"))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM risk_limit_changes").fetchone(), (1,))
 
     def test_an_empty_database_gets_limits_and_no_authorisation(self):
         self.assertEqual(self.run_it("--write")[0], 0)
@@ -426,7 +453,7 @@ class SetLimits(unittest.TestCase):
 
     def test_refusals_change_nothing(self):
         from tools.paper_loop import set_limits as S
-        for bad in (dict(capital="0"), dict(daily_loss="-1"), dict(positions="0"), dict(capital="inf"), dict(capital="nan"), dict(single="1501"), dict(global_capital="1000"), dict(operator=" ")):
+        for bad in (dict(capital="0"), dict(daily_loss="-1"), dict(positions="0"), dict(capital="inf"), dict(capital="nan"), dict(single="1501"), dict(global_capital="1000"), dict(capital="50001", global_capital="60000"), dict(capital="6000", single="5001", global_capital="6000"), dict(daily_loss="3001"), dict(positions="11"), dict(global_capital="50001")):
             self.assertEqual(self.run_it("--write", **bad)[0], 2, bad)
             self.assertIsNone(self.stored(), bad)
         for block in ("global", "ibkr_paper", "ibkr_live"):
@@ -435,7 +462,7 @@ class SetLimits(unittest.TestCase):
             self.put(p)
             rc, out = self.run_it("--write")
             self.assertEqual((rc, self.stored()), (2, p), block)
-            self.assertIn("revoke it first", out)
+            self.assertIn("revoke it first", self.run_it()[1])
         for broken in ("{not json", "[1]"):
             self.put(broken)
             self.assertEqual(self.run_it("--write")[0], 2)
@@ -443,12 +470,12 @@ class SetLimits(unittest.TestCase):
                 self.assertEqual(c.execute("SELECT value FROM portfolio_risk_state").fetchone()[0], broken)
         with sqlite3.connect(self.db) as c:
             with self.assertRaises(S.Refused):
-                S.set_limits(c, {"ibkr.max_daily_loss": 1.0}, operator="op", write=True)
+                S.set_limits(c, {"ibkr.max_daily_loss": 1.0}, database=self.db, write=True)
         c.close()
         self.put(F._valid_policy(**{"global.auto_trading_enabled": False, "global.auto_trading_enabled_until_utc": None}))
         with sqlite3.connect(self.db) as c:
             with self.assertRaises(S.Refused):                                    # also when the other four are already there
-                S.set_limits(c, {"ibkr.max_daily_loss": 1.0}, operator="op", write=True)
+                S.set_limits(c, {"ibkr.max_daily_loss": 1.0}, database=self.db, write=True)
         c.close()
         self.db += ".missing"
         self.assertEqual(self.run_it("--write")[0], 2)

@@ -121,6 +121,7 @@ class BracketRequest:
     take_profit: float
     strategy_id: str
     order_ref: str = ""   # broker-visible identity set on every leg
+    max_entry_price: Optional[float] = None    # R56-6: limit price of the entry; a broker refuses None
 
 
 @dataclass(frozen=True)
