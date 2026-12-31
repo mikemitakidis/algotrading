@@ -556,6 +556,26 @@ class ThirdReview(Base):
         half = tuple(dataclasses.replace(f, exec_id="0000e0d5.9%d.01.01" % k, qty=q) for k, q in enumerate((4.0, 6.0)))
         self.assertTrue(self.settle(ref, fills=half))                                              # two parts are fine
 
+    def test_a_sum_that_is_right_by_chance(self):
+        """In every case the numbers fit. One line of the list cannot be right, so the list proves nothing."""
+        now = datetime.now(UTC)
+        ref = self.filled(("AAPL", "long", 5))
+        own = self.trades().fills[0]
+        other = dataclasses.replace(own, exec_id="0000e0d5.7777.01.01", order_ref="by hand", qty=4.0)
+        change = lambda f, **kw: dataclasses.replace(f, **kw)                                      # noqa: E731
+        for why, after, fills in (("one trade twice", 23, (own, other, other)),
+                                  ("a trade and its correction", 23, (own, other, change(other, exec_id="0000e0d5.7777.01.02"))),
+                                  ("neither bought nor sold", 11, (own, change(other, side="B"))),
+                                  ("a trade of nothing", 15, (own, change(other, qty=0.0))),
+                                  ("more of this order after the reading", 15, (own, change(own, exec_id="0000e0d5.8888.01.01", qty=2.0, time_utc=(now + 20 * SEC).isoformat()))),
+                                  ("this order sells already", 3, (change(own, qty=4.0), change(own, exec_id="0000e0d5.8888.01.01", side="SELL", qty=6.0)))):
+            self.account(("AAPL", "long", after), at=now)
+            self.assertFalse(self.settle(ref, fills=fills, until=now + 60 * SEC), why)
+        self.account(("AAPL", "long", 15), at=now + 60 * SEC)
+        self.assertFalse(self.settle(ref, until=now + 90 * SEC), "a reading from the future")
+        self.account(("AAPL", "long", 19), at=now)
+        self.assertTrue(self.settle(ref, fills=(own, other), until=now + 60 * SEC))
+
     def test_half_an_order_or_one_being_closed_is_not_settled(self):
         now = datetime.now(UTC)
         self.account(at=now - 60 * SEC)
