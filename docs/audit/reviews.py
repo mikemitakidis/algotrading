@@ -9,6 +9,9 @@ PR = "https://github.com/mikemitakidis/algotrading/pull/%d#pullrequestreview-%d"
 CHAT = "relayed by the owner in chat on 31 December 2026; recorded on Issue #3 together with this register"
 A2, PAP = "docs/runbooks/a2/", "docs/runbooks/paper/"
 
+TEN = ["_protected_baselines.py", "bot/paper_loop_d2/journal.py", "bot/paper_loop_d2/risk_gate.py", "bot/paper_loop_d2/risk_refresh.py", "bot/risk_authority/engine.py", "bot/risk_authority/ibkr_paper_pnl_reader.py",
+       "bot/risk_authority/snapshot.py", "dashboard/app.py", "tools/ingest_risk_state.py", "tools/paper_loop/m21_1extra_d2_3_scheduler.py"]
+
 # (pull request, commit reviewed, link, {how: [paths]}, what the review says about its own extent)
 REVIEWS = [
     (34, "f44ca2f9f0bdb55f523176c1439765f9249ab9d4", I3 % 6711240818, dict(full=["docs/reviews/M21_Gate_A1_Review_Package_2026-11-06.md"]), "Gate A-1 package: embedded scripts read and their checksums recomputed"),
@@ -49,6 +52,9 @@ REVIEWS = [
     (54, "a218206d75c6d5051d3f1bd2bda38e58ca43bb81", PR % (54, 6567322724), dict(full=["bot/scanner_risk/permits.py", "bot/scanner_risk/gate.py"]), "correction confirmed in source; two questions"),
     (54, "1b7e4e66c80ec9e348dea7ea677e4c208d116cfb", CHAT, dict(part=["bot/scanner_risk/admission.py", "bot/scanner_risk/permits.py"]), "two findings"),
     (55, "a1ec1e0bbe59205e100a28246eec7375d49775c7", CHAT, {}, "defect confirmed; protected source files unchanged on the head"),
+    (54, "6a78e505e4c47f3f766384c277a976eb82a1a86b", PR % (54, 6576856341), dict(full=["bot/scanner_risk/admission.py", "bot/scanner_risk/permits.py"], part=["test_m22_c01_admission.py"]), "two corrections confirmed in source; one new caution on the release"),
+    (55, "da30c59afe1cb5f8cd6f3f649ecb2940395fd6ca", PR % (55, 6576856545), dict(full=[PAP + "paper_short_check.py", "test_m21_paper_short_check.py"]), "sound for offline development; two gaps: approval and working orders"),
+    (50, "2b8b31a8b149c218b66dfc43532894518d70de72", I3 % 8260817047, dict(part=TEN), "targeted reading of the ten priority files; the review says itself: not a complete line-by-line audit, no file may be set to A"),
 ]
 
 # (number, pull request, reviewed commit, link, finding, answer: commits, state)
@@ -84,19 +90,32 @@ FINDINGS = [
     ("A54-4", 54, "1b7e4e6", CHAT, "shares that were there before counted as proof of a new order", "red `1ac3dc5`, fix `1949864`", "corrected; **new commit not reviewed yet**"),
     ("A55-1", 55, "963bb89 (main)", "found by the author, confirmed by the review of 31 December", "M14 subtracts short positions from the capital in use", "proposal only", "**open on main**: protected file, needs the owner's approval"),
     ("A55-2", 55, "a1ec1e0", CHAT, "nothing stops the paper gateway from being accepted while a short position exists", "`de0f95d`, `da30c59`", "check built; **not reviewed, never run**"),
+    ("A54-5", 54, "6a78e50", PR % (54, 6576856341), "the release believed the caller: who allows it, that the sender has ended, when the broker was asked", "red `5ff9523`, fix `ef15d6d`", "corrected; **new commit not reviewed yet**"),
+    ("A54-6", 54, "6a78e50", "found by the author", "the gateway lists executions only since midnight, so a look on the next day cannot see an order that was filled", "fix `ef15d6d`: the number of shares must be the one from before the order", "corrected; **new commit not reviewed yet**"),
+    ("A55-3", 55, "da30c59", PR % (55, 6576856545), "any address in the form of a comment counted as the operator's approval", "red `7cad759`, fix `25184b3`: signature of the operator, one run", "corrected; **new commit not reviewed yet**; the operator's key does not exist yet"),
+    ("A55-4", 55, "da30c59", PR % (55, 6576856545), "working orders were not looked at", "red `7cad759`, fix `25184b3`", "corrected; **new commit not reviewed yet, never run**"),
+    ("W-1", 0, "4072a2a", I3 % 8260817047, "workflow text: a run could cancel another one", "`independent-suite.yml.example`", "corrected; **not reviewed yet**"),
+    ("W-2", 0, "4072a2a", I3 % 8260817047, "workflow text: `run_attempt == 1` does not stop a new run after another push", "only opening a pull request starts it; job \"gate\" refuses if there was any run besides the known one", "corrected; **not reviewed yet**"),
+    ("A50-1", 50, "2b8b31a", "author's reading", "`engine.py` lines 338-343, 653-655, 693-695, 724-726: **a limit of 0 in the policy means \"no limit\"**, and 0 is the default for capital, positions and daily loss", "none", "**open, also on main**: protected file. Before P3 the stored limits must be checked: none may be 0"),
+    ("A50-2", 50, "2b8b31a", "author's reading", "the drawdown limit never works for `ibkr_paper`: no reader delivers the account's value, and unknown is stored as 0 (`ingest_exposure.py` line 271)", "none", "**open, also on main**: protected files"),
+    ("A50-3", 50, "2b8b31a", "author's reading", "`risk_gate.py` lines 196-222: the market is checked, then the refresh may take up to 210 s, then the order goes out. The session can be over by then; the price is not checked again either", "none", "**open**, comes with #38"),
+    ("A50-4", 50, "2b8b31a", "author's reading", "`ibkr_adapter.py` line 333: a look within 12 hours counts as complete, but the gateway lists executions only since midnight. An order that was filled and closed before midnight is then written down as never sent", "none", "**open, also on main**; which midnight the gateway means is measured in P0/B tests"),
+    ("A50-5", 50, "2b8b31a", "author's reading", "`dashboard/app.py` `_write_env`: a line break in the Telegram token or the password writes any other setting into `.env`, also `IBKR_LIVE_CONFIRMED=yes`", "none", "**open, also on main**; needs a signed-in session"),
+    ("A50-6", 50, "2b8b31a", "author's reading", "`dashboard/app.py` `save_password`: with a password hash in place the button says \"saved\", the old password stays valid, and the new one is stored readable", "none", "**open, also on main**: do not use the button; `tools/set_dashboard_password.py` is the way"),
+    ("A50-7", 50, "2b8b31a", "author's reading", "`dashboard/app.py` line 2292: news headlines are put into the page as code. A prepared headline could act with the operator's session", "none", "**open, also on main**: do not use the sentiment test until corrected"),
     ("A00-1", 0, "963bb89 (main)", "found by the author", "`bot/heartbeat.py`: a late write can replace a newer one; `test_m15_2_health` can fail by chance", "none", "**open on main**: protected file, needs the owner's approval"),
 ]
 
 # What ran on the server, by the owner's approval. Output seen by the reviewer, files not executed by him.
 SERVER = {
     34: "`76179fa`: read-only checks, once, 29 December (containment 0, precheck 3, inventory 0, time zone 3). `f44ca2f`: containment check before and after the merges of 7 November",
-    44: "`b5245d0`: approval A, once, 29 December (3 / 3 / 3, no error output). B, C0, C1, C never ran",
+    44: "`b5245d0`: approval A, once, 29 December (3 / 3 / 3, no error output). `f4eebb8`: **B and C0, once each, 31 December, both exit 0** ([evidence](https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-8261641351)). C1, C never ran",
 }
 
 # The author's own complete runs of the test suite in a fresh copy. NOT independent evidence. (commit, modules, failed)
 AUTHOR = {34: ("76179fa", 130, 0), 36: ("dc39c2e", 136, 0), 37: ("2b51d66", 137, 0), 38: ("f09543b", 138, 0), 39: ("b3207fd", 139, 0), 40: ("5f23352", 140, 0), 41: ("187e787", 142, 0), 42: ("a8a53fe", 143, 0),
           44: ("5dd7d21", 131, 0), 45: ("08bb844", 144, 0), 46: ("31ebed8", 136, 0), 47: ("2e7212d", 144, 0), 49: ("6e5e3ba", 145, 0), 50: ("2b8b31a", 150, 0), 51: ("b987e7c", 138, 0), 53: ("2088bc7", 136, 0),
-          54: ("6a78e50", 146, 0), 55: ("da30c59", 137, 0)}
+          54: ("9889006", 146, 0), 55: ("25184b3", 137, 0)}
 
 # What to read first: the closer a file is to orders, limits and keys, the earlier. (name, pattern)
 ORDER = [
@@ -108,3 +127,17 @@ ORDER = [
     ("6. Tests", r"test_"),
     ("7. Documents", r".*\.md$"),
 ]
+
+# The author's own complete reading. NOT independent: it changes no state A to D. (commit, {file: lines read, what was not read})
+AUTHOR_READ = ("2b8b31a8b149c218b66dfc43532894518d70de72", {
+    "_protected_baselines.py": ("1-191 of 191", "", "The texts say PENDING although the guard already lets the files pass. A green guard is therefore no proof of approval."),
+    "bot/paper_loop_d2/journal.py": ("1-448 of 448", "", "nothing found"),
+    "bot/paper_loop_d2/risk_gate.py": ("1-236 of 236", "", "A50-3"),
+    "bot/paper_loop_d2/risk_refresh.py": ("1-139 of 139", "", "A50-3"),
+    "bot/risk_authority/engine.py": ("1-1005 of 1005", "", "A50-1, A50-2. Also: the comment at line 794 speaks of three fresh readings, the code asks for one; `leverage` is recorded but no gate looks at it (the eToro path refuses anything but 1 elsewhere)"),
+    "bot/risk_authority/ibkr_paper_pnl_reader.py": ("1-511 of 511", "", "nothing new. Counts realised losses only, as M14 is built"),
+    "bot/risk_authority/snapshot.py": ("1-310 of 310", "", "A50-2: an empty number is read as 0 (lines 181-190)"),
+    "tools/ingest_risk_state.py": ("1-287 of 287", "", "nothing found"),
+    "tools/paper_loop/m21_1extra_d2_3_scheduler.py": ("1-326 of 326", "", "nothing found in the file; A50-4 concerns the adapter it builds"),
+    "dashboard/app.py": ("1-250 and 4063-6366 of 6366, all of its Python", "251-4062, the page itself (HTML and JavaScript): searched for calls that change something and for unprotected text, **not read line by line**", "A50-5, A50-6, A50-7. Also: line 5732 uses a name that does not exist, so a database error gives a plain error page; an unreadable kill switch is shown as \"off\" in `/api/health`"),
+})

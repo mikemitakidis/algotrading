@@ -1,0 +1,16 @@
+A50-1  a limit of 0 in the policy
+  every IBKR limit 0 (the default), 40,000 USD in 9 positions and 2,900 USD lost today: ('allow', ())
+  the same with limits of 1,500 / 1 / 100:                                              ('block', ('broker_capital_cap_exceeded',))
+A50-2  the drawdown limit of the paper account
+  ingestion: exposure_partial | stored (peak_equity, drawdown): (None, 0.0)
+  a position that has lost 90 percent; the limit is 10 percent; M14 sees a drawdown of 0 and never stops for it
+A50-3  time that passes between the check of the market and the decision
+  the session closes in 60 s, the refresh takes 200 s: (True, 'risk_authority_allow', 'd') | asked again now: (False, 'market_state_stale')
+A50-4  an order that was filled and closed before midnight, looked for after midnight
+  21 Jan 01:00 UTC,  5.0 hours later: complete=True []
+  21 Jan 07:54 UTC, 11.9 hours later: complete=True []
+  21 Jan 08:06 UTC, 12.1 hours later: complete=False ['outside_execution_history_window']
+A50-5 to A50-7  the dashboard (a signed-in browser is needed for all of them)
+  A50-5 a Telegram token with a line break; .env then contains: ['IBKR_LIVE_CONFIRMED=yes'] | answer: 200
+  A50-6 'change password' while a hash is set. answer: {'ok': True} | new accepted: False | old accepted: True | .env: ['DASHBOARD_PASSWORD=<the new password, readable>']
+  A50-7 news headlines are put into the page as code: d.headlines.map(function(h){return '<li>'+h+'</li>';}) | the page has functions that would protect them, unused here: 3

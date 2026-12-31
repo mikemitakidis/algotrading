@@ -197,7 +197,7 @@ def readme(reg):
          "**Result: the audit is not complete.** The open pull requests hold %d different file versions (a file that several of them change counts once per version)." % len(best), "",
          "| | All files | Code, scripts and settings (no tests, no documents) |", "|---|---|---|"]
     L += ["| **%s** %s | %d | %d |" % (k, STATE[k], c[k], cc[k]) for k in "ABCD"]
-    L += ["", "**B is no complete reading either.** `bot/risk_authority/engine.py`, which decides about every order, is only B in its final form: one part of it was inspected (#45). Its largest change, the separation of paper and live money (#36), was confirmed in one sentence.", "",
+    L += ["", "**B is no complete reading either.** `bot/risk_authority/engine.py`, which decides about every order, is only B in its final form.", "",
           "No complete test run by somebody else has passed yet: the one of 30 December failed in all 16 jobs.", "",
           "A file counts as looked at only if a review **names or describes it**. Reviews that speak of \"the changed files\" in general may have covered more; that cannot be proven and is not counted.", "",
           "## Pull requests", "", "| PR | Head | Files | A | B | C | D | Present head reviewed? | Independent run | Author's own full run (not independent) |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -213,11 +213,15 @@ def readme(reg):
           "| Left out by GitHub | Lines | Read it in | Review |", "|---|---|---|---|"]
     L += ["| [%s](%s) | +%d −%d | %s | %s |" % (f["path"], f["url"], f["added"], f["deleted"], " ".join("#%d" % q for q in f["comes_from"]), f["review_state"]) for f in hidden]
     L += ["", "## What still has to be read", "", "Proposed order: the closer to orders, limits and keys, the earlier. **C** = changed since the review, **D** = not named in any review.", ""]
-    top = [f for f in n50 if group(f["path"])[0] in "12" and f["review_state"] in "BCD"]
-    must = [f for f in top if f["review_state"] != "B" or f["path"].endswith("/engine.py")]
+    must = [f for f in n50 if f["path"] in R.TEN]
+    head50, read = R.AUTHOR_READ
+    assert head50 == by[50]["head"] and set(read) == set(R.TEN), "the reading is for another commit"
     L += ["**First, for the merge of #50:** these %d files decide about orders, limits, start and stop. Together %d added lines, in their final form." % (len(must), sum(f["added"] for f in must)), "", "| File | Lines | State | Change to read |", "|---|---|---|---|"]
     L += ["| [%s](%s) | +%d −%d | %s | %s |" % (f["path"], f["url"], f["added"], f["deleted"], f["review_state"], " ".join("#%d" % r["pr"] for r in reg if r["pr"] < 50 and f["path"] in {x["path"] for x in r["files"]})) for f in must]
-    L += [""]
+    L += ["", "### Reading of these ten files", "", "ChatGPT read them **in part** on 31 December ([review](%s)) and asked that none of them be set to A. The author has read them line by line at `%s`. **That is not independent and changes no state.**" % (R.I3 % 8260817047, head50[:12]), "",
+          "| File | Lines read by the author | Not read | Result |", "|---|---|---|---|"]
+    L += ["| `%s` | %s | %s | %s |" % (p, *read[p]) for p in R.TEN]
+    L += ["", "Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`.", ""]
     for g, _ in R.ORDER:
         todo = sorted((k for k in best if best[k] in "CD" and group(k[0]) == g), key=lambda k: k[0])
         if g.startswith(("6", "7")):
@@ -228,15 +232,16 @@ def readme(reg):
             n, f = first(k)
             L += ["| [%s](%s) | #%d | +%d −%d | %s |" % (k[0], f["url"], n, f["added"], f["deleted"], best[k])]
         L += [""]
-    openf = [x for x in R.FINDINGS if "open on main" in x[6] or "not reviewed" in x[6] or "no review" in x[6] or "not run independently" in x[6]]
+    openf = [x for x in R.FINDINGS if "**open" in x[6] or "not reviewed" in x[6] or "no review" in x[6] or "not run independently" in x[6]]
     L += ["## Findings that are not finished", "", "| No. | PR | Finding | Answer | State |", "|---|---|---|---|---|"] + ["| %s | %s | %s | %s | %s |" % (a, "#%d" % n if n else "main", f, an, st) for a, n, _, _, f, an, st in openf]
     L += ["", "All %d findings are on the pages." % len(R.FINDINGS), "", "## The independent run of 30 December", "",
           "[Run 52831356388](%s), 16 jobs, **all failed**. 1,298 of the 1,300 failing tests failed because of empty settings in the workflow file, two because of a test that read the machine's own folders. The results per module are recorded because they are real; **they are no acceptance**." % RUN, "",
           "- Not in that run: #48 (a document), #54, #55.", "- An older commit was tested for: %s." % ", ".join("#%d" % r["pr"] for r in reg if r["independent"] and not r["independent"]["head_is_tested"]),
-          "- A second run needs the owner's approval. None is given.", "", "## Limits of this register", "",
+          "- A second run needs the owner's approval. None is given. The corrected text is `independent-suite.yml.example`; `check_suite_definition.py` checks it offline.", "", "## Limits of this register", "",
           "- The author of the code built it. Please check it by sample; `build_register.py` builds it again from GitHub.",
           "- \"Tests that use it\" means that a test names the file. It does not say how well it is tested.",
           "- Reviews from chat are recorded only where the owner passed them on. **The last versions of #34 and #36 to #40 were approved in chat by 29 December; GitHub holds no text of those reviews**, so their files count as D or C.",
+          "- **A comment on GitHub does not prove who approved something:** the operator and both assistants write under the same account.",
           "- `reviews.py` is kept by hand. A review that is missing there makes the picture worse than it is, never better."]
     (OUT / "README.md").write_text("\n".join(L) + "\n")
 

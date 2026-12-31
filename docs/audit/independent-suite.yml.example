@@ -2,21 +2,55 @@
 #
 # Purpose: run the complete test suite of every open M21/M22 branch once, on GitHub's own machines, so that the result does
 # not come from the author's computer. Read-only, no secrets, no deployment, nothing is stored or published except the log.
-# It is meant for ONE run in the draft PR of the branch ci/independent-suite. That PR is closed afterwards and never merged.
+# It is meant for ONE run in ONE draft PR of the branch ci/independent-suite. That PR is closed afterwards and never merged.
+#
+# ONE APPROVAL IS ONE RUN. What enforces it:
+#   * only OPENING the pull request starts it. A push to an open one does not, and neither does reopening it.
+#   * job "gate" asks GitHub for all runs that this file ever had. Exactly the ones in KNOWN_RUNS and this one may exist; otherwise nothing else starts.
+#   * a repeat of the same run has run_attempt 2 and is refused. NOTE: run_attempt alone is no protection: a NEW run, started by another push or
+#     another pull request, begins at 1 again. That is why the two rules above exist.
+#   * no run can cancel another one.
+# A further run needs a new approval by the operator, a new pull request, and KNOWN_RUNS changed in a reviewed commit. An earlier approval never covers it.
+# PASSED means: job "verdict" is green. A job that was skipped, cancelled or missing makes it red.
 name: independent-suite
 on:
   pull_request:
+    types: [opened]
     branches: [main]
-    paths: [".github/workflows/independent-suite.yml"]      # only a change of this file starts it, so no other PR ever does
+    paths: [".github/workflows/independent-suite.yml"]      # only a pull request that contains this file starts it, so no other PR ever does
 permissions:
   contents: read
 concurrency:
-  group: independent-suite
-  cancel-in-progress: true
+  group: independent-suite-${{ github.run_id }}              # its own group: it neither cancels another run nor waits for one
+  cancel-in-progress: false
 jobs:
+  gate:
+    name: one approval, one run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read                                          # to see the list of runs, nothing else
+    steps:
+      - name: This must be the first run after the known ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KNOWN_RUNS: "52831356388"
+          WHAT: ${{ github.event_name }}/${{ github.event.action }}
+          FROM: ${{ github.event.pull_request.head.repo.full_name }}/${{ github.head_ref }}
+          RUNS: https://api.github.com/repos/${{ github.repository }}/actions/workflows/independent-suite.yml/runs?per_page=100
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "STOP: a repeat of a run is not approved"; exit 1; }
+          test "$WHAT" = pull_request/opened || { echo "STOP: started by something else"; exit 1; }
+          test "$FROM" = mikemitakidis/algotrading/ci/independent-suite || { echo "STOP: another branch"; exit 1; }
+          curl -fsS --max-time 60 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$RUNS" > "$RUNNER_TEMP/runs.json"
+          have=$(jq -er 'if .total_count == (.workflow_runs | length) then [.workflow_runs[].id] | sort | map(tostring) | join(" ") else error("incomplete") end' "$RUNNER_TEMP/runs.json")
+          want=$(printf '%s\n' $KNOWN_RUNS "$GITHUB_RUN_ID" | sort -n | paste -sd' ')
+          test "$have" = "$want" || { echo "STOP: this file has had other runs than the known ones: a new approval is needed"; exit 1; }
+          echo "first run after the known ones"
   suite:
+    needs: gate
     name: ${{ matrix.head.name }}
-    if: github.run_attempt == 1                              # no second try without a new decision; a skipped job is not a pass
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -39,8 +73,8 @@ jobs:
           - {name: "PR 49 day rule", modules: 145, sha: 6e5e3baebc46abd2df4d6e0966a466a14c059724}
           - {name: "PR 51 historical prices", modules: 138, sha: b987e7cecf643d9f066dee3f7defdc00baeb0858}
           - {name: "PR 53 portfolio exposure", modules: 136, sha: 2088bc723b062fe1b33d2ab791394db860673117}
-          - {name: "PR 54 scanner risk gate", modules: 146, sha: 6a78e505e4c47f3f766384c277a976eb82a1a86b}
-          - {name: "PR 55 M14 short proposal", modules: 137, sha: da30c59afe1cb5f8cd6f3f649ecb2940395fd6ca}
+          - {name: "PR 54 scanner risk gate", modules: 146, sha: 98890069715349a9c8e1fda00fb1d8708d8932ea}
+          - {name: "PR 55 M14 short proposal", modules: 137, sha: 25184b3d0a77783457b9626d2dd0a5987a02fdca}
           - {name: "ALL TOGETHER", modules: 150, sha: 2b8b31a8b149c218b66dfc43532894518d70de72}
     env: {OMP_NUM_THREADS: "1"}      # no other setting: an empty value is not the same as no value
     steps:
@@ -70,3 +104,17 @@ jobs:
           line=$(grep '^ISOLATED_RUN ' "$RUNNER_TEMP/suite.txt" | tail -n 1)
           echo "$WANT $line" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ "$line" =~ ^ISOLATED_RUN\ modules="$MODULES"\ failed=0\ no_tests=1\ *$ ]]
+  verdict:
+    name: PASSED only if this is green
+    needs: [gate, suite]
+    if: always()                                             # it also runs, and fails, when the others were skipped or cancelled
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job must have succeeded
+        env:
+          GATE: ${{ needs.gate.result }}
+          SUITE: ${{ needs.suite.result }}
+        run: |
+          echo "gate: $GATE, suite: $SUITE"
+          test "$GATE/$SUITE" = success/success
