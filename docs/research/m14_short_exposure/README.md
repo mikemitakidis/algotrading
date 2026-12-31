@@ -12,8 +12,23 @@ IBKR reports the value of a short position below zero. M14 adds these values up 
 
 A short makes the room for new orders larger instead of smaller. The limits for capital, for all positions together and per symbol use this number. The number of positions, the daily loss and the size of one order are not affected.
 
+## Guard until it is corrected: no short position when the gateway is accepted
+`docs/runbooks/paper/paper_short_check.py` reads the paper account once and says one of three things:
+
+| Result | Exit | Paper gateway |
+|---|---|---|
+| NO SHORT POSITION, proven | 0 | may be accepted |
+| SHORT POSITION FOUND | 3 | **not accepted** |
+| UNKNOWN: anything that could not be proven | 2 | **not accepted** |
+
+- It uses the existing reader (read-only, paper port, paper mode) and **looks at the raw rows of both lists itself**. The reader leaves out a row that it cannot understand; a broken row with a short would pass there.
+- Both lists must agree contract by contract, and all rows must belong to one paper account.
+- It prints counts only: no account number, no symbol, no quantity.
+- **It has never run.** It connects to the gateway, so it needs its own approval, after the approved start.
+- It proves one moment and says nothing about working orders. Repeat it before the first supervised trade and before 19 January.
+
 ## Does it concern 19 January?
-**Not as planned.** The paper loop holds one trade at a time and opens no shorts (`allow_short` is off). It would matter if the paper account already held a short, or if shorts were switched on. **It must be corrected before shorts, before several positions at once, and before C01 is connected.**
+**Not as planned.** The paper loop holds one trade at a time and opens no shorts (`allow_short` is off). It would matter if the paper account already held a short (that is what the check above is for), or if shorts were switched on. **It must be corrected before shorts, before several positions at once, and before C01 is connected.**
 
 ## The proposal
 `proposed_change.patch.txt`, seven lines in each of two adapters (`ingest_ibkr_exposure.py`, protected, and `ingest_etoro_exposure.py`):

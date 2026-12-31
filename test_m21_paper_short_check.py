@@ -1,0 +1,113 @@
+"""test_m21_paper_short_check.py: the paper gateway may be accepted only if the account is proven to hold no short position.
+
+EVIDENCE CLASS: OFFLINE. The real reader of the paper account with given rows. No gateway, no broker, no network. The check has never run on the VPS.
+"""
+from __future__ import annotations
+
+import ast
+import contextlib
+import importlib.util
+import io
+import os
+import re
+import unittest
+import unittest.mock
+from pathlib import Path
+from types import SimpleNamespace as N
+
+import _test_isolation  # noqa: E402
+_test_isolation.install()
+
+from bot.risk_authority import ibkr_paper_reader as R  # noqa: E402
+
+REPO = Path(__file__).resolve().parent
+FILE = REPO / "docs/runbooks/paper/paper_short_check.py"
+spec = importlib.util.spec_from_file_location("_paper_short_check", FILE)
+C = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(C)
+GOOD = dict(ready_for_ibkr_trading=True, mode="paper", expected_port=R.IBKR_PAPER_PORT, login_error_detected=False, status="ok", systemd_active=True, tcp_reachable=True)
+REF = "https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-1"
+ACC = "DU1234567"
+
+
+def row(n, q, symbol=None, account=ACC, **kw):
+    return N(**dict(dict(contract=N(conId=n, symbol=symbol or "S%s" % n, currency="USD"), position=q, marketPrice=10.0, marketValue=(q or 0) * 10.0 if isinstance(q, (int, float)) else None, averageCost=10.0, unrealizedPNL=0.0, account=account), **kw))
+
+
+def both(*rows_, **kw):
+    return dict(dict(portfolio_items=list(rows_), position_records=list(rows_), snapshot_ready=True, account_values_count=9, snapshot_waited_sec=0.1), **kw)
+
+
+def run(raw, health=GOOD):
+    def session(**kw):
+        if isinstance(raw, Exception):
+            raise raw
+        return raw
+    return C.check(lambda **k: R.make_ibkr_paper_positions_reader(health_checker=lambda: health, **k), session)
+
+
+class Judgement(unittest.TestCase):
+    def test_no_short(self):
+        self.assertEqual(run(both()), (C.OK, ["positions: 0", "short positions: 0"]))
+        self.assertEqual(run(both(row(1, 5.0), row(2, 0.5))), (C.OK, ["positions: 2", "short positions: 0"]))
+
+    def test_a_short_is_found_wherever_it_shows(self):
+        self.assertEqual(run(both(row(1, 5.0), row(2, -1.0))), (C.SHORT, ["positions: 2", "short positions: 1"]))
+        self.assertEqual(run(both(row(1, -0.001)))[0], C.SHORT)
+        for a, b in (([row(1, 5.0)], [row(1, 5.0), row(2, -3.0)]), ([row(2, -3.0)], []), ([row(1, 5.0)], [row(1, -5.0)])):            # only one of the two lists shows it
+            self.assertEqual(run(both(portfolio_items=a, position_records=b))[0], C.SHORT)
+
+    def test_everything_unproven_is_unknown(self):
+        ok = row(1, 5.0)
+        for raw in (None, [], {}, both(snapshot_ready=False), both(snapshot_ready=1), both(portfolio_items=None), both(position_records=None), RuntimeError("x"), ConnectionError("DU1234567"),
+                    both(row(None, 5.0)), both(row(0, 5.0)), both(row(True, 5.0)), both(row(1, None)), both(row(1, "5")), both(row(1, float("nan"))), both(row(1, True)), both(N(position=5.0)), both(ok, ok), both(row(1, 0.0)),
+                    both(portfolio_items=[ok], position_records=[]), both(portfolio_items=[ok], position_records=[row(1, 4.0)]), both(portfolio_items=[ok], position_records=[row(9, 5.0, symbol="S1")]),
+                    both(row(1, 5.0, account="U1234567")), both(row(1, 5.0, account="")), both(row(1, 5.0, account=None)), both(ok, row(2, 5.0, account="DU7654321")), both(portfolio_items=[ok], position_records=[row(1, 5.0, account="U1")])):
+            self.assertEqual(run(raw)[0], C.UNKNOWN, raw)
+        for h in (dict(GOOD, mode="live"), dict(GOOD, ready_for_ibkr_trading=False), dict(GOOD, expected_port=4001), dict(GOOD, login_error_detected=True), None):
+            self.assertEqual(run(both(), h)[0], C.UNKNOWN)
+
+    def test_a_row_that_the_reader_skips_is_noticed_here(self):
+        """The reader compares symbols and leaves out what it cannot read. A broken row in the second list would pass there."""
+        raw = both(portfolio_items=[row(1, 5.0)], position_records=[row(1, 5.0), N(contract=N(conId=2, symbol=None), position=-3.0, account=ACC)])
+        self.assertEqual(len(R.make_ibkr_paper_positions_reader(health_checker=lambda: GOOD, ib_session_factory=lambda **k: raw)()), 1)
+        self.assertEqual(run(raw)[0], C.SHORT)
+        raw["position_records"][1].position = None
+        self.assertEqual(run(raw)[0], C.UNKNOWN)
+
+    def test_read_once(self):
+        self.assertEqual(C.check(lambda **k: lambda: [], lambda **k: both())[0], C.UNKNOWN)
+        self.assertEqual(C.check(lambda ib_session_factory: lambda: [ib_session_factory(), ib_session_factory()] and [], lambda **k: both())[0], C.UNKNOWN)
+
+
+class Program(unittest.TestCase):
+    def main(self, raw=None, env=REF, **kw):
+        out = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {C.APPROVAL: env}), unittest.mock.patch.object(R, "_read_portfolio_via_ib", side_effect=lambda **k: raw) as s, contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(R, "_default_health_checker", return_value=GOOD), unittest.mock.patch.object(C, "APP", str(REPO)), unittest.mock.patch("sys.path", list(__import__("sys").path)):
+            return C.main(), out.getvalue(), s.call_count
+
+    def test_only_one_word_allows_the_acceptance(self):
+        for raw, code, words in ((both(row(1, 5.0)), 0, "NO SHORT POSITION. The gateway may be accepted"), (both(row(1, -5.0)), 3, "SHORT POSITION FOUND. DO NOT ACCEPT"), (both(row(1, None)), 2, "UNKNOWN. DO NOT ACCEPT"), (None, 2, "UNKNOWN. DO NOT ACCEPT")):
+            got, out, n = self.main(raw)
+            self.assertEqual((got, words in out, n), (code, True, 1), out)
+
+    def test_without_an_approval_nothing_is_connected(self):
+        for env in ("", "yes", REF + "x", REF.replace("algotrading", "other"), "x" + REF):
+            got, out, n = self.main(both(), env)
+            self.assertEqual((got, n, "REFUSED" in out), (2, 0, True))
+
+    def test_nothing_private_is_printed(self):
+        for raw in (both(row(765432, -123.0, symbol="SECRET")), both(portfolio_items=[row(765432, 123.0, symbol="SECRET")], position_records=[]), both(row(765432, 123.0, symbol="SECRET"), row(2, 1.0, account="U9"))):
+            out = self.main(raw)[1]
+            self.assertNotRegex(out, r"SECRET|765432|123|DU\d|U9")
+
+    def test_it_can_only_read(self):
+        src = FILE.read_text()
+        self.assertNotRegex(src, r"placeOrder|cancelOrder|reqGlobalCancel|subprocess|open\(|systemctl|write\(")
+        self.assertEqual({n.names[0].name.split(".")[0] if isinstance(n, ast.Import) else n.module.split(".")[0] for n in ast.walk(ast.parse(src)) if isinstance(n, (ast.Import, ast.ImportFrom))}, {"math", "os", "re", "sys", "datetime", "bot"})
+        self.assertTrue(re.search(r"readonly=True", (REPO / "bot/risk_authority/ibkr_paper_reader.py").read_text()))
+
+
+if __name__ == "__main__":
+    unittest.main()
