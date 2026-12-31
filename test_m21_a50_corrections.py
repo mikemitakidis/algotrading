@@ -187,10 +187,18 @@ class Adapter(D23.D23IbkrAdapter):
         noon = datetime(2027, 1, 20, 14, 45, tzinfo=UTC)                          # 23:45 in Tokyo
         with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": "Asia/Tokyo"}):
             self.assertFalse(self.lookup(noon, noon + timedelta(minutes=30)).complete)
+        evening = datetime(2027, 1, 20, 20, 0, tzinfo=UTC)
+        with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": "America/New_York"}):         # a zone that is set does not replace the others
+            self.assertFalse(self.lookup(evening, evening + timedelta(hours=4, minutes=30)).complete)
         with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": "Nowhere/City"}):
             self.assertFalse(self.lookup(noon, noon + timedelta(minutes=1)).complete)
         with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": ""}):
             self.assertTrue(self.lookup(noon, noon + timedelta(minutes=30)).complete)
+
+    def test_twelve_hours_stay_the_longest_look_even_within_one_day(self):
+        early = datetime(2027, 1, 20, 5, 30, tzinfo=UTC)                          # 00:30 in New York
+        self.assertTrue(self.lookup(early, early + timedelta(hours=11)).complete)
+        self.assertFalse(self.lookup(early, early + timedelta(hours=12, minutes=30)).complete)
 
     def test_a_question_from_the_future_or_without_zone_is_not_complete(self):
         now = datetime(2027, 1, 20, 15, 0, tzinfo=UTC)
@@ -256,6 +264,13 @@ class TheLoop(unittest.TestCase):
             h.loop = h.make_loop(risk_gate=risk)
             r = h.tick()
             self.assertEqual((r["entry_block"], r["entry"], h.submits(), h.orders()), (expect, None, 0, []), name)
+
+    def test_only_a_real_yes_opens_a_gate(self):
+        for name in ("d0", "d1"):
+            for no in ("yes", 1, None):
+                h = D23.LoopHarness(self)
+                setattr(h, name, (no, "unclear"))
+                self.assertEqual((h.tick()["entry_block"], h.submits()), ("%s_blocked:unclear" % name, 0))
 
     def test_a_quote_from_before_the_refresh_is_not_enough(self):
         from bot.paper_loop_d2.broker_port import Quote

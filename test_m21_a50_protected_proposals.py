@@ -261,6 +261,7 @@ runSentimentTest(); setTimeout(function(){ console.log(JSON.stringify(els.sentRe
     def test_the_other_places_that_show_foreign_text(self):
         for raw in ("'+r.rejection_reason+'", "'+checks+'", "'+e.event_type+'", "'+e.broker_mode+'", "'+trans+'", "+ ferr +", "+ d.stop_reason +", "+ fst[k] +"):
             self.assertNotIn(raw, self.D.HTML)
+        self.assertIn("return _baEscape((e.path||'')", self.D.HTML)                               # errors when saving the policy
 
 
 class Unchanged(unittest.TestCase):
