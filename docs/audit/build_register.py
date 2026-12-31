@@ -14,7 +14,7 @@ import reviews as R
 
 REPO, OUT = "mikemitakidis/algotrading", Path(__file__).resolve().parent
 CLONE, LOGS = sys.argv[1], Path(sys.argv[2])
-PRS = [34, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 47, 48, 49, 50, 51, 53, 54, 55]
+PRS = [34, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56]
 RUN = "https://github.com/%s/actions/runs/52831356388" % REPO
 WEB = "https://github.com/%s" % REPO
 
@@ -102,7 +102,7 @@ def main():
         same = dict(zip(shas, ex.map(fetched, shas)))
     assert all(same.values()), "a file does not match its number"
     heads = {n: prs[n]["head"]["sha"] for n in PRS}
-    parts = [n for n in PRS if n not in (50, 51, 53, 54, 55)]           # what #50 is made of
+    parts = [n for n in PRS if n not in (50, 51, 53, 54, 55, 56)]           # what #50 is made of
     reg = []
     for n in PRS:
         head, base = heads[n], git("merge-base", heads[n], prs[n]["base"]["sha"]).decode().strip()
@@ -221,7 +221,7 @@ def readme(reg):
     L += ["", "### Reading of these ten files", "", "ChatGPT read them **in part** on 31 December ([review](%s)) and asked that none of them be set to A. The author has read them line by line at `%s`. **That is not independent and changes no state.**" % (R.I3 % 8260817047, head50[:12]), "",
           "| File | Lines read by the author | Not read | Result |", "|---|---|---|---|"]
     L += ["| `%s` | %s | %s | %s |" % (p, *read[p]) for p in R.TEN]
-    L += ["", "Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`.", ""]
+    L += ["", "Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`. A50-8 and A50-9: the tests named `Today` in `test_m21_a50_protected_proposals.py` of #56.", ""]
     for g, _ in R.ORDER:
         todo = sorted((k for k in best if best[k] in "CD" and group(k[0]) == g), key=lambda k: k[0])
         if g.startswith(("6", "7")):
@@ -236,7 +236,7 @@ def readme(reg):
     L += ["## Findings that are not finished", "", "| No. | PR | Finding | Answer | State |", "|---|---|---|---|---|"] + ["| %s | %s | %s | %s | %s |" % (a, "#%d" % n if n else "main", f, an, st) for a, n, _, _, f, an, st in openf]
     L += ["", "All %d findings are on the pages." % len(R.FINDINGS), "", "## The independent run of 30 December", "",
           "[Run 52831356388](%s), 16 jobs, **all failed**. 1,298 of the 1,300 failing tests failed because of empty settings in the workflow file, two because of a test that read the machine's own folders. The results per module are recorded because they are real; **they are no acceptance**." % RUN, "",
-          "- Not in that run: #48 (a document), #54, #55.", "- An older commit was tested for: %s." % ", ".join("#%d" % r["pr"] for r in reg if r["independent"] and not r["independent"]["head_is_tested"]),
+          "- Not in that run: #48 (a document), #54, #55, #56.", "- An older commit was tested for: %s." % ", ".join("#%d" % r["pr"] for r in reg if r["independent"] and not r["independent"]["head_is_tested"]),
           "- A second run needs the owner's approval. None is given. The corrected text is `independent-suite.yml.example`; `check_suite_definition.py` checks it offline.", "", "## Limits of this register", "",
           "- The author of the code built it. Please check it by sample; `build_register.py` builds it again from GitHub.",
           "- \"Tests that use it\" means that a test names the file. It does not say how well it is tested.",
