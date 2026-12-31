@@ -22,7 +22,7 @@ A short makes the room for new orders larger instead of smaller. The limits for 
 | UNKNOWN: anything that could not be proven | 2 | **not accepted** |
 
 - It uses the existing reader (read-only, paper port, paper mode) and **looks at the raw rows of both lists itself**. The reader leaves out a row that it cannot understand; a broken row with a short would pass there.
-- Both lists must agree contract by contract, and all rows must belong to one paper account.
+- Both lists must agree contract by contract. The gateway must name exactly one account, a paper account, and all rows must belong to it. This is asked separately, because an empty account shows no rows.
 - It prints counts only: no account number, no symbol, no quantity.
 - **It has never run.** It connects to the gateway, so it needs its own approval, after the approved start.
 - It proves one moment and says nothing about working orders. Repeat it before the first supervised trade and before 19 January.

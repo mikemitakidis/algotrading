@@ -38,12 +38,12 @@ def both(*rows_, **kw):
     return dict(dict(portfolio_items=list(rows_), position_records=list(rows_), snapshot_ready=True, account_values_count=9, snapshot_waited_sec=0.1), **kw)
 
 
-def run(raw, health=GOOD):
+def run(raw, health=GOOD, names=(ACC,)):
     def session(**kw):
         if isinstance(raw, Exception):
             raise raw
         return raw
-    return C.check(lambda **k: R.make_ibkr_paper_positions_reader(health_checker=lambda: health, **k), session)
+    return C.check(lambda **k: R.make_ibkr_paper_positions_reader(health_checker=lambda: health, **k), session, lambda **kw: list(names) if isinstance(names, tuple) else names)
 
 
 class Judgement(unittest.TestCase):
@@ -67,6 +67,27 @@ class Judgement(unittest.TestCase):
         for h in (dict(GOOD, mode="live"), dict(GOOD, ready_for_ibkr_trading=False), dict(GOOD, expected_port=4001), dict(GOOD, login_error_detected=True), None):
             self.assertEqual(run(both(), h)[0], C.UNKNOWN)
 
+    def test_an_empty_account_must_still_be_the_paper_account(self):
+        """No rows fit every account. So the gateway itself must name exactly one paper account."""
+        for names in ((), ("U1234567",), (ACC, "U1234567"), (ACC, "DU7654321"), ("",), (None,), (1234567,), ("DU12345x",), (ACC + "\n",), None):
+            for raw in (both(), both(row(1, 5.0))):
+                self.assertEqual(run(raw, names=names)[0], C.UNKNOWN, names)
+            self.assertNotEqual(run(both(row(1, -5.0)), names=names)[0], C.OK)
+
+    def test_the_question_for_the_account_is_read_only_and_always_closed(self):
+        import ib_insync
+        for error in (None, TimeoutError("x")):
+            ib = unittest.mock.Mock(spec=ib_insync.IB)
+            ib.connect.side_effect, ib.managedAccounts.return_value = error, [ACC]
+            kw = dict(host="127.0.0.1", port=4002, client_id=7, connect_timeout=3.0, api_timeout=4.0)
+            with unittest.mock.patch.object(ib_insync, "IB", return_value=ib):
+                if error:
+                    self.assertRaises(TimeoutError, C.accounts_of_gateway, **kw)
+                else:
+                    self.assertEqual(C.accounts_of_gateway(**kw), [ACC])
+            ib.connect.assert_called_once_with("127.0.0.1", 4002, clientId=7, readonly=True, timeout=3.0)
+            self.assertEqual({c[0] for c in ib.method_calls}, {"connect", "disconnect"} | ({"managedAccounts"} if not error else set()))
+
     def test_a_row_that_the_reader_skips_is_noticed_here(self):
         """The reader compares symbols and leaves out what it cannot read. A broken row in the second list would pass there."""
         raw = both(portfolio_items=[row(1, 5.0)], position_records=[row(1, 5.0), N(contract=N(conId=2, symbol=None), position=-3.0, account=ACC)])
@@ -76,15 +97,15 @@ class Judgement(unittest.TestCase):
         self.assertEqual(run(raw)[0], C.UNKNOWN)
 
     def test_read_once(self):
-        self.assertEqual(C.check(lambda **k: lambda: [], lambda **k: both())[0], C.UNKNOWN)
-        self.assertEqual(C.check(lambda ib_session_factory: lambda: [ib_session_factory(), ib_session_factory()] and [], lambda **k: both())[0], C.UNKNOWN)
+        self.assertEqual(C.check(lambda **k: lambda: [], lambda **k: both(), lambda **k: [ACC])[0], C.UNKNOWN)
+        self.assertEqual(C.check(lambda ib_session_factory: lambda: [ib_session_factory(), ib_session_factory()] and [], lambda **k: both(), lambda **k: [ACC])[0], C.UNKNOWN)
 
 
 class Program(unittest.TestCase):
-    def main(self, raw=None, env=REF, **kw):
+    def main(self, raw=None, env=REF):
         out = io.StringIO()
         with unittest.mock.patch.dict(os.environ, {C.APPROVAL: env}), unittest.mock.patch.object(R, "_read_portfolio_via_ib", side_effect=lambda **k: raw) as s, contextlib.redirect_stdout(out), \
-                unittest.mock.patch.object(R, "_default_health_checker", return_value=GOOD), unittest.mock.patch.object(C, "APP", str(REPO)), unittest.mock.patch("sys.path", list(__import__("sys").path)):
+                unittest.mock.patch.object(R, "_default_health_checker", return_value=GOOD), unittest.mock.patch.object(C, "accounts_of_gateway", return_value=[ACC]), unittest.mock.patch.object(C, "APP", str(REPO)), unittest.mock.patch("sys.path", list(__import__("sys").path)):
             return C.main(), out.getvalue(), s.call_count
 
     def test_only_one_word_allows_the_acceptance(self):
@@ -105,7 +126,7 @@ class Program(unittest.TestCase):
     def test_it_can_only_read(self):
         src = FILE.read_text()
         self.assertNotRegex(src, r"placeOrder|cancelOrder|reqGlobalCancel|subprocess|open\(|systemctl|write\(")
-        self.assertEqual({n.names[0].name.split(".")[0] if isinstance(n, ast.Import) else n.module.split(".")[0] for n in ast.walk(ast.parse(src)) if isinstance(n, (ast.Import, ast.ImportFrom))}, {"math", "os", "re", "sys", "datetime", "bot"})
+        self.assertEqual({n.names[0].name.split(".")[0] if isinstance(n, ast.Import) else n.module.split(".")[0] for n in ast.walk(ast.parse(src)) if isinstance(n, (ast.Import, ast.ImportFrom))}, {"math", "os", "re", "sys", "datetime", "bot", "ib_insync"})
         self.assertTrue(re.search(r"readonly=True", (REPO / "bot/risk_authority/ibkr_paper_reader.py").read_text()))
 
 

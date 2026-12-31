@@ -8,7 +8,8 @@ is corrected, the paper gateway may be ACCEPTED only if this check says: NO SHOR
 
 It uses the existing reader for the paper account (``readonly=True``, paper port, paper mode, both lists of the broker must agree)
 and looks at the raw rows itself, because that reader skips a row it cannot understand. Everything that is not proven is UNKNOWN:
-a reader that fails, a row without contract number or quantity, two lists that differ, an account that is not one paper account.
+a reader that fails, a row without contract number or quantity, two lists that differ, a gateway that does not name exactly one
+paper account. That name is asked for separately: an account without positions shows no rows, and no rows would fit every account.
 OUTPUT: counts and yes/no. No account number, no symbol, no quantity, no text of an error.
 Exit 0 = proven: no short position at this moment; 3 = there is one; 2 = unknown. ONLY 0 ALLOWS THE ACCEPTANCE.
 It says nothing about working orders, and nothing about later: repeat it before the first supervised trade and before day 1.
@@ -38,8 +39,19 @@ def rows(items):
     return out, wrong
 
 
-def judge(raw, via_reader):
-    """``raw``: both lists of the broker. ``via_reader``: what the existing reader made of them. Returns (exit code, lines)."""
+def accounts_of_gateway(*, host, port, client_id, connect_timeout, api_timeout):
+    """The accounts that this gateway is signed in to. Read-only, and connected only for this question."""
+    from ib_insync import IB
+    ib = IB()
+    try:
+        ib.connect(host, port, clientId=client_id, readonly=True, timeout=connect_timeout)
+        return list(ib.managedAccounts())
+    finally:
+        ib.disconnect()
+
+
+def judge(raw, via_reader, names):
+    """``raw``: both lists of the broker. ``via_reader``: what the existing reader made of them. ``names``: accounts of the gateway. Returns (exit code, lines)."""
     if not isinstance(raw, dict) or raw.get("snapshot_ready") is not True or not isinstance(raw.get("portfolio_items"), list) or not isinstance(raw.get("position_records"), list) \
             or not isinstance(via_reader, list):
         return UNKNOWN, ["the account could not be read completely"]
@@ -47,8 +59,10 @@ def judge(raw, via_reader):
     b, wrong_b = rows(raw["position_records"])
     wrong = wrong_a + wrong_b
     accounts = {str(getattr(it, "account", "") or "") for it in raw["portfolio_items"] + raw["position_records"]}
-    if accounts and (len(accounts) != 1 or not re.fullmatch(r"D[A-Z]\d+", accounts.pop(), re.A)):
-        wrong.append("the rows do not belong to one paper account")
+    if not isinstance(names, list) or len(names) != 1 or not isinstance(names[0], str) or not re.fullmatch(r"D[A-Z]\d+", names[0], re.A):
+        wrong.append("the gateway is not signed in to exactly one paper account")
+    elif accounts - {names[0]}:
+        wrong.append("a row belongs to another account")
     if {n: q for n, q in a.items() if q} != {n: q for n, q in b.items() if q}:
         wrong.append("the two lists of the broker differ")
     if len(via_reader) != len(raw["portfolio_items"]) or any(not isinstance(p, dict) or p.get("side") not in ("long", "short") for p in via_reader):
@@ -60,21 +74,22 @@ def judge(raw, via_reader):
     return (UNKNOWN if wrong else OK), lines
 
 
-def check(make_reader, session):
+def check(make_reader, session, accounts):
     """``session``: the function that talks to the broker. Its answer is kept, so that the raw rows can be judged too."""
-    kept = []
+    kept, names = [], []
 
     def once(**kw):
+        names[:] = accounts(**kw)
         kept.append(session(**kw))
         return kept[-1]
     try:
         via_reader = make_reader(ib_session_factory=once)()
         if len(kept) != 1:
             return UNKNOWN, ["the account was not read exactly once"]
-        return judge(kept[0], via_reader)
+        return judge(kept[0], via_reader, names)
     except Exception as exc:
         # The reader refuses if its two lists differ. A short that is visible anyway must still be reported as one.
-        code, lines = judge(kept[0], []) if len(kept) == 1 else (UNKNOWN, [])
+        code, lines = judge(kept[0], [], names) if len(kept) == 1 else (UNKNOWN, [])
         return (SHORT if code == SHORT else UNKNOWN), ["the reader refused: %s" % type(exc).__name__] + lines
 
 
@@ -86,7 +101,7 @@ def main():
     sys.path.insert(0, APP)
     try:
         from bot.risk_authority import ibkr_paper_reader as r
-        code, lines = check(r.make_ibkr_paper_positions_reader, r._read_portfolio_via_ib)
+        code, lines = check(r.make_ibkr_paper_positions_reader, r._read_portfolio_via_ib, accounts_of_gateway)
     except Exception as exc:
         code, lines = UNKNOWN, ["could not run: %s" % type(exc).__name__]
     for line in lines:
