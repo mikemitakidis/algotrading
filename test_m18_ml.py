@@ -10444,6 +10444,7 @@ class G10_Hygiene(unittest.TestCase):
             # C01 (M22 blocker): Risk Authority parity design (documentation only).
             "docs/M22_C01_risk_authority_parity_design.md",
             "docs/NEXT_WORK_REGISTER.md",
+            "docs/runbooks/paper/operator_approval.py",
             "docs/runbooks/paper/paper_short_check.py",
             # M18 recovery-scope artifacts (this branch reconstructs
             # M18 from transcripts; these document/support that effort).

@@ -4280,6 +4280,7 @@ class G10_Hygiene(unittest.TestCase):
             # hygiene guard + testing notes (operator-approved bump).
             "test_hygiene_suite.py",
             "docs/TESTING.md",
+            "docs/runbooks/paper/operator_approval.py",
             "docs/runbooks/paper/paper_short_check.py",
             # pre-M19 Group B (ISSUE-020): static quarantine guard keeping the
             # script-style operator tests non-discoverable (operator-approved).
