@@ -16,7 +16,8 @@ A permission lives 30 seconds. Any error refuses. Rows are never changed or dele
 A claim says "may be sent once", not "was sent". Its room stays reserved until it is PROVEN that the order was cancelled without
 a fill, is closed again, or is counted by M14 as a position. **Not being seen at the broker is no such proof, however long it
 lasts**: a late order would then meet room that somebody else has taken. Only the operator can release a missing order
-(``admission.release``). If it turns up even then, every new claim is refused until its end is proven. An order that was claimed and never sent is over: a new one
+(``admission.release``), after the program and the gateway session that sent it are provably gone. The claim therefore writes down who
+sends (``session_proof``); a sender that cannot be identified gets no permission. If the order turns up even then, every new claim is refused until its end is proven. An order that was claimed and never sent is over: a new one
 needs a new reference and a new decision. The tables are created only by ``create`` (a deployment step with its own approval).
 """
 from __future__ import annotations
@@ -34,7 +35,7 @@ from bot.broker_allocation import POLICY_KEY, load_policy
 from bot.risk_authority.authority import Authority
 from bot.risk_authority.engine import RiskContext, TradeRequest, decide, policy_view_from_allocation_policy
 from bot.risk_authority.snapshot import RiskSnapshot, ScopeView, _build_global_view, assemble_snapshot
-from bot.scanner_risk import governor_store
+from bot.scanner_risk import governor_store, session_proof
 
 ACTOR = "scanner"
 MAX_AGE_SEC = 30.0
@@ -63,7 +64,8 @@ CREATE TABLE IF NOT EXISTS risk_order_claims (
   amount_usd REAL NOT NULL CHECK (amount_usd > 0),
   contract TEXT NOT NULL,
   before_qty REAL,
-  before_read_at TEXT
+  before_read_at TEXT,
+  sender TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS risk_order_events (
   n INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -242,6 +244,10 @@ def _claim(conn: sqlite3.Connection, decision_id: str, order: Order, claimed_by:
         return Claim(False, "authority_lowered_since_the_decision")
     if turned_up(conn):
         return Claim(False, "an_order_turned_up_after_its_room_was_released")
+    try:
+        sender = session_proof.identify(order.scope)
+    except (OSError, session_proof.NotProven):
+        return Claim(False, "sender_not_identified")
     snap = assemble_snapshot(conn)
     # The market was proven open and the quote fresh for this decision, at most 30 seconds ago; both are not asked again.
     ask = RiskContext(broker_scope=order.scope, requested_action="trade_open", current_authority=state.authority, market_open=True)
@@ -250,8 +256,8 @@ def _claim(conn: sqlite3.Connection, decision_id: str, order: Order, claimed_by:
     if full.result != "allow":
         return Claim(False, "no_room_with_the_orders_on_their_way:%s" % ",".join(full.reason_codes))
     before = snap.scopes[order.scope]                               # what the account held of this contract before the order, for ``admission.settle``
-    conn.execute("INSERT INTO risk_order_claims VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (decision_id, order.order_ref, order.digest(), claimed_by, now.astimezone(timezone.utc).isoformat(), order.scope, order.symbol,
-                                                                               order.side, order.quantity, float(r["amount_usd"]), order.contract, held(before, order.contract), before.exposure_fetched_at_utc))
+    conn.execute("INSERT INTO risk_order_claims VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (decision_id, order.order_ref, order.digest(), claimed_by, now.astimezone(timezone.utc).isoformat(), order.scope, order.symbol,
+                                                                               order.side, order.quantity, float(r["amount_usd"]), order.contract, held(before, order.contract), before.exposure_fetched_at_utc, sender))
     return Claim(True, "claimed")
 
 

@@ -12,13 +12,16 @@ import random
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
+import time
 import unittest
 import unittest.mock
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace as N
 
 import _test_isolation  # noqa: E402
 _test_isolation.install()
@@ -28,13 +31,16 @@ from bot.paper_loop_d2.broker_port import FillView, OrderLookup, OrderView  # no
 from bot.risk_authority import Authority  # noqa: E402
 from bot.risk_authority.snapshot import assemble_snapshot  # noqa: E402
 from bot.scanner_risk import admission as A  # noqa: E402
+from bot.scanner_risk import operator_approval as O  # noqa: E402
 from bot.scanner_risk import permits as P  # noqa: E402
+from bot.scanner_risk import session_proof as S  # noqa: E402
+from bot.paper_loop_d2.ibkr_adapter import EXPECTED_PAPER_ACCOUNT, IbkrLoopBroker  # noqa: E402
 import test_m22_c01_scanner_risk_gate as T  # noqa: E402
 
 UTC, SEC, REPO = timezone.utc, timedelta(seconds=1), Path(__file__).resolve().parent
 LEGS = "entry MKT DAY; target LMT GTC; stop STP GTC"
 CONID = {"AAPL": 265598, "MSFT": 272093}
-SEED = 3
+SEED = 2
 CAPS = {"ibkr.max_single_trade_amount": 1500.0, "ibkr.max_auto_trading_capital": 1500.0}
 
 
@@ -77,10 +83,74 @@ class Book:
         return OrderLookup(ref, True, [OrderView("41", symbol, side, 10.0, self.status.get(ref, "Submitted"), order_ref=ref, con_id=str(CONID[symbol]))] if ref in self.placed else [], [f for r, f in self.fills if r == ref])
 
 
+class Broker:
+    """What the broker library shows to the REAL adapter: the orders and shares of ``book``, plus ``old`` shares. Executions of another day are not listed."""
+
+    def __init__(self, book, old=0.0, number=CONID["AAPL"]):
+        self.book, self.old, self.number, self.fail, self.accounts, self.extra, self.asked = book, old, number, (), [EXPECTED_PAPER_ACCOUNT], [], []
+
+    def managedAccounts(self):
+        return self.accounts
+
+    def _ask(self, name, answer):
+        self.asked.append(name)
+        if name in self.fail:
+            raise TimeoutError(name)
+        return answer
+
+    def reqAllOpenOrders(self):
+        return self._ask("open", [])
+
+    def openTrades(self):
+        return [N(order=N(orderId=41, permId=9, action="BUY", totalQuantity=10.0, orderRef=r, orderType="MKT", account=EXPECTED_PAPER_ACCOUNT, parentId=0), orderStatus=N(status="Submitted", permId=9), contract=N(symbol="AAPL", conId=self.number))
+                for r in self.book.placed if not any(x == r for x, _ in self.book.fills)]
+
+    def reqCompletedOrders(self, api_only):
+        return self._ask("completed", [])
+
+    def reqExecutions(self, f):
+        return self._ask("executions", [])
+
+    def positions(self, account=""):
+        self._ask("positions", None)
+        n = self.old + sum(f.qty if f.side == "BUY" else -f.qty for _, f in self.book.fills if f.con_id == str(self.number))
+        return [N(account=EXPECTED_PAPER_ACCOUNT, contract=N(symbol="AAPL", conId=self.number), position=n, avgCost=1.0)] * (n != 0) + self.extra
+
+    def disconnect(self):
+        pass
+
+
+def key(who="operator", made={}):                                          # noqa: B006
+    """A real key, made once per test run. The private half never leaves the temporary folder."""
+    if not made:
+        made["folder"] = tempfile.TemporaryDirectory()
+    if who not in made:
+        made[who] = Path(made["folder"].name) / who
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(made[who])], check=True, stdin=subprocess.DEVNULL)
+    return made[who], " ".join(Path(str(made[who]) + ".pub").read_text().split()[:2])
+
+
 class Base(T.Base):
     def setUp(self):
         super().setUp()
         self.book = Book()
+        self.later = timedelta(0)                                          # how far the clock of the module is ahead
+        real = A._now
+        for patch in (unittest.mock.patch.object(A, "_now", side_effect=lambda: real() + self.later), unittest.mock.patch.object(O, "OPERATOR_KEY", key()[1])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def signed(self, subject, who="operator", step="release_missing_order", number="release-0001", now=None):
+        now = now or datetime.now(UTC) + self.later
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = Path(d.name) / "approval.txt"
+        p.write_text(O.text(step, number, *((now + m * 60 * SEC).strftime("%Y-%m-%dT%H:%M:%SZ") for m in (-5, 60)), subject))
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key(who)[0]), "-n", O.NAMESPACE, str(p)], check=True, stdin=subprocess.DEVNULL, capture_output=True)
+        return str(p)
+
+    def adapter(self, ib=None, **kw):
+        return IbkrLoopBroker(**dict(dict(ib_factory=lambda: ib or Broker(self.book), get_params=lambda: ("127.0.0.1", 4002, EXPECTED_PAPER_ACCOUNT, 18), is_live=lambda: False, clock=A._now), **kw))
 
     def ready(self, symbol="AAPL", **kw):
         """An order with its own good decision."""
@@ -95,7 +165,11 @@ class Base(T.Base):
 
     def resolve(self, ref, after=0, seen=None):
         with closing(self.conn()) as c:
-            return A.resolve(c, ref, seen or self.book.look(ref), looked_at=datetime.now(UTC) + after * SEC)
+            self.later, old = max(self.later, after * SEC), self.later
+            try:
+                return A.resolve(c, ref, seen or self.book.look(ref), looked_at=datetime.now(UTC) + after * SEC)
+            finally:
+                self.later = old
 
     def trades(self, symbol="AAPL", **kw):
         """Everything that was executed in the contract, by whomever."""
@@ -107,10 +181,14 @@ class Base(T.Base):
         with closing(self.conn()) as c:
             return A.settle(c, ref, trades or self.trades(**kw), now=datetime.now(UTC))
 
-    def release(self, ref, seen=None, days=1, ended=3600, **kw):
-        look = datetime.now(UTC) + timedelta(days=days)
-        with closing(self.conn()) as c:
-            return A.release(c, ref, seen or self.book.look(ref), **dict(dict(looked_at=look, sender_ended_at=look - ended * SEC, operator="Mike", reason="gateway restarted, order not there"), **kw))
+    def release(self, ref, days=1.0, gone=True, gateway=("b" * 32, 3600.0), broker=None, approval=None, ib=None, subject=None, **kw):
+        """As the operator does it: ``days`` later, after the sending program (this one, in the tests) and the gateway of then have ended."""
+        self.later, self.gateway, old = timedelta(days=days), gateway, (self.later, self.gateway)
+        try:
+            with closing(self.conn()) as c, unittest.mock.patch.object(S, "_started", side_effect=FileNotFoundError if gone else S._started):
+                return A.release(c, ref, broker=broker or self.adapter(ib), approval=approval or self.signed(dict(A.release_subject(c, ref), **(subject or {})), **kw))
+        finally:
+            self.later, self.gateway = old
 
     def late_reading(self):
         """The first reading of the account lies well before everything that follows."""
@@ -380,6 +458,7 @@ class Recovery(Base):
             import test_m22_c01_admission as X
             path, d, o, where, sent = sys.argv[1:]
             o = X.P.Order(**json.loads(o)); c = sqlite3.connect(path)
+            X.S._gateway = lambda scope: ('a' * 32, 3600.0)
             def place(x):
                 if where == "between": os._exit(9)
                 open(sent, "a").write(x.entry.orderRef + chr(10)); os._exit(9)
@@ -424,29 +503,27 @@ class ThirdReview(Base):
         at_stake = sum(o.quantity * 100.0 for o in (first, second) if o.order_ref in self.book.placed)
         self.assertLessEqual(at_stake, 1500.0)
 
-    def missing(self):
+    def missing(self, read=True):
         self.limits()
+        if read and hasattr(self, "old"):
+            self.account(*self.old, at=datetime.now(UTC) - 60 * SEC)
         d, o = self.ready()
         self.crash(d, o, "before")
         self.assertEqual(self.resolve(o.order_ref, 61), "missing")
         return d, o
 
+    def no_release(self, ref, why, **kw):
+        with self.assertRaisesRegex(ValueError, why, msg=str(kw)):
+            self.release(ref, **kw)
+        self.assertEqual(self.waiting(), [ref])
+
     def test_only_the_operator_releases_a_missing_order(self):
         d, o = self.missing()
-        ref, look = o.order_ref, self.book.look(o.order_ref)
-        now = datetime.now(UTC)
-        self.book.readable = False
-        blind = self.book.look(ref)
-        self.book.readable = True
-        for kw in (dict(operator=""), dict(operator=None), dict(reason=" "), dict(days=0), dict(seen=blind), dict(seen=self.book.look("another-order")), dict(seen=dataclasses.replace(look, orders=[OrderView("1", "AAPL", "BUY", 1.0, order_ref=ref)])),
-                   dict(seen=dataclasses.replace(look, fills=[FillView("x", "AAPL", "BUY", 1.0, 1.0, now.isoformat())])), dict(ended=59), dict(ended=2 * 86400), dict(sender_ended_at=now - 3600 * SEC)):
-            with self.assertRaises(ValueError, msg=str(kw)):
-                self.release(ref, **kw)
-        self.assertEqual(self.waiting(), [ref])
+        ref = o.order_ref
         self.assertEqual(self.release(ref), "released")
         self.assertEqual((self.waiting(), self.resolve(ref, 2 * 86400)), ([], "released"))         # another look that finds nothing changes nothing
         e = json.loads(self.rows("risk_order_events")[-1]["evidence"])
-        self.assertEqual((e["operator"], e["reason"]), ("Mike", "gateway restarted, order not there"))
+        self.assertEqual(e, dict(approval="release-0001", gateway_session="b" * 32, held=0.0))
         self.assertEqual(self.send(d, o).state, "unknown")                                         # and still it is never sent
         self.assertFalse(self.blocked())
         with self.assertRaisesRegex(ValueError, "has not found"):
@@ -454,6 +531,123 @@ class ThirdReview(Base):
         d, o = self.ready("MSFT", position_size=3.0)
         with self.assertRaisesRegex(ValueError, "has not found"):
             self.release(o.order_ref)                                                              # never claimed
+
+    def test_a_release_needs_the_signature_for_this_very_order(self):
+        d, o = self.missing()
+        ref = o.order_ref
+        claim = self.rows("risk_order_claims")[-1]
+        with closing(self.conn()) as c:
+            self.assertEqual(A.release_subject(c, ref), {"order": o.digest(), "claimed-at": claim["claimed_at_utc"], "scope": "ibkr_paper"})
+        for kw in (dict(subject=dict(order="0" * 64)), dict(subject={"claimed-at": "2026-12-30T10:00:00+00:00"}), dict(subject=dict(scope="ibkr_live")), dict(step="paper_short_check")):
+            self.no_release(ref, "for something else", **kw)
+        self.no_release(ref, "not the operator's", who="assistant")
+        self.no_release(ref, "not valid now", now=datetime.now(UTC))                               # signed for another day
+        self.no_release(ref, "missing", approval="https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-1")
+        with unittest.mock.patch.object(O, "OPERATOR_KEY", ""):
+            self.no_release(ref, "no key of the operator")
+        self.assertEqual(self.release(ref), "released")
+
+    def test_nothing_is_released_while_the_sender_or_its_gateway_lives(self):
+        d, o = self.missing()
+        ref = o.order_ref
+        self.no_release(ref, "program that sent the order is still running", gone=False)
+        self.no_release(ref, "gateway session that carried the order is still running", gateway=("a" * 32, 90000.0))
+        self.no_release(ref, "too young", gateway=("b" * 32, 59.9))
+        self.no_release(ref, "too young", gateway=("b" * 32, float("nan")))
+        calls = iter([("b" * 32, 3600.0), ("c" * 32, 3600.0)])
+        with unittest.mock.patch.object(S, "_gateway", side_effect=lambda scope: next(calls)):     # it is started again during the look
+            self.no_release(ref, "started again meanwhile")
+        self.assertEqual(self.release(ref), "released")
+
+    def test_the_broker_is_asked_by_the_release_itself(self):
+        """Through the real adapter. The gateway does not list executions of yesterday: a filled order shows only in the shares."""
+        d, o = self.missing()
+        ref = o.order_ref
+        for name in ("open", "completed", "executions", "positions"):
+            ib = Broker(self.book)
+            ib.fail = (name,)
+            with self.assertRaises(Exception):
+                self.release(ref, ib=ib)
+            self.assertEqual(self.waiting(), [ref], name)
+        two = Broker(self.book)
+        two.accounts = [EXPECTED_PAPER_ACCOUNT, "U1"]
+        with self.assertRaisesRegex(Exception, "not for the paper account alone"):
+            self.release(ref, ib=two)
+        self.no_release(ref, "does not hold what it held", ib=Broker(self.book, old=10.0))         # filled yesterday
+        self.no_release(ref, "does not hold what it held", ib=Broker(self.book, old=-1.0))
+        nameless = Broker(self.book)
+        nameless.extra = [N(account=EXPECTED_PAPER_ACCOUNT, contract=N(symbol="AAPL", conId=0), position=10.0, avgCost=1.0)]
+        self.no_release(ref, "without its contract number", ib=nameless)
+        self.book.placed.append(ref)
+        self.no_release(ref, "shows this order")
+        self.book.placed.remove(ref)
+        good = Broker(self.book, old=77.0, number=999)                                             # shares of another company do not matter
+        self.assertEqual(self.release(ref, ib=good), "released")
+        self.assertEqual(good.asked, ["open", "completed", "executions", "positions"] * 2)
+
+    def test_an_order_that_shows_only_at_the_second_look(self):
+        d, o = self.missing()
+        ib = Broker(self.book)
+        real, n = ib.openTrades, []
+        ib.openTrades = lambda: n.append(1) or (self.book.placed.append(o.order_ref) if len(n) == 2 else None) or real()
+        self.no_release(o.order_ref, "shows this order", ib=ib)
+
+    def test_shares_that_were_there_before_must_be_there_still(self):
+        self.old = (("AAPL", "long", 4),)
+        d, o = self.missing()
+        self.no_release(o.order_ref, "does not hold what it held")
+        self.no_release(o.order_ref, "does not hold what it held", ib=Broker(self.book, old=14.0))
+        self.assertEqual(self.release(o.order_ref, ib=Broker(self.book, old=4.0)), "released")
+
+    def test_without_the_number_of_shares_before_only_an_empty_account_is_proof(self):
+        """This is the state of today: the IBKR reader delivers no contract number."""
+        self.account(("MSFT", "long", 1), at=datetime.now(UTC) - 60 * SEC, numbers=False)
+        d, o = self.missing(read=False)
+        self.assertIsNone(self.rows("risk_order_claims")[-1]["before_qty"])
+        self.no_release(o.order_ref, "does not hold what it held", ib=Broker(self.book, old=1.0))
+        self.assertEqual(self.release(o.order_ref), "released")
+
+    def test_only_the_reviewed_adapter_of_the_paper_account(self):
+        d, o = self.missing()
+
+        class Friendly(IbkrLoopBroker):
+            pass
+        other = self.adapter(get_params=lambda: ("127.0.0.1", 4002, "DU1", 18), expected_account=None)
+        for b in (unittest.mock.Mock(), other, Friendly(ib_factory=lambda: Broker(self.book), get_params=lambda: ("127.0.0.1", 4002, EXPECTED_PAPER_ACCOUNT, 18), is_live=lambda: False)):
+            self.no_release(o.order_ref, "only the reviewed adapter", broker=b)
+
+    def test_what_the_adapter_says_must_be_an_answer(self):
+        d, o = self.missing()
+        ref = o.order_ref
+        for seen, why in ((None, "shows this order"), (OrderLookup("other", True), "shows this order"), (OrderLookup(ref, False), "completely"), (OrderLookup(ref, None), "completely"),
+                          (OrderLookup(ref, False, reasons=[A.TOO_LONG_AGO, "executions_unavailable:x"]), "completely")):
+            with unittest.mock.patch.object(IbkrLoopBroker, "lookup_order_ref", return_value=seen):
+                self.no_release(ref, why)
+        fill = FillView("x", "AAPL", "BUY", 1.0, 1.0, "t")
+        with unittest.mock.patch.object(IbkrLoopBroker, "lookup_order_ref", return_value=OrderLookup(ref, True, [], [fill])) as look:
+            self.no_release(ref, "shows this order")
+        look.assert_called_once_with(ref, self.rows("risk_order_claims")[-1]["claimed_at_utc"])   # asked for the whole time since the claim
+
+    def test_nobody_can_have_looked_in_the_future(self):
+        d, o = self.ready()
+        self.crash(d, o, "before")
+        with closing(self.conn()) as c, self.assertRaisesRegex(ValueError, "in the future"):
+            A.resolve(c, o.order_ref, OrderLookup(o.order_ref, True), looked_at=datetime.now(UTC) + 61 * SEC)
+        self.assertEqual(self.rows("risk_order_events"), [])
+        self.assertEqual(self.waiting(), [o.order_ref])
+
+    def test_a_turn_during_the_release_is_noticed(self):
+        d, o = self.missing()
+        ib = Broker(self.book)
+        real = ib.positions
+
+        def positions(account=""):
+            if ib.asked.count("positions") == 1:                                                   # another program finds the order at this moment
+                seen = OrderLookup(o.order_ref, True, [OrderView("41", "AAPL", "BUY", 10.0, "Submitted", order_ref=o.order_ref, con_id=str(CONID["AAPL"]))])
+                self.resolve(o.order_ref, seen=seen)
+            return real(account)
+        ib.positions = positions
+        self.no_release(o.order_ref, "turned up meanwhile", ib=ib)
 
     def test_statements_of_the_caller_release_nothing(self):
         """The program that sent the order is this one, and it is running. The caller says that it has ended, and that it is tomorrow."""
@@ -468,15 +662,12 @@ class ThirdReview(Base):
 
     def test_the_day_is_the_day_in_new_york(self):
         d, o = self.missing()
-        for hours, ok in ((1, False), (48, True)):
-            look = datetime.now(UTC) + hours * 3600 * SEC
-            same = look.astimezone(A.NEW_YORK).date() == datetime.now(UTC).astimezone(A.NEW_YORK).date()
-            if ok or same:
-                try:
-                    got = self.release(o.order_ref, looked_at=look, sender_ended_at=look - 120 * SEC)
-                except ValueError:
-                    got = None
-                self.assertEqual(got is not None, ok)
+        claimed = datetime.fromisoformat(self.rows("risk_order_claims")[-1]["claimed_at_utc"]).astimezone(A.NEW_YORK)
+        midnight = (claimed + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        left = (midnight - datetime.now(UTC)).total_seconds()
+        if left > 120:
+            self.no_release(o.order_ref, "could still arrive today", days=(left - 60) / 86400)
+        self.assertEqual(self.release(o.order_ref, days=(left + 60) / 86400), "released")
 
     def test_a_released_order_that_turns_up_stops_everything(self):
         """The operator was wrong. The limit may be broken now, and no program can undo that; but nothing is added to it."""
@@ -645,13 +836,106 @@ class ThirdReview(Base):
         self.assertTrue(self.settle(ref))
 
 
+class SenderAndGateway(unittest.TestCase):
+    """The measurements themselves, with real processes of this machine. Only the answer of systemd is given."""
+
+    def setUp(self):
+        self.gateway("a" * 32)
+
+    def gateway(self, number, started_ago=3600.0, state="active", rc=0, text=None):
+        since = int((time.clock_gettime(time.CLOCK_MONOTONIC) - started_ago) * 1e6)
+        out = text if text is not None else "InvocationID=%s\nActiveState=%s\nActiveEnterTimestampMonotonic=%s\n" % (number, state, max(since, 1))
+        real = subprocess.run
+        self.enterContext(unittest.mock.patch.object(S.subprocess, "run", side_effect=lambda argv, **k: N(returncode=rc, stdout=out) if argv[0] == "systemctl" else real(argv, **k)))
+
+    def no(self, why, sender, scope="ibkr_paper"):
+        with self.assertRaisesRegex(S.NotProven, why):
+            S.ended(sender, scope)
+
+    def test_a_real_program_that_lives_and_then_ends(self):
+        """The sender identifies itself in its own process. Then it is asked for from here."""
+        code = ("import json, sys\nfrom bot.scanner_risk import session_proof as S\nS._gateway = lambda scope: ('a' * 32, 1.0)\nprint(S.identify('ibkr_paper'), flush=True)\nsys.stdin.read()\n")
+        p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=REPO)
+        self.addCleanup(p.stdout.close)
+        try:
+            sender = p.stdout.readline()
+            self.assertEqual(json.loads(sender)["pid"], p.pid)
+            self.assertGreater(int(json.loads(sender)["started"]), int(S._started(os.getpid())))   # started after this program
+            self.assertNotIn(Path("/etc/machine-id").read_text().strip(), sender)                  # the machine's own number is not passed on
+            with unittest.mock.patch.object(S, "SETTLED_SEC", 0.0):
+                self.gateway("b" * 32)
+                self.no("program that sent the order is still running", sender)
+                p.stdin.close()
+                p.wait(30)
+                self.assertEqual(S.ended(sender, "ibkr_paper"), "b" * 32)
+                self.gateway("a" * 32)
+                self.no("gateway session that carried the order", sender)
+        finally:
+            p.kill()
+            p.wait()
+
+    def test_a_number_used_again_by_another_program(self):
+        """Same process number, another start: that is another program."""
+        s = json.loads(S.identify("ibkr_paper"))
+        self.gateway("b" * 32, 61)
+        self.no("still running", json.dumps(s))
+        self.assertEqual(S.ended(json.dumps(dict(s, started="1")), "ibkr_paper"), "b" * 32)
+        self.assertEqual(S.ended(json.dumps(dict(s, boot="0" * 36)), "ibkr_paper"), "b" * 32)      # the machine was started again since
+
+    def test_what_cannot_be_measured_is_still_running(self):
+        s = json.loads(S.identify("ibkr_paper"))
+        gone = dict(s, started="1")
+        self.gateway("b" * 32, 61)
+        self.no("another machine", json.dumps(dict(gone, machine="x")))
+        self.no("cannot be looked for from here", json.dumps(dict(gone, space="pid:[1]")))
+        for k in s:
+            self.no("not written down", json.dumps({x: v for x, v in gone.items() if x != k}))
+            self.no("not written down", json.dumps(dict(gone, **{k: None})))
+        for bad in (None, "", "[]", "x", json.dumps(dict(gone, pid="1")), json.dumps(dict(gone, pid=True)), json.dumps(dict(gone, pid=0))):
+            self.no("not written down", bad)
+        for scope in ("ibkr_live", "etoro_real", "etoro_demo", ""):
+            self.no("no rule for this broker", json.dumps(gone), scope)
+        with unittest.mock.patch("builtins.open", side_effect=PermissionError):
+            self.no("does not answer", json.dumps(gone))
+        self.gateway("b" * 32, 59)
+        self.no("too young", json.dumps(gone))
+
+    def test_what_systemd_must_say(self):
+        gone = json.dumps(dict(json.loads(S.identify("ibkr_paper")), started="1"))
+        good = "InvocationID=%s\nActiveState=active\nActiveEnterTimestampMonotonic=5\n" % ("b" * 32)
+        for text, rc in ((good, 1), (good.replace("=active", "=activating"), 0), (good.replace("=active", "=inactive"), 0), (good.replace("b" * 32, ""), 0), (good.replace("=5", "=0"), 0), (good.replace("=5", "="), 0), ("", 0)):
+            self.gateway(None, rc=rc, text=text)
+            self.no("not running as a service", gone)
+            with self.assertRaises(S.NotProven):
+                S.identify("ibkr_paper")
+        self.gateway(None, text=good)
+        self.assertEqual(S.ended(gone, "ibkr_paper"), "b" * 32)
+        with unittest.mock.patch.object(S.subprocess, "run", side_effect=FileNotFoundError):
+            self.no("systemd does not answer", gone)
+
+    def test_a_broker_without_a_gateway_of_its_own(self):
+        self.assertIsNone(json.loads(S.identify("etoro_demo"))["gateway"])
+
+
+class UnidentifiedSender(Base):
+    def test_who_cannot_be_identified_may_not_send(self):
+        d, o = self.ready()
+        for name, error in (("_gateway", S.NotProven("x")), ("_machine", S.NotProven("x")), ("_started", FileNotFoundError())):
+            with unittest.mock.patch.object(S, name, side_effect=error):
+                self.assertEqual(self.send(d, o), A.Sent("refused", "sender_not_identified"))
+        self.assertEqual((self.book.placed, self.rows("risk_order_claims")), ([], []))
+        self.assertEqual(self.send(d, o).state, "handed_over")
+        sender = json.loads(self.rows("risk_order_claims")[0]["sender"])
+        self.assertEqual((sender["pid"], sender["gateway"], sender["started"]), (os.getpid(), "a" * 32, S._started(os.getpid())))
+
+
 class Random(Base):
     def test_whatever_happens_no_order_is_sent_twice_and_no_limit_is_broken(self):
         """Orders, breakdowns, orders that arrive late, blind and clear looks, fills, exits and account readings in random order. The broker keeps the truth."""
         self.limits(**{"ibkr.max_single_trade_amount": 1500.0, "ibkr.max_auto_trading_capital": 3200.0})
         self.enterContext(unittest.mock.patch.object(A, "CLEAR_OF_READING_SEC", 0.0))               # here a second is a microsecond
         self.account()
-        g, orders, sent, fate = random.Random(SEED), [], 0, {}
+        g, orders, sent, fate, refused = random.Random(SEED), [], 0, {}, 0
         for step in range(900):
             what = g.choice(["new", "new", "again", "look", "look", "fill", "fill", "exit", "account", "late", "operator"])
             pick = g.choice(orders[-6:]) if orders else None
@@ -682,7 +966,11 @@ class Random(Base):
             elif what == "operator":
                 for _, o in orders:                                                                # he has made sure that these can never arrive
                     if fate.get(o.order_ref) == "never" and self.rows("risk_order_events") and [e["kind"] for e in self.rows("risk_order_events") if e["order_ref"] == o.order_ref][-1:] == ["missing"]:
-                        self.release(o.order_ref)
+                        try:
+                            self.release(o.order_ref)
+                        except ValueError as e:                                                    # other orders have changed the shares meanwhile: no proof, no room
+                            self.assertRegex(str(e), "does not hold what it held")
+                            refused += 1
             else:
                 ref, q, symbol = pick[1].order_ref, pick[1].quantity, pick[1].symbol
                 mine = [f.side for r, f in self.book.fills if r == ref]
@@ -703,7 +991,7 @@ class Random(Base):
         kinds = {e["kind"] for e in self.rows("risk_order_events")}
         self.assertEqual({"arrived", "missing", "released", "counted", "closed"} - kinds, set())
         turned_up = [r for r, f in fate.items() if f == "late" and r in self.book.placed]
-        self.assertTrue(sent > 25 and len(gone) > 5 and len(turned_up) > 2, (sent, len(gone), len(turned_up)))
+        self.assertTrue(sent > 25 and len(gone) > 5 and len(turned_up) > 2 and refused, (sent, len(gone), len(turned_up), refused))
 
 
 if __name__ == "__main__":

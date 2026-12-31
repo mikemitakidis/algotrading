@@ -9,8 +9,14 @@
       not found by a complete look       -> missing; **its room stays reserved**. No waiting time proves that it will not arrive
       not found, a source missing        -> nothing is known, nothing changes
   An order that turns up after all is open again.
-``release``    the operator gives the room of a missing order back: with a name and a reason, on a later day, after the session that
-               sent it has ended, and after one more complete look. If the order turns up even then, every new claim is refused.
+``release``    gives the room of a missing order back. Nothing in it is a statement of the caller:
+      who allows it   -> the operator's signature for exactly this order (``operator_approval``)
+      sender is gone  -> measured here: process and gateway session of then do not exist any more (``session_proof``)
+      the clock       -> its own; a later day in New York, because the entry is good for one day only
+      the broker      -> asked here, twice, through the reviewed adapter of the paper account: no order, no fill, AND exactly as many
+                         shares of the contract as before the order. The gateway lists executions only since midnight, so an order that
+                         was filled yesterday shows only in the shares.
+               If the order turns up even then, every new claim is refused.
 ``settle``     ends a reservation because M14 counts the position itself. Shares that were there before prove nothing. So the
                quantity of exactly this contract before the order, plus EVERY execution in it since, must be exactly what M14's
                later reading shows, and the executions of this order must be among them.
@@ -29,13 +35,18 @@ from zoneinfo import ZoneInfo
 
 from bot.paper_loop_d2.broker_port import FillView, OrderLookup
 from bot.risk_authority.snapshot import assemble_snapshot
-from bot.scanner_risk import permits
+from bot.scanner_risk import operator_approval, permits, session_proof
 
 SEND_WITHIN_SEC = 10.0                   # a process that stood still after its claim must not wake up and send
 MISSING_AFTER_SEC = 60.0                 # before that, "not found" is not even worth a note
 CLEAR_OF_READING_SEC = 5.0               # an execution so close to a reading of the account could be in it or not
 CANCELLED = ("Cancelled", "ApiCancelled")        # "Inactive" can become active again: it proves no end
 NEW_YORK = ZoneInfo("America/New_York")
+TOO_LONG_AGO = "outside_execution_history_window"        # the adapter's word for: the executions of that time are not listed any more
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -112,8 +123,8 @@ def send_once(conn: sqlite3.Connection, decision_id: str, order: permits.Order, 
 
 
 def _claimed(conn: sqlite3.Connection, order_ref: str) -> Optional[Dict[str, Any]]:
-    row = conn.execute("SELECT broker_scope, symbol, side, quantity, claimed_at_utc, contract, before_qty, before_read_at FROM risk_order_claims WHERE order_ref=?", (order_ref,)).fetchone()
-    return None if row is None else dict(zip(("scope", "symbol", "side", "quantity", "claimed_at_utc", "contract", "before_qty", "before_read_at"), row))
+    row = conn.execute("SELECT broker_scope, symbol, side, quantity, claimed_at_utc, contract, before_qty, before_read_at, order_digest, sender FROM risk_order_claims WHERE order_ref=?", (order_ref,)).fetchone()
+    return None if row is None else dict(zip(("scope", "symbol", "side", "quantity", "claimed_at_utc", "contract", "before_qty", "before_read_at", "order_digest", "sender"), row))
 
 
 def _last(conn: sqlite3.Connection, order_ref: str) -> Optional[str]:
@@ -163,6 +174,8 @@ def _check(conn: sqlite3.Connection, order_ref: str, seen: Any) -> None:
 def resolve(conn: sqlite3.Connection, order_ref: str, seen: OrderLookup, *, looked_at: datetime) -> str:
     """``looked_at``: when the broker was asked. Returns the state after this look; "unknown" if the look proves nothing."""
     _check(conn, order_ref, seen)
+    if looked_at > _now() + timedelta(seconds=CLEAR_OF_READING_SEC):
+        raise ValueError("nobody can have looked in the future")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         c = _claimed(conn, order_ref)
@@ -177,22 +190,50 @@ def resolve(conn: sqlite3.Connection, order_ref: str, seen: OrderLookup, *, look
         return _note(conn, order_ref, kind, proof, looked_at)
 
 
-def release(conn: sqlite3.Connection, order_ref: str, seen: OrderLookup, *, looked_at: datetime, sender_ended_at: datetime, operator: str, reason: str) -> str:
-    """Give the room of a missing order back. ``sender_ended_at``: when the program AND the gateway session that could have sent it had both ended."""
-    _check(conn, order_ref, seen)
-    if not all(isinstance(t, str) and t.strip() for t in (operator, reason)):
-        raise ValueError("a release needs a name and a reason")
+def release_subject(conn: sqlite3.Connection, order_ref: str) -> Dict[str, str]:
+    """What the operator's signature must name: this order in every part, and the moment of its claim."""
+    c = _claimed(conn, order_ref)
+    if c is None or _last(conn, order_ref) != "missing":
+        raise ValueError("only an order that a complete look has not found can be released")
+    return {"order": c["order_digest"], "claimed-at": c["claimed_at_utc"], "scope": c["scope"]}
+
+
+def _left_no_trace(c: Dict[str, Any], order_ref: str, broker: Any) -> None:
+    """Ask the broker for the order and for the shares. Raises unless there is neither."""
+    seen = broker.lookup_order_ref(order_ref, c["claimed_at_utc"])
+    if not isinstance(seen, OrderLookup) or seen.order_ref != order_ref or seen.orders or seen.fills:
+        raise ValueError("the broker shows this order")
+    if [r for r in seen.reasons if r != TOO_LONG_AGO] or seen.complete is not True and not seen.reasons:
+        raise ValueError("the broker could not be read completely")
+    held = broker.positions()
+    if any(not p.con_id for p in held):
+        raise ValueError("a position without its contract number could be this order")
+    now, before = sum(p.qty for p in held if p.con_id == str(permits.number_of(c["contract"]))), c["before_qty"]
+    if now != (0.0 if before is None else before):      # not known before: then only an empty account proves that nothing of it is there
+        raise ValueError("the account does not hold what it held before the order")
+
+
+def release(conn: sqlite3.Connection, order_ref: str, *, broker: Any, approval: str) -> str:
+    """Give the room of a missing order back. ``approval``: path of the text that the operator has signed (``release_subject``). ``broker``: an ``IbkrLoopBroker``."""
+    from bot.paper_loop_d2.ibkr_adapter import EXPECTED_PAPER_ACCOUNT, IbkrLoopBroker
+    if conn.in_transaction:
+        raise ValueError("inside another transaction")
+    number = operator_approval.check(approval, step="release_missing_order", subject=release_subject(conn, order_ref), now=_now())
+    c = _claimed(conn, order_ref)
+    if type(broker) is not IbkrLoopBroker or broker.account != EXPECTED_PAPER_ACCOUNT or c["scope"] != "ibkr_paper":
+        raise ValueError("only the reviewed adapter of the paper account can prove this")
+    if _now().astimezone(NEW_YORK).date() <= _time(c["claimed_at_utc"]).astimezone(NEW_YORK).date():
+        raise ValueError("the order could still arrive today")
+    session = session_proof.ended(c["sender"], c["scope"])
+    for _ in range(2):
+        _left_no_trace(c, order_ref, broker)
+    if session_proof.ended(c["sender"], c["scope"]) != session:
+        raise ValueError("the gateway was started again meanwhile")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        c = _claimed(conn, order_ref)
-        if c is None or _last(conn, order_ref) != "missing":
-            raise ValueError("only an order that a complete look has not found can be released")
-        if seen.complete is not True or seen.orders or seen.fills:
-            raise ValueError("the last look before the release must be complete and find nothing")
-        claimed_at = _time(c["claimed_at_utc"])
-        if not claimed_at < sender_ended_at <= looked_at - timedelta(seconds=MISSING_AFTER_SEC) or looked_at.astimezone(NEW_YORK).date() <= claimed_at.astimezone(NEW_YORK).date():
-            raise ValueError("the sender must have ended before the look, and the look must be on a later day in New York")
-        return _note(conn, order_ref, "released", dict(operator=operator, reason=reason, sender_ended_at=sender_ended_at.isoformat(), complete=True), looked_at)
+        if _last(conn, order_ref) != "missing":
+            raise ValueError("the order turned up meanwhile")
+        return _note(conn, order_ref, "released", dict(approval=number, gateway_session=session, held=c["before_qty"]), _now())
 
 
 @dataclass(frozen=True)
@@ -245,4 +286,4 @@ def settle(conn: sqlite3.Connection, order_ref: str, trades: Executions, *, now:
         return True
 
 
-__all__ = ["Executions", "Legs", "Sent", "differences", "protection_of", "release", "resolve", "send_once", "settle"]
+__all__ = ["Executions", "Legs", "Sent", "differences", "protection_of", "release", "release_subject", "resolve", "send_once", "settle"]

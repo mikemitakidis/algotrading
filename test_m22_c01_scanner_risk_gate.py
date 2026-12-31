@@ -70,6 +70,10 @@ class Base(unittest.TestCase):
         self.quotes, self.state = [], market(self.now)
         self.q = G.Quote(99.98, 100.02, self.now - SEC)
         self.broker = Broker("ibkr_paper")
+        self.gateway = ("a" * 32, 3600.0)                                 # there is no systemd with a gateway here; everything else about the sender is real
+        p = unittest.mock.patch.object(P.session_proof, "_gateway", side_effect=lambda scope: self.gateway)
+        p.start()
+        self.addCleanup(p.stop)
 
     def policy(self, **kw):
         return _valid_policy(**dict({"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": (self.now + timedelta(hours=2)).isoformat(), "ibkr.max_single_trade_amount": 5000.0,
@@ -412,7 +416,7 @@ class Permission(Base):
         def look(conn):
             with closing(sqlite3.connect(self.path, timeout=0)) as other:
                 try:
-                    other.execute("INSERT INTO risk_order_claims VALUES ('d','r','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)")
+                    other.execute("INSERT INTO risk_order_claims VALUES ('d','r','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL,'s')")
                     tried.append("written")
                 except sqlite3.OperationalError as exc:
                     tried.append(str(exc))
@@ -424,9 +428,9 @@ class Permission(Base):
 
     def test_the_database_itself_allows_one(self):
         with closing(self.conn()) as c:
-            c.execute("INSERT INTO risk_order_claims VALUES ('d1','r1','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)")
+            c.execute("INSERT INTO risk_order_claims VALUES ('d1','r1','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL,'s')")
             c.execute("INSERT INTO risk_order_events (order_ref, kind, evidence, at_utc) VALUES ('r1','arrived','{}','t')")
-            for row in ("('d1','r2','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)", "('d2','r1','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL)", "('d3','r3','x','a','t','ibkr_paper','A','long',0,1.0,'ibkr_conid:1',NULL,NULL)", "('d4','r4','x','a','t','ibkr_paper','A','long',1,0.0,'ibkr_conid:1',NULL,NULL)"):
+            for row in ("('d1','r2','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL,'s')", "('d2','r1','x','a','t','ibkr_paper','A','long',1,1.0,'ibkr_conid:1',NULL,NULL,'s')", "('d3','r3','x','a','t','ibkr_paper','A','long',0,1.0,'ibkr_conid:1',NULL,NULL,'s')", "('d4','r4','x','a','t','ibkr_paper','A','long',1,0.0,'ibkr_conid:1',NULL,NULL,'s')"):
                 with self.assertRaises(sqlite3.IntegrityError):
                     c.execute("INSERT INTO risk_order_claims VALUES " + row)
             c.execute("INSERT INTO risk_order_permits VALUES ('d1','r1','x','{}','p','AUTO_ALLOWED','t')")

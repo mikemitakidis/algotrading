@@ -52,10 +52,23 @@ Files: `permits.py` (claim and reservation), `admission.py` (legs, sending once,
 
 | | Error | Result on the reviewed code | Now |
 |---|---|---|---|
-| **1** | "Not found" for 60 seconds freed the room. Another order took it, then the first one arrived | 2,000 USD deployed, limit 1,500 | No waiting time frees room. Only the operator can release it |
+| **1** | "Not found" for 60 seconds freed the room. Another order took it, then the first one arrived | 2,000 USD deployed, limit 1,500 | No waiting time frees room. Only the operator can release it, see below |
 | **2** | Shares of the same symbol that were there before counted as proof that M14 already sees the new order | reservation ended | Exact account of one contract, see below |
 
-**Release by the operator** (`admission.release`): with name and reason, on a later day in New York, after program and gateway session have both ended, and after one more complete look that finds nothing. If the order arrives even then, all new claims are refused.
+**Release by the operator** (`admission.release`, corrected again on 31 December). The review was right: the first version believed whatever the caller said. Now nothing in it is a statement of the caller.
+
+| Question | Before | Now |
+|---|---|---|
+| Who allows it? | a name typed in | the operator's **signature** for this very order (`operator_approval.py`). A comment on GitHub is no proof: operator and assistants share one account |
+| Has the sending program ended? | a time handed in | **measured** (`session_proof.py`): the claim writes down machine, process number and start of the process; the release checks that this process is gone |
+| Has the gateway session ended? | the same time | **measured**: systemd's number of the session must be another one, and the new session at least 60 seconds old |
+| What time is it? | handed in, could be tomorrow | its own clock; a later day in New York |
+| What does the broker show? | an answer handed in | the release asks twice, through the reviewed adapter of the paper account |
+| Was the order filled yesterday? | **not noticed** (found by the author): the gateway [lists executions only since midnight](https://www.interactivebrokers.com/docs/tws-api/doc/order-management/execution-details/introduction) | the account must hold exactly as many shares of this contract as before the order |
+
+If the order arrives even then, all new claims are refused. A sender that cannot be identified gets no permission to send at all.
+
+**Limits:** no key of the operator exists yet, so today every release is refused. If other orders have changed the number of shares meanwhile, a release is not possible; the room stays reserved. A release exists only for the IBKR paper account. Whoever controls the server as root can deceive every program on it.
 
 **When does M14 count the shares?** (`admission.settle`) All of this must hold, for exactly one contract number:
 - quantity before the order + **every** execution in this contract since = quantity in M14's later reading
@@ -64,6 +77,8 @@ Files: `permits.py` (claim and reservation), `admission.py` (legs, sending once,
 - no execution within 5 seconds of a reading
 
 Every doubt keeps the reservation.
+
+**Before this is ever connected** (asked for by the review): the part that asks the broker for `resolve` and `settle` must itself prove account, contract, reference, completeness of the executions and the kind of every leg. Contradictions must block.
 
 **The price of this**
 - **One order that breaks off blocks its room at least until the next trading day.** Too strict, never too loose.
