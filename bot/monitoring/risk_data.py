@@ -57,8 +57,8 @@ def check_risk_data_blocks(cycles: Sequence[Mapping[str, Any]], *,
 
 
 def check_permanent_stop(cycles: Sequence[Mapping[str, Any]]) -> CheckResult:
-    done = [c for c in cycles if c.get("started_at_utc") and isinstance(c.get("reason"), str)]
-    last = max(done, key=lambda c: str(c["started_at_utc"]), default={}).get("reason") or ""
+    done = [c for c in cycles if c.get("started_at_utc") and c.get("state") == "DONE"]      # a running or interrupted one says nothing yet
+    last = str(max(done, key=lambda c: str(c["started_at_utc"]), default={}).get("reason") or "")      # none: it has traded
     if last.startswith("risk_halt"):
         return CheckResult(STOP_CHECK, ALARM, CRITICAL, "the paper loop opens no new trade until the operator signs: %s" % last)
     return CheckResult(STOP_CHECK, OK, CRITICAL, "no permanent stop in the latest cycle")

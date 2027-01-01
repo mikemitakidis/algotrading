@@ -1,8 +1,10 @@
-# Which paper-trading days count: proposal, version 3 (C-4, B-3, C-5, RD-11)
+# Which paper-trading days count: proposal, version 4 (C-4, B-3, C-5, RD-11)
 
 **Date:** 30 December 2026. **Status:** proposal with working code and tests. **Nothing is agreed or registered.** Decision needed by **15 January**.
 **Version 2** answered the review of version 1 ([PR #49](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6562117644)), point by point.
 **Version 3** answers the [review of version 2](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6564742645): a wrong "closed" entry can no longer hide a failed day, and modelled costs are kept strictly apart from observed ones.
+
+**Version 4** (31 December) answers [R56-8](https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756): a day on which a permanent risk stop was active does not count (point 7).
 
 | Review point | Answer | Code (`tools/operations/`) |
 |---|---|---|
@@ -21,8 +23,9 @@
 | 4 | The monitor is **proven** to have run | no gap over 15 minutes from open to close |
 | 5 | No critical alarm open in the session | none, planned drills included |
 | 6 | Every record shows the registered system | exact match; **a change starts both counts again**, also at night and also if it was changed back |
+| 7 | No permanent stop: a loss of 10 percent from the highest value, or a fill or a rise that cannot be explained | none, not even in one scan or at night; **both counts start again**, and no day counts until the operator has ended the stop with his signature |
 
-- **Normal results are not faults:** no good candidate, a trade already open, the daily cap, a price that moved away, an M14 limit that was reached.
+- **Normal results are not faults:** no good candidate, a trade already open, the daily cap, a price that moved away, an M14 limit that was reached (not its drawdown limit: that is point 7).
 - **Technical:** no authorisation, no data, delayed quotes, no broker, an open review, and every reason the rule does not know.
 - **What cannot be read is UNKNOWN** and does not count. **Profit or loss plays no part.**
 - **Targets:** 20 qualifying days, among them **10 unattended days in a row**, and **at least 5 completed trades** in that time.

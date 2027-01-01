@@ -348,8 +348,10 @@ class TheStop(unittest.TestCase):
         self.tick(h, 80_000.0)
         c = check_permanent_stop(read_journal(h.db)["cycles"])
         self.assertEqual((c.status, c.severity), ("ALARM", "CRITICAL"))
-        self.assertEqual([check_permanent_stop(x).status for x in ([], [{"started_at_utc": None, "reason": "risk_halt:x"}], [{"started_at_utc": "1", "reason": None}])], ["OK"] * 3)
-        self.assertEqual(check_permanent_stop([{"started_at_utc": "2", "reason": "risk_halt_unknown:x"}, {"started_at_utc": "1", "reason": None}]).status, "ALARM")
+        one = lambda at, reason, state="DONE": dict(started_at_utc=at, reason=reason, state=state)                  # noqa: E731
+        for cycles, want in (([], "OK"), ([one(None, "risk_halt:x")], "OK"), ([one("1", None)], "OK"), ([one("2", "risk_halt_unknown:x"), one("1", None)], "ALARM"), ([one("2", None), one("1", "risk_halt:x")], "OK"),
+                             ([one("2", None, "RUNNING"), one("1", "risk_halt:x")], "ALARM"), ([one("2", None, "INTERRUPTED"), one("1", "risk_halt:x")], "ALARM")):
+            self.assertEqual(check_permanent_stop(cycles).status, want, cycles)
         from tools.monitoring.run_checks import collect as _  # noqa: F401  the runner that uses it
 
 
@@ -528,6 +530,33 @@ class TheDay(unittest.TestCase):
         self.assertTrue(H.judge(cycles=H.cycles() + [night])["halted"])
         late = dict(night, cycle_key="slot:" + H.Z.strftime("%Y-%m-%dT%H:%MZ"))
         self.assertFalse(H.judge(cycles=H.cycles() + [late])["halted"])
+
+
+class TheAlarms(unittest.TestCase):
+    """A50-10, found on 1 January 2027 while reading bot/monitoring/alarms.py."""
+
+    def test_a_warning_that_becomes_critical_is_critical(self):
+        import tempfile
+        from bot.monitoring.alarms import MemorySink, Monitor
+        from bot.monitoring.host import GIB, check_disk
+        now = [datetime(2027, 1, 20, 15, 0, tzinfo=UTC)]
+        with tempfile.TemporaryDirectory() as d:
+            sink = MemorySink()
+            m = Monitor(os.path.join(d, "a.db"), sinks=(sink,), clock=lambda: now[0])
+
+            def run(free):
+                now[0] += timedelta(minutes=5)
+                m.evaluate([check_disk(int(free * GIB))])
+                return [(a.severity, a.state) for a in m.open_alarms()]
+            self.assertEqual(run(4), [("WARN", "ACTIVE")])
+            self.assertEqual(run(1), [("CRITICAL", "ACTIVE")])
+            self.assertEqual([(e["kind"], e["severity"]) for e in sink.events], [("RAISED", "WARN"), ("ESCALATED", "CRITICAL")])      # the operator is told
+            self.assertEqual(run(1), [("CRITICAL", "ACTIVE")])
+            self.assertEqual(run(4), [("CRITICAL", "ACTIVE")])                                     # never back to a warning by itself
+            self.assertEqual(len(sink.events), 2)
+            self.assertEqual(run(50), [("CRITICAL", "CLEARED_PENDING_ACK")])                       # and it waits for the operator
+            self.assertEqual(run(4), [("CRITICAL", "ACTIVE")])
+            self.assertEqual([e["kind"] for e in m.events()], ["RAISED", "ESCALATED", "CLEARED_PENDING_ACK", "REOPENED"])
 
 
 if __name__ == "__main__":
