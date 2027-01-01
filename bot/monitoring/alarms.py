@@ -8,7 +8,9 @@ refused while the condition is still present.
 
 * Persistent (SQLite, caller-supplied path): a restart reloads every open
   alarm; an alarm that was already raised is NOT re-notified on restart.
-* Append-only event log: RAISED, RECOVERED, CLEARED_PENDING_ACK, ACKED,
+* A WARN alarm whose condition becomes CRITICAL is ESCALATED: notified again and
+  latched. It never goes back to WARN by itself (A50-10).
+* Append-only event log: RAISED, ESCALATED, RECOVERED, CLEARED_PENDING_ACK, ACKED,
   REOPENED, NOTIFY_FAILED, ACK_REFUSED.
 * UNKNOWN results raise a "cannot verify" alarm (never healthy).
 * Notification sinks are injected; a failing sink is recorded and never
@@ -144,9 +146,14 @@ class Monitor:
                         self._notify(c, aid, "RAISED", r.check, r.severity, detail, now)
                         out.append({"alarm_id": aid, "transition": "RAISED"})
                     else:
-                        aid, state, _sev = row
-                        c.execute("UPDATE monitor_alarms SET last_seen_at_utc=?, detail=?, "
-                                  "state=? WHERE alarm_id=?", (now, detail, ACTIVE, aid))
+                        aid, state, sev = row
+                        worse = r.severity == CRITICAL and sev != CRITICAL
+                        c.execute("UPDATE monitor_alarms SET last_seen_at_utc=?, detail=?, state=?, severity=? "
+                                  "WHERE alarm_id=?", (now, detail, ACTIVE, CRITICAL if worse else sev, aid))
+                        if worse:
+                            self._event(c, aid, "ESCALATED", now, detail)
+                            self._notify(c, aid, "ESCALATED", r.check, CRITICAL, detail, now)
+                            out.append({"alarm_id": aid, "transition": "ESCALATED"})
                         if state == CLEARED_PENDING_ACK:       # came back before an ack
                             self._event(c, aid, "REOPENED", now, detail)
                             self._notify(c, aid, "REOPENED", r.check, r.severity, detail, now)
