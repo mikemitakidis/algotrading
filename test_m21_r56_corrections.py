@@ -215,6 +215,9 @@ class TheStop(unittest.TestCase):
         self.assertEqual(self.tick(h, 105_000.0), "entered")
         self.assertEqual(self.tick(h, 110_250.1).split(":")[:2], ["risk_halt", "rise_0.0500"])
         h = self.harness()
+        self.tick(h, 92_000.0)
+        self.assertEqual(self.tick(h, 97_000.0).split(":")[:2], ["risk_halt", "rise_0.0543"])     # also below the highest value
+        h = self.harness()
         self.assertEqual(self.tick(h, 105_001.0).split(":")[:2], ["risk_halt", "rise_0.0500"])    # also between the signature and the first reading
 
     def test_a_stop_that_was_never_written_down_is_still_a_stop(self):
@@ -261,6 +264,11 @@ class TheStop(unittest.TestCase):
             self.assertEqual((self.tick(h, 100_000.0), h.submits()), ("risk_halt_unknown:" + why, 0), (v, cur))
         self.assertEqual(self.approve(h)[0], 0)                                                 # after a look at it he starts anew
         self.assertEqual(self.tick(h), "entered")
+
+    def test_an_empty_currency_is_unknown_also_for_the_simulation(self):
+        h = D23.LoopHarness(self)
+        A50.TheLoop.snapshot(self, h, 100_000.0, "")
+        self.assertEqual((h.tick()["entry_block"], h.submits()), ("risk_halt_unknown:currency", 0))
 
     def test_the_journal_refuses_to_forget(self):
         h = self.harness()

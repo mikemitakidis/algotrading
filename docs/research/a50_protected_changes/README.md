@@ -31,13 +31,27 @@ Unchanged from version 1: every limit must be set (A50-1); market, kill switch, 
 - Four signatures at most before the first trade, one after every stop.
 
 ### Open
-- **M14's own drawdown gate still does not work.** `tools/ingest_exposure_state.py` passes no reader for the account's equity (R2-3), and M14 keeps the peak per day only (`ingest_exposure.py`, `_read_existing_row`): it would forget it at every midnight in UTC. Protected files; its own proposal. **The loop's stop is no replacement for it: it protects only what the loop does.**
+- **M14's own drawdown gate still does not work. The review says that 19 January needs it: the loop's stop alone is not enough.** See "M14's drawdown gate" below.
 - **A journal replaced by an older copy of itself** has forgotten a later stop. A restored journal needs the operator's look before the loop runs again.
 - Whoever can change the program on the server can change these checks too. The day evidence (#49) shows such a change; it does not prevent it.
 - 5 percent for the rise and the five ceilings are proposals. Whether a day on which the **daily loss** limit was reached should count is open; today it does.
 - The limit order at IBKR has not been tried. It belongs to the first supervised trade.
 - Which midnight the gateway follows is to be measured on the paper gateway (B6a). Between the last look and the arrival at the exchange some seconds remain; the limit price now bounds what they can cost.
 - #54 and #55 carry their own copy of the signature check. When they are merged they should use `bot/operator_approval.py`.
+
+### M14's drawdown gate: what a repair needs (next proposal, not built yet)
+Read on 1 January in the real files. All four are protected.
+
+| File | Today | Needed |
+|---|---|---|
+| `bot/risk_authority/ibkr_paper_reader.py` | reads the account values only to see that they arrived | hand on `NetLiquidation` of exactly the paper account in its base currency, from the **same** read-only session |
+| `tools/ingest_exposure_state.py` | builds the adapter without `account_reader` | pass it, for `ibkr_paper` only |
+| `bot/risk_authority/ingest_exposure.py` | peak per day; **an unknown drawdown is stored as 0** | carry the peak over from earlier days; store unknown as unknown |
+| `bot/risk_authority/engine.py` | 0 passes | for `ibkr_paper`: no known equity or no known peak is `drawdown_unknown` and blocks |
+
+- **A lasting peak needs a way to end it.** Otherwise M14 would block for ever after a loss of 10 percent. Proposal: the same signature of the operator as for the loop, one text for both, kept in M14's database as well.
+- It reads the paper account only. The LIVE account is neither read nor needed.
+- **Question for the review before it is built:** is this the right scope? The alternative is to accept the loop's signed stop for the paper account until day 20, because only the loop trades there, and to repair M14 before anything else uses it.
 
 ## B. Proposals for protected files, not applied
 
