@@ -671,6 +671,16 @@ class TheRecorder(unittest.TestCase):
             self.assertEqual((p.returncode, E.read(Path(t) / "day_evidence.db")[0][0]["by_service"]), (1, True), p.stderr)
 
 
+def risk_halt_reason():
+    """The word the loop really writes for a stop, from its own code."""
+    from bot.paper_loop_d2 import risk_halt
+    with contextlib.closing(sqlite3.connect(":memory:")) as c:
+        c.row_factory = sqlite3.Row
+        c.executescript(risk_halt.SCHEMA + "CREATE TABLE paper_equity_snapshots (account, data_source, net_liquidation, currency);")
+        risk_halt.add(c, risk_halt.HALT, at_utc="t", account="a", data_source="simulated", why="w")
+        return risk_halt.look(c, account="a", data_source="simulated", limit=0.1)["blocked"].split(":")[0]
+
+
 class TheProgram(unittest.TestCase):
     """register -> three days of records -> judge, all through the real files."""
     def setUp(self):
@@ -735,6 +745,20 @@ class TheProgram(unittest.TestCase):
             rc, o = self.go("judge")
             self.assertEqual((rc, "  QUALIFIES" in o, why in o, (self.data / name).exists()), (1, False, True, False), o)
             (self.data / name).write_bytes(old)
+
+    def test_a_permanent_stop_in_the_middle(self):
+        """R56-8: only the journal's own record says it here; the scans of the day look normal."""
+        from bot.paper_loop_d2 import risk_halt
+        self.assertEqual(self.register()["stopped"], [risk_halt_reason(), "drawdown_throttle_hit"])
+        self.live()
+        with self.j._tx() as c:
+            risk_halt.add(c, risk_halt.HALT, at_utc="2027-01-20T16:00:07+00:00", account="DU1", data_source="ibkr_paper", why="drawdown_0.1000")
+        o = self.go("judge")[1]
+        self.assertRegex(o, r"2027-01-19  QUALIFIES         unattended\n2027-01-20  DOES NOT QUALIFY  trading was stopped by a permanent risk limit\n2027-01-21  QUALIFIES         unattended")
+        self.assertIn("qualifying days: 1 of 20; unattended days in a row: 1 of 10", o)                                     # the count started again
+        with self.j._tx() as c:
+            c.execute("DROP TABLE loop_risk_events")
+        self.assertIn("the record of permanent stops cannot be read", self.go("judge")[1])
 
     def test_a_change_and_a_visit_in_the_middle(self):
         self.register()

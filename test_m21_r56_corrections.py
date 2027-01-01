@@ -274,7 +274,7 @@ class TheStop(unittest.TestCase):
         h = self.harness()
         self.tick(h, 80_000.0)
         with sqlite3.connect(h.db) as c:
-            for sql in ("DELETE FROM loop_risk_events", "UPDATE loop_risk_events SET kind='BASELINE'", "INSERT INTO loop_risk_events (at_utc, kind, account, data_source, why, after_snapshot) VALUES ('t','RESET','a','b','c',1)"):
+            for sql in ("DELETE FROM loop_risk_events", "UPDATE loop_risk_events SET why='nothing happened'", "INSERT INTO loop_risk_events (at_utc, kind, account, data_source, why, after_snapshot) VALUES ('t','RESET','a','b','c',1)"):
                 with self.assertRaises(sqlite3.IntegrityError, msg=sql):
                     c.execute(sql)
 
@@ -360,7 +360,9 @@ class TheStop(unittest.TestCase):
         for cycles, want in (([], "OK"), ([one(None, "risk_halt:x")], "OK"), ([one("1", None)], "OK"), ([one("2", "risk_halt_unknown:x"), one("1", None)], "ALARM"), ([one("2", None), one("1", "risk_halt:x")], "OK"),
                              ([one("2", None, "RUNNING"), one("1", "risk_halt:x")], "ALARM"), ([one("2", None, "INTERRUPTED"), one("1", "risk_halt:x")], "ALARM")):
             self.assertEqual(check_permanent_stop(cycles).status, want, cycles)
-        from tools.monitoring.run_checks import collect as _  # noqa: F401  the runner that uses it
+        from tools.monitoring.run_checks import collect
+        got = collect(journal_db=h.db, now=h.clock(), interval=timedelta(minutes=15), market_open=False, gateway_health=None, observations={})
+        self.assertEqual([(r.status, r.severity) for r in got if r.check == "permanent_stop"], [("ALARM", "CRITICAL")])      # also while the market is closed
 
 
 class TheEntryOrder(unittest.TestCase):
@@ -379,6 +381,24 @@ class TheEntryOrder(unittest.TestCase):
         h.broker.submit_bracket = lambda q: (sent.append(q), real(q))[1]
         h.tick()
         self.assertEqual((h.last_risk_kw["notional_usd"], h.orders()[0]["max_entry_price"], sent[0].max_entry_price), (102.0, 102.0, 102.0))
+
+    def test_a_price_between_the_rounded_limit_and_two_percent(self):
+        """33.33 + 2 percent is 33.9966, the order's limit 33.99. At 33.995 it would only wait: it is not sent."""
+        h = D23.LoopHarness(self, candidates=[D23.cand(entry=33.33, sl=30.0, tp=40.0)], prices={"AAA": 33.33})
+
+        def risk(**kw):
+            h.prices["AAA"] = 33.995
+            return True, "allow", "dec-1"
+        h.loop = h.make_loop(risk_gate=risk)
+        self.assertEqual((h.tick()["entry_block"], h.submits()), ("entry_drift:AAA:above_the_limit", 0))
+
+    def test_midnight_in_new_york_counts_whatever_the_gateway_follows(self):
+        a = A50.Adapter("test_a_look_across_midnight_is_never_complete")
+        late = datetime(2027, 1, 21, 4, 30, tzinfo=UTC)                                          # 23:30 in New York
+        for zone in ("UTC", "Europe/Athens"):
+            with mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": zone}):
+                self.assertTrue(a.lookup(late, late + timedelta(minutes=20)).complete, zone)
+                self.assertFalse(a.lookup(late, late + timedelta(minutes=40)).complete, zone)
 
     def test_a_jump_after_the_last_look_is_not_bought(self):
         h = D23.LoopHarness(self)
@@ -466,6 +486,9 @@ class TheLimits(unittest.TestCase):
                 c.execute("UPDATE risk_limit_changes SET after_json='{}'")
             c.execute("DROP TABLE risk_limit_changes")
         self.assertEqual(g.ask(gate)[1], "risk_limits_not_signed:no_signed_limits")
+        with sqlite3.connect(g.db) as c:
+            c.executescript(L.SCHEMA)                                                           # the table alone is no signature
+        self.assertEqual(g.ask(gate)[1], "risk_limits_not_signed:no_signed_limits")
 
     def tool(self):
         s = A50.SetLimits("test_only_the_five_numbers_change")
@@ -498,6 +521,14 @@ class TheLimits(unittest.TestCase):
         for sign in (dict(who="somebody"), dict(start=5, end=10), dict(start=-10, end=-5), dict(change=lambda t: t.replace("ibkr_live", "ibkr_none"))):
             f = O.approval_file(self, lambda *t: s.printed(S, args + ["--text", *t]), **sign)
             self.assertEqual((run(*args, "--approval", f, "--write"), s.stored()), (2, before), sign)
+
+    def test_nobody_is_asked_to_sign_absurd_numbers(self):
+        from tools.paper_loop import set_limits as S
+        s = self.tool()
+        for change in ({"--daily-loss": "3001"}, {"--positions": "11"}, {"--capital": "50001", "--global-capital": "60000"}, {"--positions": "0"}):
+            args = [x for kv in dict(s.GOOD, **change).items() for x in kv] + ["--db", s.db]
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertIsNone(s.printed(S, args + ["--text", "number-1", "2027-01-19T12:00:00Z", "2027-01-19T13:00:00Z"]), change)
 
     def test_the_operator_reads_that_live_is_meant_too(self):
         from tools.paper_loop import set_limits as S
