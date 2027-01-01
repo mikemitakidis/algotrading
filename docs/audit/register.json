@@ -7528,23 +7528,154 @@
   },
   {
    "pr": 56,
-   "title": "M21 A50: limits, drawdown, end of session and midnight in the paper loop; proposals for engine and dashboard",
-   "head": "024f8af09720f953ea9601aec83efc72a2c46a93",
+   "title": "M21 A50/R56: permanent stop, signed limits, bounded entry in the paper loop; proposals for engine and dashboard",
+   "head": "20d83d865fe31e6cb3744b72c67b0b8498b2d6a8",
    "base_branch": "integration/m21-paper-candidate",
    "base": "2b8b31a8b149c218b66dfc43532894518d70de72",
    "files": [
     {
-     "path": "bot/paper_loop_d2/ibkr_adapter.py",
-     "status": "modified",
-     "added": 42,
-     "deleted": 3,
-     "blob": "18970ff0c53d30e4c7679517481ae28e4faf0573",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/bot/paper_loop_d2/ibkr_adapter.py",
+     "path": "_test_operator.py",
+     "status": "added",
+     "added": 91,
+     "deleted": 0,
+     "blob": "2a720708c96fc128c969ebc180cce86631f8ea26",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/_test_operator.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
      "reviews": [],
      "review_state": "D",
+     "used_by_tests": [
+      "test_m21_1_wp7_ledger_wiring",
+      "test_m21_1extra_d2_3_learning_loop",
+      "test_m21_a50_corrections",
+      "test_m21_e2e_cross_lane",
+      "test_m21_paper_c_fresh_risk_data",
+      "test_m21_paper_e2e_ibkr_paper",
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/monitoring/alarms.py",
+     "status": "modified",
+     "added": 11,
+     "deleted": 4,
+     "blob": "5af9e2a4ce4e0fa461abad50e678f1310173d0c0",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/monitoring/alarms.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_e2e_cross_lane",
+      "test_m21_paper_d_services",
+      "test_m21_paper_g_operations",
+      "test_m21_paper_h_day_rule",
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/monitoring/broker_orders.py",
+     "status": "modified",
+     "added": 1,
+     "deleted": 1,
+     "blob": "4751db290aa4bc5fd355924a5e9eeb626c52277a",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/monitoring/broker_orders.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_paper_f_monitoring_sources"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/monitoring/risk_data.py",
+     "status": "modified",
+     "added": 15,
+     "deleted": 3,
+     "blob": "69c2280580ec0f5bbd8c5189a2b177bce1f9654f",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/monitoring/risk_data.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_paper_d_services",
+      "test_m21_paper_e2e_ibkr_paper",
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/operator_approval.py",
+     "status": "added",
+     "added": 116,
+     "deleted": 0,
+     "blob": "b9d98c01c03c07133a941acb99ff47e361e490e4",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/operator_approval.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/paper_loop_d2/broker_port.py",
+     "status": "modified",
+     "added": 1,
+     "deleted": 0,
+     "blob": "b1fb35919992cdba9a8af8be28106dfa174d1b35",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/broker_port.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_1extra_d2_3_learning_loop",
+      "test_m21_a50_corrections",
+      "test_m21_paper_f_monitoring_sources",
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/paper_loop_d2/ibkr_adapter.py",
+     "status": "modified",
+     "added": 57,
+     "deleted": 3,
+     "blob": "f82528ebc57795a3a9177b4939caf7a630168e39",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/ibkr_adapter.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [
       "test_m21_1extra_d2_3_learning_loop",
       "test_m21_paper_b_pnl_source",
@@ -7559,15 +7690,23 @@
     {
      "path": "bot/paper_loop_d2/journal.py",
      "status": "modified",
-     "added": 8,
-     "deleted": 0,
-     "blob": "d88c56f16ee549800a3877b12246fcf42f3e2919",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/bot/paper_loop_d2/journal.py",
+     "added": 29,
+     "deleted": 7,
+     "blob": "b773fdc4c3b0e5256c2d366a2bdf35ff28a285b9",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/journal.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [
       "test_m21_1_e4_score_outcome",
       "test_m21_1_wp7_ledger_wiring",
@@ -7579,7 +7718,27 @@
       "test_m21_paper_f_monitoring_sources",
       "test_m21_paper_g_operations",
       "test_m21_paper_h_day_rule",
+      "test_m21_r56_corrections",
       "test_m21_research_statement_recon"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/paper_loop_d2/limits.py",
+     "status": "added",
+     "added": 89,
+     "deleted": 0,
+     "blob": "538f74d1e5c8f0fa1a3f5d731aafb1880fef8b50",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/limits.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_a50_corrections",
+      "test_m21_r56_corrections"
      ],
      "independent": null,
      "tested_content_same": null
@@ -7587,15 +7746,23 @@
     {
      "path": "bot/paper_loop_d2/risk_gate.py",
      "status": "modified",
-     "added": 33,
-     "deleted": 1,
-     "blob": "805d06526ad25be9815ea36cd349f450a15caa9a",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/bot/paper_loop_d2/risk_gate.py",
+     "added": 17,
+     "deleted": 0,
+     "blob": "484c1650949ac5cadd8400cc0abc30c1548744f4",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/risk_gate.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [
       "test_m21_1_wp7_ledger_wiring",
       "test_m21_1extra_d2_3_learning_loop",
@@ -7609,17 +7776,44 @@
      "tested_content_same": null
     },
     {
-     "path": "bot/paper_loop_d2/scheduler.py",
-     "status": "modified",
-     "added": 52,
-     "deleted": 3,
-     "blob": "46a979563c61f94536494df3e4bd7f9bd4ac548e",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/bot/paper_loop_d2/scheduler.py",
+     "path": "bot/paper_loop_d2/risk_halt.py",
+     "status": "added",
+     "added": 138,
+     "deleted": 0,
+     "blob": "49fe3e08a23a456afc6cbe4e326c82755c896b76",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/risk_halt.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
      "reviews": [],
      "review_state": "D",
+     "used_by_tests": [
+      "test_m21_paper_h_day_rule",
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "bot/paper_loop_d2/scheduler.py",
+     "status": "modified",
+     "added": 70,
+     "deleted": 9,
+     "blob": "5aeb109af7f21e746a7f3ee2b136ba5927529ea4",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/scheduler.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [
       "test_m21_1_wp8_templates",
       "test_m21_1extra_d2_3_learning_loop",
@@ -7627,23 +7821,66 @@
       "test_m21_e2e_cross_lane",
       "test_m21_paper_e2e_ibkr_paper",
       "test_m21_paper_h_day_rule",
+      "test_m21_r56_corrections",
       "test_m21_research_foundation"
      ],
      "independent": null,
      "tested_content_same": null
     },
     {
-     "path": "docs/research/a50_protected_changes/README.md",
-     "status": "added",
-     "added": 50,
-     "deleted": 0,
-     "blob": "a44376f70b7c72f0503525b24de4410dd1d2547a",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/docs/research/a50_protected_changes/README.md",
+     "path": "bot/paper_loop_d2/sim_broker.py",
+     "status": "modified",
+     "added": 19,
+     "deleted": 5,
+     "blob": "7dca7fae8c846e89631c75490a2bcb97b42814f3",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/bot/paper_loop_d2/sim_broker.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
      "reviews": [],
      "review_state": "D",
+     "used_by_tests": [
+      "test_m21_1extra_d2_3_learning_loop"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "docs/research/M21_paper_day_rule_proposal_2026-12-30.md",
+     "status": "modified",
+     "added": 5,
+     "deleted": 2,
+     "blob": "8d992412c0c8e9e2855ef8ef57ad30c70ece7322",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/docs/research/M21_paper_day_rule_proposal_2026-12-30.md",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "docs/research/a50_protected_changes/README.md",
+     "status": "added",
+     "added": 83,
+     "deleted": 0,
+     "blob": "f9dca6e4e94bdd95293f6476e35833e5c41bcfbb",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/docs/research/a50_protected_changes/README.md",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [],
      "independent": null,
      "tested_content_same": null
@@ -7651,15 +7888,23 @@
     {
      "path": "docs/research/a50_protected_changes/dashboard.patch.txt",
      "status": "added",
-     "added": 249,
+     "added": 914,
      "deleted": 0,
-     "blob": "22faf82c53d872b6c7db0755b18acc21fa2f363a",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/docs/research/a50_protected_changes/dashboard.patch.txt",
+     "blob": "3a49e15e7176cc5551a8c25b22ba7445c2fc585c",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/docs/research/a50_protected_changes/dashboard.patch.txt",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "full",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [],
      "independent": null,
      "tested_content_same": null
@@ -7667,15 +7912,23 @@
     {
      "path": "docs/research/a50_protected_changes/engine.patch.txt",
      "status": "added",
-     "added": 59,
+     "added": 89,
      "deleted": 0,
-     "blob": "da0db0854f444458e42a3e547951f0b208badade",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/docs/research/a50_protected_changes/engine.patch.txt",
+     "blob": "724025006a2fa1add743d0c4a72c05d912d4f7e0",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/docs/research/a50_protected_changes/engine.patch.txt",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "full",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [],
      "independent": null,
      "tested_content_same": null
@@ -7683,15 +7936,23 @@
     {
      "path": "test_m17_backtesting.py",
      "status": "modified",
-     "added": 3,
+     "added": 8,
      "deleted": 0,
-     "blob": "1f57dfaf5964966e1a3a3544ca5179219cc88b13",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m17_backtesting.py",
+     "blob": "036a0e15491b0852026e734202615af3a1d93d93",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m17_backtesting.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [],
      "independent": null,
      "tested_content_same": null
@@ -7699,10 +7960,34 @@
     {
      "path": "test_m18_ml.py",
      "status": "modified",
-     "added": 3,
+     "added": 8,
      "deleted": 0,
-     "blob": "ed0c757280c52e47a3c94f64b9fb75da035a328a",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m18_ml.py",
+     "blob": "2595a71ecb82e7ea0e9b5063d0e2875eb6d98bdb",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m18_ml.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
+     "used_by_tests": [],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "test_m21_1_wp7_ledger_wiring.py",
+     "status": "modified",
+     "added": 3,
+     "deleted": 1,
+     "blob": "fd2c678e951ed046522ac759d460ce7e87fcc432",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_1_wp7_ledger_wiring.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
@@ -7715,15 +8000,23 @@
     {
      "path": "test_m21_1extra_d2_3_learning_loop.py",
      "status": "modified",
-     "added": 10,
-     "deleted": 3,
-     "blob": "af339943b7c4034180dbd53a50ae26c42d1f70d8",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m21_1extra_d2_3_learning_loop.py",
+     "added": 50,
+     "deleted": 17,
+     "blob": "c0ee3674e4332d6f84b6db7d0641907012a3c904",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_1extra_d2_3_learning_loop.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [],
      "independent": null,
      "tested_content_same": null
@@ -7731,10 +8024,58 @@
     {
      "path": "test_m21_a50_corrections.py",
      "status": "added",
-     "added": 459,
+     "added": 486,
      "deleted": 0,
-     "blob": "1d355495eef1faa6a62c0d1387115e6fd2a723f7",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m21_a50_corrections.py",
+     "blob": "e7dc10fc57730501026ee6b92c2c78f8edf67f20",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_a50_corrections.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "full",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
+     "used_by_tests": [],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "test_m21_a50_protected_proposals.py",
+     "status": "added",
+     "added": 645,
+     "deleted": 0,
+     "blob": "41c84e6489a2357c1ec676c18618a0e811accfe6",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_a50_protected_proposals.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "full",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
+     "used_by_tests": [],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "test_m21_e2e_cross_lane.py",
+     "status": "modified",
+     "added": 3,
+     "deleted": 1,
+     "blob": "affb6bde2984c159b06bcfb66eb7bc6185363c5c",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_e2e_cross_lane.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
@@ -7745,12 +8086,12 @@
      "tested_content_same": null
     },
     {
-     "path": "test_m21_a50_protected_proposals.py",
-     "status": "added",
-     "added": 362,
-     "deleted": 0,
-     "blob": "95eebfd042b3a8a2f0fe3b5a1dec9f54114d34dc",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m21_a50_protected_proposals.py",
+     "path": "test_m21_paper_c_fresh_risk_data.py",
+     "status": "modified",
+     "added": 3,
+     "deleted": 1,
+     "blob": "cee6df779ca10effae38240b89e04e99255dba54",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_paper_c_fresh_risk_data.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
@@ -7763,10 +8104,34 @@
     {
      "path": "test_m21_paper_e2e_ibkr_paper.py",
      "status": "modified",
-     "added": 4,
-     "deleted": 2,
-     "blob": "6846f876e90d982f21ece0ca491a8c190f39b0ab",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m21_paper_e2e_ibkr_paper.py",
+     "added": 11,
+     "deleted": 3,
+     "blob": "37a4b1e3a128e17a11fb3552e725b7563072d13a",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_paper_e2e_ibkr_paper.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
+     "used_by_tests": [],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "test_m21_paper_f_monitoring_sources.py",
+     "status": "modified",
+     "added": 17,
+     "deleted": 13,
+     "blob": "e696c0f6f75c3c4831a93d8c8de95dad13adaa72",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_paper_f_monitoring_sources.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
@@ -7779,10 +8144,34 @@
     {
      "path": "test_m21_paper_h_day_rule.py",
      "status": "modified",
-     "added": 10,
-     "deleted": 2,
-     "blob": "4ffddbeab861cd39926d3dc584c5265ad24f9eaf",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/test_m21_paper_h_day_rule.py",
+     "added": 53,
+     "deleted": 11,
+     "blob": "f2fc253d9e01f8f9a42d07ff544a8486b4a91bd5",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_paper_h_day_rule.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
+     "used_by_tests": [],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "test_m21_r56_corrections.py",
+     "status": "added",
+     "added": 602,
+     "deleted": 0,
+     "blob": "caf5b1146256b3957105f7e0ba415fb4cf29f450",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/test_m21_r56_corrections.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
@@ -7793,17 +8182,46 @@
      "tested_content_same": null
     },
     {
-     "path": "tools/operations/day_rule.py",
+     "path": "tools/monitoring/run_checks.py",
      "status": "modified",
      "added": 2,
      "deleted": 1,
-     "blob": "aebe775d4f1d2d5a3ce7ab40fd136dd95c56c968",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/tools/operations/day_rule.py",
+     "blob": "cdffcff18ec5ecee73833a0e36dbd992fe88e44f",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/tools/monitoring/run_checks.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
      "reviews": [],
      "review_state": "D",
+     "used_by_tests": [
+      "test_m21_paper_d_services",
+      "test_m21_paper_f_monitoring_sources",
+      "test_m21_paper_g_operations",
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "tools/operations/day_rule.py",
+     "status": "modified",
+     "added": 33,
+     "deleted": 11,
+     "blob": "cb4d5776e61a48baaa6fd7bf0636b6c29c8ba6d7",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/tools/operations/day_rule.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "part",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [
       "test_m21_paper_h_day_rule"
      ],
@@ -7815,13 +8233,21 @@
      "status": "added",
      "added": 50,
      "deleted": 0,
-     "blob": "11acc4d5b71ac328a9270030245dce98e6ea35a0",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/tools/paper_loop/check_limits.py",
+     "blob": "b7970f3a9b1e70213afc301ed2c25bc78956a9c3",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/tools/paper_loop/check_limits.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
-     "reviews": [],
-     "review_state": "D",
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "full",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
      "used_by_tests": [
       "test_m21_a50_corrections"
      ],
@@ -7829,19 +8255,64 @@
      "tested_content_same": null
     },
     {
-     "path": "tools/paper_loop/set_limits.py",
-     "status": "added",
-     "added": 116,
-     "deleted": 0,
-     "blob": "911feb449b25c4e854e968dd4170a0bfea237090",
-     "url": "https://github.com/mikemitakidis/algotrading/blob/024f8af09720f953ea9601aec83efc72a2c46a93/tools/paper_loop/set_limits.py",
+     "path": "tools/paper_loop/loop_journal_setup.py",
+     "status": "modified",
+     "added": 2,
+     "deleted": 1,
+     "blob": "1ddcc0c63871322241b6305e0be0a459822d275a",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/tools/paper_loop/loop_journal_setup.py",
      "patch_shown_by_github": true,
      "retrieved_and_hash_equal": true,
      "comes_from": null,
      "reviews": [],
      "review_state": "D",
      "used_by_tests": [
-      "test_m21_a50_corrections"
+      "test_m21_paper_f_monitoring_sources"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "tools/paper_loop/permanent_stop.py",
+     "status": "added",
+     "added": 123,
+     "deleted": 0,
+     "blob": "9a95047896c9e2625c45a2dbfa44d84f32d80c49",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/tools/paper_loop/permanent_stop.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [],
+     "review_state": "D",
+     "used_by_tests": [
+      "test_m21_r56_corrections"
+     ],
+     "independent": null,
+     "tested_content_same": null
+    },
+    {
+     "path": "tools/paper_loop/set_limits.py",
+     "status": "added",
+     "added": 139,
+     "deleted": 0,
+     "blob": "ccb43c07a5c03b8a30fef929af4916bc69cfd2ab",
+     "url": "https://github.com/mikemitakidis/algotrading/blob/20d83d865fe31e6cb3744b72c67b0b8498b2d6a8/tools/paper_loop/set_limits.py",
+     "patch_shown_by_github": true,
+     "retrieved_and_hash_equal": true,
+     "comes_from": null,
+     "reviews": [
+      {
+       "pr": 56,
+       "commit": "024f8af09720f953ea9601aec83efc72a2c46a93",
+       "how": "full",
+       "link": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+       "same_content": false
+      }
+     ],
+     "review_state": "C",
+     "used_by_tests": [
+      "test_m21_a50_corrections",
+      "test_m21_r56_corrections"
      ],
      "independent": null,
      "tested_content_same": null
@@ -8191,7 +8662,7 @@
    "source": "author's reading",
    "finding": "`engine.py` lines 338-343, 653-655, 693-695, 724-726: **a limit of 0 in the policy means \"no limit\"**, and 0 is the default for capital, positions and daily loss",
    "answer": "#56: loop gate `a80a79c`, `024f8af`, `set_limits.py`; `engine.patch.txt`",
-   "state": "reviewed: finding confirmed. Loop corrected, **not reviewed yet**; engine: proposal only, protected"
+   "state": "reviewed: finding confirmed. Loop corrected, then R56-7; engine: proposal only, protected, then R56-2"
   },
   {
    "id": "A50-2",
@@ -8200,7 +8671,7 @@
    "source": "author's reading",
    "finding": "the drawdown limit never works for `ibkr_paper`: no reader delivers the account's value, and unknown is stored as 0 (`ingest_exposure.py` line 271)",
    "answer": "#56: the loop's own limit `a80a79c`",
-   "state": "reviewed: finding confirmed. Loop corrected, **not reviewed yet**. M14's own gate: **open**, protected, and it keeps the peak per day only"
+   "state": "reviewed: finding confirmed. Loop: see R56-1. M14's own gate: **open**, protected, and it keeps the peak per day only. **The review demands it for 19 January**"
   },
   {
    "id": "A50-3",
@@ -8209,7 +8680,7 @@
    "source": "author's reading",
    "finding": "`risk_gate.py` lines 196-222: the market is checked, then the refresh may take up to 210 s, then the order goes out. The session can be over by then; the price is not checked again either",
    "answer": "#56: `a80a79c`",
-   "state": "reviewed: finding confirmed. Corrected, **not reviewed yet**"
+   "state": "corrected, confirmed in source"
   },
   {
    "id": "A50-4",
@@ -8218,7 +8689,7 @@
    "source": "author's reading",
    "finding": "`ibkr_adapter.py` line 333: a look within 12 hours counts as complete, but the gateway lists executions only since midnight. An order that was filled and closed before midnight is then written down as never sent",
    "answer": "#56: `a80a79c`",
-   "state": "reviewed: finding confirmed. Corrected, **not reviewed yet**; which midnight counts is measured in B6a"
+   "state": "corrected, direction confirmed in source; then R56-3. Which midnight counts is measured in B6a"
   },
   {
    "id": "A50-5",
@@ -8227,7 +8698,7 @@
    "source": "author's reading",
    "finding": "`dashboard/app.py` `_write_env`: a line break in the Telegram token or the password writes any other setting into `.env`, also `IBKR_LIVE_CONFIRMED=yes`",
    "answer": "#56: `dashboard.patch.txt`",
-   "state": "reviewed: finding confirmed. **Proposal only**, protected. Do not use the Telegram settings"
+   "state": "finding and direction of the proposal confirmed. **Proposal only**, protected. Do not use the Telegram settings"
   },
   {
    "id": "A50-6",
@@ -8236,7 +8707,7 @@
    "source": "author's reading",
    "finding": "`dashboard/app.py` `save_password`: with a password hash in place the button says \"saved\", the old password stays valid, and the new one is stored readable",
    "answer": "#56: `dashboard.patch.txt`",
-   "state": "reviewed: finding confirmed. **Proposal only**, protected. Do not use the button"
+   "state": "finding and direction of the proposal confirmed. **Proposal only**, protected. Do not use the button"
   },
   {
    "id": "A50-7",
@@ -8245,7 +8716,7 @@
    "source": "author's reading",
    "finding": "`dashboard/app.py` line 2292: news headlines are put into the page as code. A prepared headline could act with the operator's session",
    "answer": "#56: `dashboard.patch.txt`",
-   "state": "reviewed: finding confirmed. **Proposal only**, protected. Do not use the sentiment test"
+   "state": "finding confirmed; then R56-5. **Proposal only**, protected. Do not use the sentiment test"
   },
   {
    "id": "A50-8",
@@ -8254,7 +8725,7 @@
    "source": "author's reading",
    "finding": "`dashboard/app.py` `_baReadForm`, lines 3810-3854: the page \"Broker Allocation\" does not send the D0 lanes, which the server demands. **Every save is refused: limits and the kill switches of that page.** No other tool sets the limits",
    "answer": "#56: `dashboard.patch.txt`, `set_limits.py`",
-   "state": "**new, not reviewed yet.** Also on main. Page: proposal only, protected"
+   "state": "confirmed by the review; then R56-4 and R56-7. Also on main. Page: proposal only, protected"
   },
   {
    "id": "A50-9",
@@ -8263,7 +8734,88 @@
    "source": "author's reading",
    "finding": "`dashboard/app.py` `act`, lines 1268-1288: Start, Stop and Restart show \"Done.\" whatever the server answered, also when a stop failed",
    "answer": "#56: `dashboard.patch.txt`",
-   "state": "**new, not reviewed yet.** Also on main. Proposal only, protected"
+   "state": "confirmed by the review. Also on main. Proposal only, protected"
+  },
+  {
+   "id": "R56-1",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "the stop at 10 percent was not permanent: after a recovery trading went on, and a test of mine said that this was right. A new journal forgot the highest value",
+   "answer": "red `9e152c6`, fix `b436b94`; `risk_halt.py`, `permanent_stop.py`",
+   "state": "corrected, **not reviewed yet**"
+  },
+  {
+   "id": "R56-2",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "the proposal for M14 still allowed a trade with a daily loss limit of 0",
+   "answer": "red `9e152c6`, fix `b436b94` (`engine.patch.txt`: one gate for all mandatory limits, paper and live)",
+   "state": "**proposal only**, protected; corrected version **not reviewed yet**"
+  },
+  {
+   "id": "R56-3",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "a gateway zone that is not set counted as UTC",
+   "answer": "red `9e152c6`, fix `b436b94`",
+   "state": "corrected, **not reviewed yet**"
+  },
+  {
+   "id": "R56-4",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "the proposal for the dashboard could replace a damaged policy by the defaults",
+   "answer": "red `9e152c6`, fix `b436b94` (`dashboard.patch.txt`: one transaction on the stored text)",
+   "state": "**proposal only**, protected; corrected version **not reviewed yet**"
+  },
+  {
+   "id": "R56-5",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "not everything that reaches the page was escaped",
+   "answer": "red `9e152c6`, fix `b436b94` (`dashboard.patch.txt`; scan of all scripts and a run of the whole page with hostile answers)",
+   "state": "**proposal only**, protected; corrected version **not reviewed yet**"
+  },
+  {
+   "id": "R56-6",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "a market order has no highest price, so the amount allowed by M14 could be exceeded",
+   "answer": "red `9e152c6`, fix `b436b94`: limit order",
+   "state": "corrected, **not reviewed yet**"
+  },
+  {
+   "id": "R56-7",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "the limits could be set without the operator's signature and had no ceiling; they also apply to live",
+   "answer": "red `9e152c6`, fix `b436b94`; `limits.py`, `set_limits.py`, `check_limits.py`",
+   "state": "corrected, **not reviewed yet**"
+  },
+  {
+   "id": "R56-8",
+   "pr": 56,
+   "at": "024f8af",
+   "source": "https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756",
+   "finding": "a day with a drawdown stop counted as a good day",
+   "answer": "red `9e152c6`, fix `b436b94`; `day_rule.py`",
+   "state": "corrected, **not reviewed yet**"
+  },
+  {
+   "id": "A50-10",
+   "pr": 50,
+   "at": "2b8b31a",
+   "source": "author's reading, 1 January 2027",
+   "finding": "`bot/monitoring/alarms.py` `evaluate`: an alarm raised as a warning keeps that severity when it becomes critical (disk below 2 GiB, no backup for 50 hours). No new message, no latch, and the day rule does not see it",
+   "answer": "#56: red `c1d68f2`, fix `3bb5d9c`",
+   "state": "**new, not reviewed yet.** Also on main"
   },
   {
    "id": "A00-1",
