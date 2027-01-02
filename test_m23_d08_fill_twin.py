@@ -131,6 +131,14 @@ class TheReport(unittest.TestCase):
             self.assertLess(abs(r["mean_bps"] - cost), 1.5)
             self.assertEqual(r["assumed_bps"], 5.0)
 
+    def test_an_average_alone_proves_nothing(self):
+        a = np.r_[np.full(30, -2.0), np.full(30, 13.0)]                             # on average 5.5, above the 5 assumed
+        r = F.judge(a, ["d%d" % (i // 4) for i in range(60)], 5.0)                   # good days and bad days
+        self.assertEqual((r["mean_bps"] > 5.0, r["verdict"]), (True, F.UNDECIDED), r)
+
+    def test_what_is_assumed_for_each_leg(self):
+        self.assertEqual(F.assumed(CostModel()), {"entry": 5.0, "take_profit": 0.0, "stop_loss": 5.0})
+
     def test_a_good_entry_does_not_hide_a_bad_stop(self):
         r = F.report(self.sample(1.0, leg="stop_loss", exit_cost=40.0))
         self.assertEqual((r["legs"]["entry"]["verdict"], r["legs"]["stop_loss"]["verdict"], r["legs"]["take_profit"]["verdict"]), (F.NOT_WORSE, F.WORSE, F.TOO_FEW))
