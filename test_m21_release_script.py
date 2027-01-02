@@ -199,6 +199,7 @@ esac''' % (d, d))
             (self.d / "here/release.txt").write_text(bad)
             rc, out = self.run_("deploy")
             self.assertEqual((rc, self.head()), (2, self.old), bad + out)
+            self.assertIn("not in the expected form" if "from=%s\nto=%s" % (self.new, self.new) not in bad else "to itself", out)
         (self.d / "here/release.txt").unlink()
         self.assertEqual(self.run_("deploy")[0], 2)
 
