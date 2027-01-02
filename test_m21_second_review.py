@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -343,6 +344,16 @@ class TheWithdrawal(unittest.TestCase):
         h.tick(15)
         self.assertEqual((self.row(h)["state"] in ("REJECTED", "CLOSED"), position(h), [x for x in h.broker._s["orders"] if x["status"] == "Submitted"]), (True, 0.0, []))
 
+    def test_a_wish_outlives_the_stop(self):
+        """Asked for, not yet settled, and then the operator ends the stop: it is still brought to its end, by reading and not by a guess."""
+        h = waiting_entry(self, fill=0.4)
+        h.broker.incomplete_lookup = True
+        stop(self, h)                                                               # cancelled, but nothing is proven yet
+        with mock.patch.object(h.loop.journal, "risk_block", lambda **k: None):
+            h.broker.incomplete_lookup, h.candidates = False, []
+            h.tick(15)
+        self.assertEqual((self.row(h)["state"], h.outcomes()[0]["exit_reason"], position(h)), ("CLOSED", "stopped_part_fill", 0.0))
+
     def test_an_order_of_which_nobody_knew_yet(self):
         """The program died between sending and writing: found by its reference, adopted and withdrawn in the same run."""
         s, h = loop_for(self)
@@ -424,6 +435,10 @@ class TheAdapter(unittest.TestCase):
         b, t = self.placed()
         self.w.trades[0].orderStatus.status = "Cancelled"
         self.assertEqual((b.withdraw_entry(t).sent, self.states()), (True, ["Cancelled"] * 3))
+        b, t = self.placed()
+        self.buy(0.4)
+        self.w.trades[0].orderStatus = type(self.w.trades[0].orderStatus)(status="Cancelled", permId=self.w.placed[0].permId)      # no quantity, only the execution
+        self.assertEqual((b.withdraw_entry(t).sent, self.w.cancelled), (False, []))
         b, t = self.placed()
         self.w.trades[0].orderStatus.status = "Cancelled"
         self.w.placed[0].filledQuantity = 0.4                                       # something was bought after all: its exits stay
@@ -799,6 +814,84 @@ class TheStatus(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(t.data / "monitor_alarms.db")) as c, c:
             c.execute("DROP TABLE monitor_events")
         self.assertEqual({v for _, v in self.verdicts(t)}, {"UNKNOWN"})
+
+
+class TheLock(unittest.TestCase):
+    """A50-12, found on 2 January 2027 while reading bot/paper_loop_d2/lock.py."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.path = d + "/loop.lock"
+
+    def leave(self, pid, **more):
+        Path(self.path).write_text(json.dumps(dict(pid=pid, started_at_utc="2027-01-01T00:00:00+00:00", **more)))
+
+    def test_two_that_find_a_leftover_lock_do_not_both_get_it(self):
+        from bot.paper_loop_d2.lock import CycleLock, LockHeld
+        self.leave(999999999)
+        first, second, got = CycleLock(self.path), CycleLock(self.path), []
+        real = second._read
+
+        def read_then_the_other_is_faster():
+            data = real()
+            if not got:
+                got.append("first")
+                try:
+                    first.acquire()
+                except LockHeld:
+                    got.clear()
+                    got.append("first refused")
+            return data
+        second._read = read_then_the_other_is_faster
+        try:
+            second.acquire()
+            got.append("second")
+        except LockHeld:
+            pass
+        self.assertNotEqual(got, ["first", "second"])
+        self.assertEqual(len([g for g in got if g in ("first", "second")]), 1, got)
+
+    def test_a_lock_that_is_just_being_written_is_not_taken_away(self):
+        from bot.paper_loop_d2.lock import CycleLock, LockHeld
+        one = CycleLock(self.path)
+        seen = []
+
+        def while_writing():
+            try:
+                CycleLock(self.path).acquire()
+                seen.append("taken")
+            except LockHeld:
+                seen.append("held")
+            return b"{}"
+        one._payload_bytes = while_writing
+        one.acquire()
+        self.assertEqual(seen, ["held"])
+
+    def test_the_number_of_a_dead_process_that_now_belongs_to_another(self):
+        """After a crash or a restart of the server the number in the file can belong to any program that lives for months."""
+        from bot.paper_loop_d2.lock import CycleLock, LockHeld
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        self.leave(other.pid, process="boot-of-last-week:12345")
+        CycleLock(self.path).acquire().release()
+        mine = CycleLock(self.path)
+        mine.acquire()
+        with self.assertRaises(LockHeld):                                           # a living holder is still respected
+            CycleLock(self.path).acquire()
+        mine.release()
+        self.leave(other.pid)                                                       # a file of the earlier version: no more is known, so it is respected
+        with self.assertRaises(LockHeld):
+            CycleLock(self.path).acquire()
+
+    def test_it_is_free_again(self):
+        from bot.paper_loop_d2.lock import CycleLock
+        for _ in range(3):
+            with CycleLock(self.path):
+                pass
+        code = "import os,sys; sys.path.insert(0, %r)\nfrom bot.paper_loop_d2.lock import CycleLock\nCycleLock(%r).acquire(); os._exit(9)" % (str(Path(__file__).resolve().parent), self.path)
+        self.assertEqual(subprocess.run([sys.executable, "-c", code]).returncode, 9)   # died while holding it
+        CycleLock(self.path).acquire().release()
 
 
 class ThePage(unittest.TestCase):

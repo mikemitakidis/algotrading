@@ -338,6 +338,39 @@ class InsideTheProtection(_Inside):
         r = {a: E.decide(E.RiskContext("ibkr_paper", a, Authority.AUTO_ALLOWED), snap, E.TradeRequest("AAPL", 100.0, "long"), policy=pol).result for a in ("trade_open", "trade_close")}
         self.assertEqual(r, {"trade_open": "block", "trade_close": "allow"})
 
+    def test_every_single_doubt_is_enough(self):
+        """The engine alone, without the database: each part of "known" for itself. And a closing passes with all of them."""
+        import dataclasses
+        from bot.broker_allocation import load_policy
+        from bot.risk_authority import Authority
+        from bot.risk_authority import engine as E
+        from bot.risk_authority.snapshot import ScopeView, assemble_snapshot
+        self.start()
+        self.assertEqual(self.ask_after(100_000.0), self.ALLOW)
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            snap, pol = assemble_snapshot(c), E.policy_view_from_allocation_policy(load_policy(c))
+        ok = snap.scopes["ibkr_paper"]
+        self.assertEqual((ok.drawdown_status, ok.drawdown_from_peak), ("known", 0.0))
+        defaults = {f: ScopeView.__dataclass_fields__[f].default for f in ("drawdown_status", "equity_as_of_utc")}
+        for bad in (dict(drawdown_status="unknown"), dict(drawdown_status="today_only"), dict(drawdown_from_peak=None), dict(drawdown_from_peak=float("nan")), dict(drawdown_from_peak=False), dict(drawdown_from_peak="0"), dict(equity_as_of_utc=None),
+                    dict(equity_as_of_utc="2027-01-01T00:00:00"), defaults):
+            s = dataclasses.replace(snap, scopes=dict(snap.scopes, ibkr_paper=dataclasses.replace(ok, **bad)))
+            ask = lambda action: E.decide(E.RiskContext("ibkr_paper", action, Authority.AUTO_ALLOWED), s, E.TradeRequest("AAPL", 100.0, "long"), policy=pol)      # noqa: E731
+            self.assertEqual((ask("trade_open").result, ask("trade_open").reason_codes, ask("trade_close").result), ("block", ("drawdown_unknown",), "allow"), bad)
+
+    def test_readings_of_two_accounts_are_unknown(self):
+        self.start()
+        self.assertEqual(self.ask_after(100_000.0), self.ALLOW)
+        self.sql("INSERT INTO m14_equity_readings VALUES ('x', '2026-01-01T00:00:00+00:00', 'DU0000001', 1.0, 'USD', 'ibkr_paper')")
+        self.assertEqual(self.ask(), self.UNKNOWN)
+
+    def test_no_scope_has_a_zero_that_nobody_measured(self):
+        from bot.risk_authority.snapshot import assemble_snapshot
+        for _ in range(2):
+            with contextlib.closing(sqlite3.connect(self.db)) as c:
+                self.assertEqual({(v.drawdown_from_peak, v.drawdown_status) for v in assemble_snapshot(c).scopes.values()}, {(None, "unknown")})
+                self.F._seed_fresh_state(c, scope="etoro_real")                                 # a row of today without the account's value
+
     def test_reading_and_stop_are_one_transaction(self):
         from bot.paper_loop_d2 import risk_halt as R
         self.start()
