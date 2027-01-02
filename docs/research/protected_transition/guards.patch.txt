@@ -139,7 +139,7 @@ index 4f850cd..584df79 100644
                  f"broker-related file {f} must not be touched in M15.3.B; "
                  f"diff:\n{d[:400]}")
 diff --git a/test_m17_backtesting.py b/test_m17_backtesting.py
-index 6aaf027..e02e1e4 100644
+index 6aaf027..bcb208f 100644
 --- a/test_m17_backtesting.py
 +++ b/test_m17_backtesting.py
 @@ -3725,16 +3725,21 @@ _PROTECTED_APPROVED_SHA256 = {
@@ -167,36 +167,36 @@ index 6aaf027..e02e1e4 100644
  }
  
  # Forbidden imports for any module in bot/backtesting/ (except
-@@ -4574,6 +4579,12 @@ class G10_Hygiene(unittest.TestCase):
-             "test_m21_second_review.py", "test_m21_third_review.py", "test_m21_operator_key.py",
-             # the change of protected files of January 2027, prepared and not made
-             "_protected_transition.py", "test_m21_protected_transition.py",
+@@ -4624,6 +4629,12 @@ class G10_Hygiene(unittest.TestCase):
+             # guards (exact from/to blob transitions, test-only).
+             "_protected_baselines.py",
+             "test_m21_c5b_protected_baselines.py",
 +            # January 2027: the files of the reviewed patches (_protected_transition.py)
 +            "bot/risk_authority/dashboard_read.py", "bot/risk_authority/exposure_reading.py",
 +            "bot/risk_authority/ibkr_paper_reader.py", "bot/risk_authority/ingest.py",
 +            "bot/risk_authority/ingest_etoro_exposure.py", "bot/risk_authority/ingest_exposure.py",
 +            "bot/risk_authority/ingest_ibkr.py", "bot/risk_authority/ingest_ibkr_exposure.py",
 +            "bot/risk_authority/paper_drawdown.py", "tools/ingest_exposure_state.py",
-             "test_m21_m14_drawdown_proposal.py",
-             "_test_operator.py",
-             "bot/operator_approval.py",
+             "test_m10.py",
+             "test_m11.py",
+             "test_m12.py",
 diff --git a/test_m18_ml.py b/test_m18_ml.py
-index db80d40..b23a161 100644
+index db80d40..d7600a5 100644
 --- a/test_m18_ml.py
 +++ b/test_m18_ml.py
-@@ -10731,6 +10731,12 @@ class G10_Hygiene(unittest.TestCase):
-             "test_m21_second_review.py", "test_m21_third_review.py", "test_m21_operator_key.py",
-             # the change of protected files of January 2027, prepared and not made
-             "_protected_transition.py", "test_m21_protected_transition.py",
+@@ -10781,6 +10781,12 @@ class G10_Hygiene(unittest.TestCase):
+             # guards (exact from/to blob transitions, test-only).
+             "_protected_baselines.py",
+             "test_m21_c5b_protected_baselines.py",
 +            # January 2027: the files of the reviewed patches (_protected_transition.py)
 +            "bot/risk_authority/dashboard_read.py", "bot/risk_authority/exposure_reading.py",
 +            "bot/risk_authority/ibkr_paper_reader.py", "bot/risk_authority/ingest.py",
 +            "bot/risk_authority/ingest_etoro_exposure.py", "bot/risk_authority/ingest_exposure.py",
 +            "bot/risk_authority/ingest_ibkr.py", "bot/risk_authority/ingest_ibkr_exposure.py",
 +            "bot/risk_authority/paper_drawdown.py", "tools/ingest_exposure_state.py",
-             "test_m21_m14_drawdown_proposal.py",
-             "_test_operator.py",
-             "bot/operator_approval.py",
+             "test_m10.py",
+             "test_m11.py",
+             "test_m12.py",
 diff --git a/test_m21_c5b_protected_baselines.py b/test_m21_c5b_protected_baselines.py
 index ba6bdf2..9535473 100644
 --- a/test_m21_c5b_protected_baselines.py
