@@ -158,6 +158,7 @@ class PaperLearningLoop:
         self.journal = journal
         # R56-9: M14's state of the whole account (bot.paper_loop_d2.central_risk). Without it a real account never trades.
         self.central = central
+        self._seen_quote: Optional[Dict[str, Any]] = None       # D08: only kept, never decided with
         # M21 WP7: optional ledger sink, injected by the caller (the loop never
         # imports it). None, or a sink whose writer is disabled, changes nothing.
         self.ledger = ledger
