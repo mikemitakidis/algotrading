@@ -17,6 +17,7 @@ Nothing is repaired and nothing is left out silently.
 """
 from __future__ import annotations
 
+import inspect
 import math
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -206,6 +207,8 @@ def study(p: Prepared, cfg: Any, *, ledger: Any, data_seed: int, name: str) -> D
     missing = sorted(set(p.bars) - set(p.actions))
     if missing:                                       # the driver would take a missing list for "no actions, proven"
         raise ValueError("no list of actions for %s" % ", ".join(missing))
+    if p.report["origin"] == "real" and "full_membership" not in inspect.signature(W.run_template).parameters:
+        raise ValueError("this driver forgets the membership in its last test (FS-2): not for real data")
     if ledger.entries("data_access", name):
         raise ValueError("this study has been run already")
     W.require_close_stamped(p.bars)

@@ -21,7 +21,6 @@ _test_isolation.install()
 
 from research.common import synthetic as S  # noqa: E402
 from research.dataqa import calendar as C, membership as M  # noqa: E402
-from research.economics.model import CorporateActions  # noqa: E402
 from research.genome import engine as E, templates as T  # noqa: E402
 from research.genome.schema import seed  # noqa: E402
 from research.integrity.ledger import Ledger  # noqa: E402
@@ -352,11 +351,19 @@ class TheStudy(unittest.TestCase):
         for k in raw:
             pd.testing.assert_frame_equal(before[k], raw[k])
 
-    def test_the_driver_alone_would_take_a_missing_list_for_none(self):
-        """Why ``study`` insists on a list for every paper: on main the driver reads "nothing given" as "proven: no split, no dividend"."""
-        src = Path(W.__file__).read_text()
-        self.assertIn("(actions or {}).get(t.symbol, CorporateActions(True))", src)
-        self.assertTrue(CorporateActions(True).complete)
+    def test_real_data_need_the_corrected_driver(self):
+        """FS-2: on main the last test of the driver forgets who was in the index."""
+        import dataclasses
+        p = World().prepare()
+        p = dataclasses.replace(p, report=dict(p.report, origin="real"))
+        with mock.patch.object(W, "run", return_value={}) as run:
+            for driver, ok in ((lambda template, bars, *, membership=None: None, False), (lambda template, bars, *, membership=None, full_membership=None: None, True)):
+                with mock.patch.object(W, "run_template", driver):
+                    if ok:
+                        P.study(p, CFG, ledger=Ledger(), data_seed=1, name="a")
+                    else:
+                        self.assertRaisesRegex(ValueError, "not for real data", P.study, p, CFG, ledger=Ledger(), data_seed=1, name="a")
+            self.assertEqual(run.call_count, 1)
 
 
 if __name__ == "__main__":
