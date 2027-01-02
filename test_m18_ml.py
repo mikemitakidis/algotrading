@@ -10442,6 +10442,7 @@ class G10_Hygiene(unittest.TestCase):
             "test_m21_lane2_historical_acquisition.py",
             "test_m21_lane2_price_adjustment.py",
             "test_m21_lane2_membership.py",
+            "test_m21_lane2_first_study.py",
             "test_m18_ml.py",
             "MILESTONE_STATUS.md",
             "ROADMAP.md",
