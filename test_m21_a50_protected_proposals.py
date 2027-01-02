@@ -145,7 +145,7 @@ class EngineProposed(_Engine, unittest.TestCase):
         self.assertEqual([n for n, _ in E._GATES].index("limits_set") + 1, [n for n, _ in E._GATES].index("amount_valid"))
 
     def test_limits_that_are_set_mean_what_they_meant(self):
-        for state, want in ((dict(capital_deployed=1400.0), "allow"), (dict(capital_deployed=1400.5), "block"), (dict(realised_daily_loss=100.0), "allow"), (dict(realised_daily_loss=100.5), "block"), (dict(open_positions=1), "block")):
+        for state, want in ((dict(capital_deployed=1400.0), "allow"), (dict(capital_deployed=1400.5), "block"), (dict(realised_daily_loss=99.99), "allow"), (dict(realised_daily_loss=100.0), "block"), (dict(realised_daily_loss=100.5), "block"), (dict(open_positions=1), "block")):
             self.assertEqual(self.ask(self.SET, **state)[0], want, state)
 
 
@@ -477,10 +477,10 @@ runSentimentTest(); setTimeout(function(){ console.log(JSON.stringify(els.sentRe
     # R56-5: the whole page, not only the places somebody thought of.
     # Pieces of HTML that the page has built itself. Everything else that reaches HTML must be wrapped in one of the escape functions.
     OWN_HTML = {"_baCard": {"bodyHtml", "title"}, "_baInput": {"attrs"}, "_baRow": {"hint", "hintHtml", "html", "label"}, "_mrRenderState": {"label"}, "colorLine": {"esc"}, "executeRecovery": {"msg"}, "loadGateway": {"rows"},
-                "loadRisk": {"inputHtml", "rangeHint", "rows", "srcBadge"}, "loadRiskAuthority": {"authBadge", "manual"}, "loadSig": {"HDR", "sigs.map ( makeRow ) .join ( '' )"}, "renderSig": {"HDR", "f.map ( makeRow ) .join ( '' )"},
+                "loadRisk": {"inputHtml", "portfolio", "rangeHint", "rows", "srcBadge", "unknown"}, "loadRiskAuthority": {"authBadge", "manual"}, "loadSig": {"HDR", "sigs.map ( makeRow ) .join ( '' )"}, "renderSig": {"HDR", "f.map ( makeRow ) .join ( '' )"},
                 "renderBenchmark": {"label"}, "renderBrokerAllocation": {"allowedChecks"}, "renderBtResults": {"covHtml", "range", "rejStr", "rsn"}, "runSentimentTest": {"r [ 0 ]", "r [ 1 ]"}}
     # Functions of the page that return HTML; each is run with hostile values below.
-    MAKES_HTML = re.compile(r"^(_raFmtUsd|_raFmtInt|_raStatusBadge|_raWarningBadges|_baBadge|row) \(")
+    MAKES_HTML = re.compile(r"^(_raFmtUsd|_raFmtInt|_raStatusBadge|_raDrawdown|_raWarningBadges|_baBadge|row) \(")
     ESCAPED = re.compile(r"^(x|_h|_mrEscapeHtml|_baEscape|_raEscape) \(")
 
     def test_every_value_that_reaches_html_is_escaped(self):
@@ -541,18 +541,7 @@ runSentimentTest(); setTimeout(function(){ console.log(JSON.stringify(els.sentRe
                    "/api/broker-allocation": {"policy": {"global": block, "ibkr": block, "etoro": block, "routing": dict(default_broker=X, route_overrides={"IBKR": X}, allowed_brokers=[X])}}}
         gateway = next(m for m in re.findall(r"fetch\('([^']+)'", self.D.HTML[self.D.HTML.index("function loadGateway(){"):]))
         answers[gateway] = dict(many("status"), state=many("status", "mode", "broker_mode"), events=[many("ts", "event_type", "broker_mode", "status_before", "status_after")])
-        js = """
-var written = {}, errors = [], window = globalThis, X = %s, answers = %s, refuse = false;
-var els = {}; function el(id){ if(!els[id]){ var h = ''; els[id] = {id:id, style:{}, value: ({mrConfirm:'RESET', mrReason:'a long reason', mrTotp:'123456', raDecLimit:'50'})[id] || '', textContent:'', checked:false, classList:{add(){},remove(){},toggle(){}},
-  addEventListener(){}, appendChild(){}, getContext(){ return {}; }, querySelectorAll(){ return []; }};
-  Object.defineProperty(els[id], 'innerHTML', {get: function(){ return h; }, set: function(v){ h = String(v); (written[id] = written[id] || []).push(h); }}); } return els[id]; }
-var document = {getElementById: el, querySelectorAll: function(){ return []; }, querySelector: function(){ return null; }, createElement: function(){ return el('made'); }, addEventListener(){}, body: {appendChild(){}, removeChild(){}}};
-var location = {reload(){}}; var localStorage = {getItem(){ return null; }, setItem(){}}; function alert(){} function confirm(){ return true; } function Chart(){ this.destroy = function(){}; }
-globalThis.setInterval = function(){ return 1; }; globalThis.clearInterval = function(){};
-process.on('unhandledRejection', function(e){ errors.push(String(e)); });
-globalThis.fetch = function(url, o){ var u = String(url).split('?')[0]; if(!(u in answers)) return Promise.reject(new Error('no answer for ' + u));
-  var bad = refuse && o && o.method === 'POST'; return Promise.resolve({ok: !bad, status: bad ? 400 : 200, json: function(){ return Promise.resolve(bad ? {error: X, errors: [{path: X, code: X, msg: X}], hint: X} : JSON.parse(JSON.stringify(answers[u]))); }}); };
-%s
+        js = page_js(self.D.HTML, answers, X) + """
 ;(async function(){
   var wait = function(){ return new Promise(function(r){ setTimeout(r, 15); }); };
   var step = async function(name, f){ try { f(); } catch(e){ errors.push(name + ': ' + e); } await wait(); };
@@ -564,7 +553,7 @@ globalThis.fetch = function(url, o){ var u = String(url).split('?')[0]; if(!(u i
   await step('badge', function(){ el('zero').innerHTML = _raStatusBadge(X, true, true) + _raFmtUsd(X) + _raFmtBool(X) + _baBadge(X); });
   console.log(JSON.stringify([written, errors]));
 })();
-""" % (json.dumps(X), json.dumps(answers), "\n".join(re.findall(r"<script>(.*?)</script>", self.D.HTML, re.S)))
+"""
         r = subprocess.run(["node", "-"], input=js, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         written, errors = json.loads(r.stdout.splitlines()[-1])
@@ -590,6 +579,27 @@ globalThis.fetch = function(url, o){ var u = String(url).split('?')[0]; if(!(u i
         silent = {n for n in ids if not any("alert(1)" in t for t in written[n])}
         self.assertEqual(silent, {"rKillSwitch", "rDailyPnl", "raAnyPnlUnknown", "raAnyExpUnknown", "raBanner", "raCombinedCap", "raCombinedLoss", "rDailyLossBlock", "tfToggles", "bm_verdict"})
         self.assertGreater(shown, 25)
+
+
+# What a browser would give the page, as far as the page needs it.
+BROWSER = """
+var written = {}, errors = [], window = globalThis, X = %s, answers = %s, refuse = false;
+var els = {}; function el(id){ if(!els[id]){ var h = ''; els[id] = {id:id, style:{}, value: ({mrConfirm:'RESET', mrReason:'a long reason', mrTotp:'123456', raDecLimit:'50'})[id] || '', textContent:'', checked:false, classList:{add(){},remove(){},toggle(){}},
+  addEventListener(){}, appendChild(){}, getContext(){ return {}; }, querySelectorAll(){ return []; }};
+  Object.defineProperty(els[id], 'innerHTML', {get: function(){ return h; }, set: function(v){ h = String(v); (written[id] = written[id] || []).push(h); }}); } return els[id]; }
+var document = {getElementById: el, querySelectorAll: function(){ return []; }, querySelector: function(){ return null; }, createElement: function(){ return el('made'); }, addEventListener(){}, body: {appendChild(){}, removeChild(){}}};
+var location = {reload(){}}; var localStorage = {getItem(){ return null; }, setItem(){}}; function alert(){} function confirm(){ return true; } function Chart(){ this.destroy = function(){}; }
+globalThis.setInterval = function(){ return 1; }; globalThis.clearInterval = function(){};
+process.on('unhandledRejection', function(e){ errors.push(String(e)); });
+globalThis.fetch = function(url, o){ var u = String(url).split('?')[0]; if(!(u in answers)) return Promise.reject(new Error('no answer for ' + u));
+  var bad = refuse && o && o.method === 'POST'; return Promise.resolve({ok: !bad, status: bad ? 400 : 200, json: function(){ return Promise.resolve(bad ? {error: X, errors: [{path: X, code: X, msg: X}], hint: X} : JSON.parse(JSON.stringify(answers[u]))); }}); };
+%s
+"""
+
+
+def page_js(html, answers, hostile=""):
+    """All scripts of the page after a stand-in for the browser; every address gives its entry in ``answers``."""
+    return BROWSER % (json.dumps(hostile), json.dumps(answers), "\n".join(re.findall(r"<script>(.*?)</script>", html, re.S)))
 
 
 TOKENS = re.compile(r"""(?P<c>//[^\n]*|/\*.*?\*/)|(?P<s>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|(?P<r>(?<=[(,=:])\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+/[gimsuy]*)|(?P<w>[\w$.]+)|(?P<n>\s+)|(?P<p>[-+*/%=!<>&|]+|.)""", re.S)

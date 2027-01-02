@@ -194,6 +194,7 @@ class Chain:
             save_policy(c, F._valid_policy(**dict({"global.max_auto_trading_capital": 50_000.0}, **pol)))
             import _test_operator
             _test_operator.signed_limits(tc, c)
+            _test_operator.m14_starting_point(c, SYN)
         _test_operator.starting_point(tc, self.journal_db, SYN)
         p = mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": gateway_tz})
         p.start()
@@ -214,7 +215,7 @@ class Chain:
     def refresher(self):
         """In-process equivalent of the two ingestion CLIs the production refresher runs
         (rc 0 iff the reading is known), wired to the REAL readers, adapters and writers."""
-        from bot.risk_authority.ibkr_paper_reader import make_ibkr_paper_positions_reader
+        from bot.risk_authority import ibkr_paper_reader as reader
         from bot.risk_authority.ingest import ingest_once
         from bot.risk_authority.ingest_exposure import ingest_exposure_once
         from bot.risk_authority.ingest_ibkr import IBKRPnLAdapter
@@ -225,13 +226,17 @@ class Chain:
             w.connects.append((client_id, True, port))
             return {"portfolio_items": w.portfolio(),
                     "position_records": [p for p in w.positions if p.account == SYN],
+                    "managed_accounts": list(w.accounts), "read_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "account_values": [(v.tag, v.value, v.currency, v.account) for v in w.account_values],
                     "snapshot_ready": w.snapshot_ready, "account_values_count": 2,
                     "snapshot_waited_sec": 0.0}
 
         def refresh():
             self.refreshes += 1
-            pos = make_ibkr_paper_positions_reader(health_checker=lambda: dict(w.health),
-                                                   ib_session_factory=session)
+            how = dict(health_checker=lambda: dict(w.health), ib_session_factory=session)
+            # with the account's value, as soon as the reader can hand it on (m14_drawdown.patch.txt)
+            both = getattr(reader, "make_ibkr_paper_exposure_readers", None)
+            pos, acct = both(SYN, **how) if both else (reader.make_ibkr_paper_positions_reader(**how), None)
             pnl = PaperExecutionsReader(
                 expected_account=SYN, gateway_tz=self.gateway_tz,
                 seen_path=os.path.join(self.dir, "ibkr_paper_pnl_seen.json"),
@@ -242,7 +247,7 @@ class Chain:
             conn = sqlite3.connect(self.signals)
             try:
                 e = ingest_exposure_once(conn, scope="ibkr_paper",
-                                         adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=pos))
+                                         adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=pos, account_reader=acct))
                 if e.get("quality") == "exposure_unknown":
                     return False, "exposure_refresh_rc_1"
                 p = ingest_once(conn, scope="ibkr_paper",

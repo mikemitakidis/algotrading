@@ -57,6 +57,33 @@ def starting_point(test, db, account, peak=1_000_000.0, *, data_source="ibkr_pap
         R.add(c, R.BASELINE, at_utc="2026-01-01T00:00:00+00:00", account=account, data_source=data_source, currency=currency, peak=peak, why="test", number=number, text=text, signature=sig)
 
 
+def m14_starting_point(conn, account, peak=1_000_000.0, currency="USD"):
+    """The same in M14's own record (docs/research/a50_protected_changes/m14_drawdown.patch.txt). Without that patch nobody reads it."""
+    from bot.paper_loop_d2 import risk_halt as R
+    conn.executescript(R.M14_SCHEMA)
+    number, text, sig = sign(R.M14.step[R.BASELINE], R.subject(journal_id=R.own_id(conn, R.M14), account=account, data_source="ibkr_paper", currency=currency, peak=peak, before=0))
+    R.add(conn, R.BASELINE, at_utc="2026-01-01T00:00:00+00:00", account=account, data_source="ibkr_paper", currency=currency, peak=peak, why="test", number=number, text=text, signature=sig, store=R.M14)
+    conn.commit()
+
+
+def m14_value(conn, value=None, *, at=None, account="DU0000001"):
+    """M14 has just read this value of the paper account, and its row of today knows it. The test has to ``install`` the operator's key."""
+    from datetime import datetime as now_of_the_test                     # some tests fix the clock
+    from bot.paper_loop_d2 import risk_halt as R, stop_witness as W
+    at = at or now_of_the_test.now(timezone.utc).isoformat()
+    conn.executescript(R.M14_SCHEMA)
+    have = R.events(conn, account, "ibkr_paper", R.M14)
+    value = value or (have[-1]["peak"] if have else 100_000.0)
+    if not have:
+        m14_starting_point(conn, account, value)
+    conn.execute("INSERT OR REPLACE INTO m14_equity_readings VALUES (?,?,?,?,?,?)", ("m14|" + at, at, account, value, "USD", "ibkr_paper"))
+    conn.execute("UPDATE daily_state_per_broker SET lifecycle_json=json_set(lifecycle_json, '$.exposure_latest_reading.account_equity_as_of_utc', ?) WHERE broker_scope='ibkr_paper'", (at,))
+    conn.commit()
+    f = conn.execute("PRAGMA database_list").fetchone()[2]
+    if f:
+        W.save(conn, W.place(f), stopped=False, peak=value, store=R.M14, checked=True)
+
+
 def signed_limits(test, conn, policy=None):
     """The operator has signed the limits that ``policy`` (default: the stored one) has."""
     from bot.broker_allocation import load_policy

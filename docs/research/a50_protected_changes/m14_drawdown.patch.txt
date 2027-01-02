@@ -1,0 +1,578 @@
+--- a/bot/risk_authority/engine.py
++++ b/bot/risk_authority/engine.py
+@@ -116,6 +116,7 @@
+     "global_daily_loss_exceeded",
+     "global_daily_loss_unknown",
+     "drawdown_throttle_hit",
++    "drawdown_unknown",                 # the account's value or its highest value is not known: fail-closed
+     "concentration_cap_exceeded",
+     "market_closed",
+     "quote_stale",
+@@ -538,7 +539,8 @@
+     "daily_pnl_unknown":            "wait for M14.C ingestion to produce FRESH PnL",
+     "global_daily_loss_exceeded":   "wait for next UTC trading day (latch)",
+     "global_daily_loss_unknown":    "wait for M14.C ingestion to produce FRESH PnL for all scopes",
+-    "drawdown_throttle_hit":        "equity recovers above peak * (1 - threshold) + human ack",
++    "drawdown_throttle_hit":        "operator signs a new starting point: tools/paper_loop/permanent_stop.py --m14",
++    "drawdown_unknown":             "wait for a reading with the account's value; if there is no signed starting point, the operator signs one",
+     "concentration_cap_exceeded":   "close some of the symbol's exposure first",
+     "market_closed":                "wait for market open",
+     "quote_stale":                  "wait for fresh quote",
+@@ -769,13 +771,26 @@
+     return None if g < pol.global_daily_loss_cap_usd else "global_daily_loss_exceeded"
+ 
+ 
++# Scopes whose account value is measured across days. Without a known value there is no new trade.
++# The others (live and eToro) have NO working drawdown protection: it must be built before any of them trades.
++DRAWDOWN_REQUIRED_SCOPES = ("ibkr_paper",)
++
++
+ def _gate_drawdown(ctx, snap, req, pol):
+-    if ctx.requested_action == "query_authority":
++    # Only NEW trades. A loss must never keep a position from being closed.
++    if ctx.requested_action != "trade_open":
+         return None
+     sv = _scope_view(snap, ctx.broker_scope)
+     if not sv.is_exposure_known():
+         return "exposure_unknown"
+-    if sv.drawdown_from_peak >= pol.drawdown_throttle_threshold:
++    dd = sv.drawdown_from_peak
++    if ctx.broker_scope in DRAWDOWN_REQUIRED_SCOPES:
++        if sv.drawdown_status == "stopped":
++            return "drawdown_throttle_hit"
++        # How old the account's value may be is checked with the other ages in _gate_data_staleness.
++        if sv.drawdown_status != "known" or isinstance(dd, bool) or not isinstance(dd, (int, float)) or not math.isfinite(dd):
++            return "drawdown_unknown"
++    if dd is not None and dd >= pol.drawdown_throttle_threshold:
+         return "drawdown_throttle_hit"
+     return None
+ 
+@@ -835,6 +850,8 @@
+         return "exposure_stale"
+     if not _age_ok(sv.pnl_fetched_at_utc, pol.pnl_max_age_sec, now):
+         return "daily_pnl_unknown"
++    if ctx.broker_scope in DRAWDOWN_REQUIRED_SCOPES and ctx.requested_action == "trade_open" and not _age_ok(sv.equity_as_of_utc, pol.exposure_max_age_sec, now):
++        return "drawdown_unknown"
+     for other in _domain_scopes(snap, ctx.broker_scope):
+         if other == ctx.broker_scope:
+             continue
+@@ -1004,6 +1021,7 @@
+     "broker_daily_loss_exceeded": Authority.SIGNAL_ONLY,
+     "global_daily_loss_exceeded": Authority.SIGNAL_ONLY,
+     "drawdown_throttle_hit":      Authority.SIGNAL_ONLY,
++    "drawdown_unknown":           Authority.SIGNAL_ONLY,
+     "daily_pnl_unknown":          Authority.SIGNAL_ONLY,
+     "global_daily_loss_unknown":  Authority.SIGNAL_ONLY,
+     "exposure_unknown":           Authority.SIGNAL_ONLY,
+--- a/bot/risk_authority/exposure_reading.py
++++ b/bot/risk_authority/exposure_reading.py
+@@ -105,6 +105,16 @@
+     return None
+ 
+ 
++@dataclass(frozen=True)
++class AccountEquity:
++    """The value of exactly one account in its OWN currency (never converted: an exchange rate would look like a loss or a gain), from the
++    same session as the positions. ``account`` stays in the database; it is never printed or logged."""
++    account: str
++    value: float
++    currency: str
++    as_of_utc: str
++
++
+ @dataclass
+ class BrokerExposureReading:
+     """One adapter's exposure read for one (broker_scope, trading_day).
+@@ -125,6 +135,8 @@
+     current_equity_usd: Optional[float] = None
+     peak_equity_usd: Optional[float] = None
+     source: str = "ingested"
++    account_equity: Optional[AccountEquity] = None      # None = unknown, with the reason in ``equity_error``
++    equity_error: Optional[str] = None
+     error: Optional[str] = None
+     raw_evidence: dict = field(default_factory=dict)
+ 
+@@ -220,6 +232,7 @@
+     "ExposureQuality",
+     "Position",
+     "BrokerExposureReading",
++    "AccountEquity",
+     "REQUIRED_FOR_FRESH_EXPOSURE",
+     "OPPORTUNISTIC_EXPOSURE",
+     "make_unknown_exposure",
+--- a/bot/risk_authority/ibkr_paper_reader.py
++++ b/bot/risk_authority/ibkr_paper_reader.py
+@@ -67,8 +67,10 @@
+ from __future__ import annotations
+ 
+ import logging
++import math
+ import time
+-from typing import Any, Callable, Dict, List, Optional, Set
++from datetime import datetime, timezone
++from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+ 
+ log = logging.getLogger(__name__)
+ 
+@@ -289,6 +291,20 @@
+     return out
+ 
+ 
++def _account_facts(ib: Any) -> Dict[str, Any]:
++    """For the account's value (drawdown protection): from the SAME session and moment as the positions. If this fails, the positions
++    stay usable and the value is unknown (paper_equity)."""
++    try:
++        return {
++            "managed_accounts": [str(a) for a in (ib.managedAccounts() or [])],
++            "account_values":   [tuple(getattr(v, k, None) for k in ("tag", "value", "currency", "account")) for v in (ib.accountValues() or [])],
++            "read_at_utc":      datetime.now(timezone.utc).isoformat(),
++        }
++    except Exception as e:
++        log.warning("[ibkr_paper] account values not readable: %s", type(e).__name__)
++        return {}
++
++
+ def _read_portfolio_via_ib(
+     *,
+     host: str,
+@@ -336,6 +352,7 @@
+             portfolio_items = list(ib.portfolio())
+             position_records = list(ib.positions())
+         return {
++            **(_account_facts(ib) if snap["ready"] else {}),
+             "portfolio_items":       portfolio_items,
+             "position_records":      position_records,
+             "snapshot_ready":        snap["ready"],
+@@ -416,6 +433,7 @@
+     client_id: int = M15_5_CLIENT_ID,
+     connect_timeout: float = DEFAULT_CONNECT_TIMEOUT_SEC,
+     api_timeout: float = DEFAULT_API_TIMEOUT_SEC,
++    on_result: Optional[Callable[[Dict[str, Any]], None]] = None,
+ ) -> Callable[[], List[Dict[str, Any]]]:
+     """Build the `positions_reader` callable the existing
+     IBKRExposureAdapter expects. Returns a no-arg function.
+@@ -482,12 +500,55 @@
+                 f"positions={sorted(positions_syms)}"
+             )
+ 
++        if on_result is not None:
++            on_result(result)
+         return [_position_dict_from_portfolio_item(it)
+                 for it in portfolio_items]
+ 
+     return _reader
+ 
+ 
++def paper_equity(result: Dict[str, Any], expected_account: str) -> Dict[str, Any]:
++    """The value of exactly the expected PAPER account, in its own currency. Raises IBPaperReadError with a reason that names no account."""
++    if not isinstance(expected_account, str) or not expected_account.startswith("D"):
++        raise IBPaperReadError("equity_unknown:not_a_paper_account_expected")
++    if [str(a).strip() for a in result.get("managed_accounts") or []] != [expected_account]:
++        raise IBPaperReadError("equity_unknown:this_session_is_not_for_the_paper_account_alone")
++    rows = {(str(value), currency) for tag, value, currency, account in result.get("account_values") or []
++            if tag == "NetLiquidation" and account == expected_account and currency not in (None, "", "BASE")}
++    if len(rows) != 1:
++        raise IBPaperReadError("equity_unknown:%d_different_values" % len(rows))
++    (raw, currency), = rows
++    try:
++        value = float(raw)
++    except ValueError:
++        raise IBPaperReadError("equity_unknown:no_number") from None
++    if not (math.isfinite(value) and value > 0):
++        raise IBPaperReadError("equity_unknown:not_a_positive_number")
++    return {"account": expected_account, "net_liquidation": value, "currency": currency, "as_of_utc": result["read_at_utc"]}
++
++
++def make_ibkr_paper_exposure_readers(expected_account: str, **kwargs) -> Tuple[Callable[[], List[Dict[str, Any]]], Callable[[], Dict[str, Any]]]:
++    """(positions_reader, account_reader) of ONE session. The account reader opens no connection: it hands on what the last
++    successful position read saw, once."""
++    last: List[Dict[str, Any]] = []
++
++    def keep(result: Dict[str, Any]) -> None:
++        last[:] = [result]
++
++    def account() -> Dict[str, Any]:
++        if not last:
++            raise IBPaperReadError("equity_unknown:no_session")
++        return paper_equity(last.pop(), expected_account)
++
++    positions = make_ibkr_paper_positions_reader(on_result=keep, **kwargs)
++
++    def first() -> List[Dict[str, Any]]:
++        last.clear()                                        # a failed read never leaves an older value behind
++        return positions()
++    return first, account
++
++
+ def run_paper_dryrun(
+     *,
+     health_checker: Optional[Callable] = None,
+@@ -688,6 +749,8 @@
+     "DRYRUN_PHASES",
+     "GatewayNotReadyError", "IBPaperReadError",
+     "make_ibkr_paper_positions_reader",
++    "make_ibkr_paper_exposure_readers",
++    "paper_equity",
+     "run_paper_dryrun",
+     "_wait_for_snapshot_ready", "_symbols_with_position",
+     "_safe_disconnect", "_default_ib_factory",
+--- a/bot/risk_authority/ingest_ibkr_exposure.py
++++ b/bot/risk_authority/ingest_ibkr_exposure.py
+@@ -35,6 +35,7 @@
+ from typing import Any, Callable, Iterable, List, Optional
+ 
+ from bot.risk_authority.exposure_reading import (
++    AccountEquity,
+     BrokerExposureReading,
+     ExposureQuality,
+     Position,
+@@ -175,15 +176,26 @@
+         # 3. Opportunistic account_reader. Failure here does NOT
+         #    downgrade to UNKNOWN — PARTIAL is acceptable.
+         current_equity = None
++        account_equity = None
++        equity_error = "no_account_reader" if self._account_reader is None else None
+         if self._account_reader is not None:
+             try:
+                 acct = self._account_reader() or {}
+-                if isinstance(acct, dict):
++                if isinstance(acct, dict) and "net_liquidation" in acct:
++                    # One named account in its own currency (ibkr_paper_reader.paper_equity).
++                    account_equity = AccountEquity(account=str(acct["account"]), value=float(acct["net_liquidation"]),
++                                                   currency=str(acct["currency"]), as_of_utc=str(acct["as_of_utc"]))
++                    if account_equity.currency == "USD":
++                        current_equity = account_equity.value
++                elif isinstance(acct, dict):
+                     eq = acct.get("equity_usd") or acct.get("NetLiquidation")
+                     if _is_real_number(eq):
+                         current_equity = float(eq)
++                if account_equity is None:
++                    equity_error = "no_account_value"
+             except Exception as e:
+                 log.warning("[ibkr_exposure] account_reader failed: %s", e)
++                equity_error = str(e) if str(e).startswith("equity_unknown:") else type(e).__name__
+                 # Stays None → PARTIAL.
+ 
+         # 4. unrealised_pnl: sum from positions when all have it, else None.
+@@ -202,6 +214,8 @@
+             capital_deployed_usd=capital_deployed,
+             unrealised_pnl_usd=unrealised_total,
+             current_equity_usd=current_equity,
++            account_equity=account_equity,
++            equity_error=equity_error,
+             peak_equity_usd=None,   # ratcheted by orchestrator, not adapter
+             source="ingested",
+             raw_evidence={"positions_count_raw": len(raws)},
+--- a/bot/risk_authority/ingest_exposure.py
++++ b/bot/risk_authority/ingest_exposure.py
+@@ -37,6 +37,7 @@
+ from datetime import datetime, timezone
+ from typing import Any, Optional
+ 
++from bot.risk_authority import paper_drawdown
+ from bot.risk_authority.exposure_reading import (
+     BrokerExposureReading,
+     ExposureQuality,
+@@ -74,8 +75,12 @@
+     "exposure_latest_reading",
+     "exposure_events",
+     "exposure_batch_id",
++    "exposure_drawdown",
+ )
+ 
++# The one scope whose account value is read, kept and protected across days (bot.risk_authority.paper_drawdown).
++DRAWDOWN_SCOPE = "ibkr_paper"
++
+ 
+ def _now_iso() -> str:
+     return datetime.now(timezone.utc).isoformat()
+@@ -135,6 +140,10 @@
+         "current_equity_usd": reading.current_equity_usd,
+         "error": reading.error,
+         "quality": reading.quality().value,
++        # in the account's own currency; None = unknown
++        "account_equity": reading.account_equity.value if reading.account_equity else None,
++        "account_equity_as_of_utc": reading.account_equity.as_of_utc if reading.account_equity else None,
++        "equity_error": reading.equity_error,
+     }
+ 
+ 
+@@ -230,6 +239,9 @@
+     if dry_run:
+         return result
+ 
++    if scope == DRAWDOWN_SCOPE:
++        paper_drawdown.prepare(conn)                        # creates its tables; before the transaction below begins
++
+     # UPSERT logic ---------------------------------------------------------
+     prev = _read_existing_row(conn, day, scope)
+     lifecycle = _load_lifecycle(prev["lifecycle_json"] if prev else None)
+@@ -275,6 +287,17 @@
+     elif prev is not None and prev["drawdown_from_peak"] is not None:
+         new_drawdown = prev["drawdown_from_peak"]
+ 
++    # The paper account: peak and stop last across days. Written in the same transaction as this row; an unknown value is never a 0
++    # for the engine: it reads paper_drawdown.view, not this column (NOT NULL in the schema since M14.B).
++    drawdown = {"status": "unknown" if reading.current_equity_usd is None else "today_only"}
++    lost = None
++    if scope == DRAWDOWN_SCOPE:
++        lost = paper_drawdown.record(conn, reading.account_equity) if reading.has_fresh_exposure() else None
++        drawdown = paper_drawdown.summary(conn)
++        if drawdown["peak"] is not None:
++            new_peak = drawdown["peak"]
++        new_drawdown = drawdown["drawdown"] or 0.0
++
+     # Build the NEW lifecycle_json by merging M14.D-owned keys into the
+     # existing dict — explicitly preserving every M14.C-owned key
+     # untouched (key-namespacing discipline).
+@@ -287,6 +310,7 @@
+     new_lifecycle["exposure_fresh_reads_count"] = exposure_count
+     new_lifecycle["exposure_latest_reading"] = _compact_latest_summary(reading)
+     new_lifecycle["exposure_batch_id"] = exposure_batch_id
++    new_lifecycle["exposure_drawdown"] = drawdown
+     events = list(new_lifecycle.get("exposure_events", []))
+     events.append({
+         "ts": _now_iso(),
+@@ -350,6 +374,9 @@
+     result["exposure_fresh_reads_count"] = exposure_count
+ 
+     conn.commit()
++    if scope == DRAWDOWN_SCOPE:
++        paper_drawdown.note(conn, reading.account_equity, lost)
++        result["drawdown_status"] = drawdown["status"]
+     return result
+ 
+ 
+--- /dev/null
++++ b/bot/risk_authority/paper_drawdown.py
+@@ -0,0 +1,92 @@
++"""bot/risk_authority/paper_drawdown.py: M14's own drawdown protection of the IBKR PAPER account.
++
++M14's drawdown gate never worked: nobody read the account's value, the highest value was kept per day, and "unknown" was stored as 0, which
++passes. Here the value of exactly one paper account is kept in signals.db, and the highest value and the stop last until the operator ends
++them. It is the same record as the paper loop's permanent stop (bot.paper_loop_d2.risk_halt: one implementation, two databases) with M14's
++own tables, its own number, its own steps to sign and its own witness outside the database. Each can stop trading without the other.
++
++``view`` is what the engine is given, read anew for every decision:
++  known     a signed starting point, one account, one currency, a value from the latest exposure reading, and no stop
++  stopped   10 percent below the highest value since the starting point, an unexplained rise of more than 5 percent between two readings, or a
++            record that is not the latest one. Only the operator's signature ends it: tools/paper_loop/permanent_stop.py --m14
++  unknown   anything else. It blocks new trades like a stop, but goes away by itself when the value is known again
++
++The environment can make the engine's threshold smaller, never this one larger. Closing a position does not depend on it.
++The LIVE account is never read.
++"""
++from __future__ import annotations
++
++import sqlite3
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Any, Dict, Optional
++
++from bot.paper_loop_d2 import risk_halt as R
++from bot.paper_loop_d2 import stop_witness as W
++
++SOURCE = "ibkr_paper"
++
++
++def _witness(conn: sqlite3.Connection) -> Optional[Path]:
++    f = conn.execute("PRAGMA database_list").fetchone()[2]
++    return W.place(f) if f else None                        # in memory: a dry run
++
++
++def prepare(conn: sqlite3.Connection) -> None:
++    conn.executescript(R.M14_SCHEMA)
++
++
++def record(conn: sqlite3.Connection, equity: Any) -> Optional[str]:
++    """The reading and, in the caller's transaction, the stop that it shows. Returns why this is not the latest record, or None."""
++    if equity is None:
++        return None
++    w, now = _witness(conn), datetime.now(timezone.utc).isoformat()
++    lost = W.why_not_latest(conn, w, R.M14) if w else None
++    conn.execute("INSERT OR IGNORE INTO m14_equity_readings VALUES (?,?,?,?,?,?)", ("m14|" + equity.as_of_utc, equity.as_of_utc, equity.account, equity.value, equity.currency, SOURCE))
++    if lost:
++        R.add(conn, R.HALT, at_utc=now, account=equity.account, data_source=SOURCE, currency=equity.currency, value=equity.value, store=R.M14, **W.halt_text(lost, w))
++    R.write_down(conn, at_utc=now, account=equity.account, data_source=SOURCE, limit=R.MAX_DRAWDOWN, store=R.M14)
++    return lost
++
++
++def _look(conn: sqlite3.Connection) -> Dict[str, Any]:
++    who = R.real_accounts(conn, R.M14)
++    if len(who) != 1:
++        return dict(blocked="risk_halt_unknown:%s" % ("no_reading" if not who else "%d_accounts" % len(who)), peak=None, value=None, currency=None, as_of=None, stopped=False)
++    me = R.own_id(conn, R.M14)
++    return R.look(conn, account=who[0][0], data_source=who[0][1], limit=R.MAX_DRAWDOWN, is_signed=lambda e, before: R.signed(e, before, me, R.M14), store=R.M14)
++
++
++def note(conn: sqlite3.Connection, equity: Any, lost: Optional[str]) -> None:
++    """After the commit: the witness outside learns the new state. A reading without a value changes nothing."""
++    w = _witness(conn)
++    if equity is not None and w is not None:
++        s = _look(conn)
++        W.save(conn, w, stopped=s["stopped"], peak=s["peak"], store=R.M14, checked=True, keep_old=bool(lost))
++
++
++def summary(conn: sqlite3.Connection, latest_as_of: Any = ...) -> Dict[str, Any]:
++    """{"status", "why", "drawdown", "peak", "value", "currency", "as_of_utc"}. ``latest_as_of``: the time of the value in the latest exposure
++    reading (None = it had none); if it is not the time of the last value here, the present value is unknown."""
++    out: Dict[str, Any] = dict(status="unknown", why="no_record", drawdown=None, peak=None, value=None, currency=None, as_of_utc=None)
++    try:
++        s = _look(conn)
++        w = _witness(conn)
++        lost = W.why_not_latest(conn, w, R.M14) if w and latest_as_of is not ... else None
++    except (sqlite3.Error, TypeError) as exc:
++        return dict(out, why="unreadable:%s" % type(exc).__name__)
++    out.update(peak=s["peak"], value=s["value"], currency=s["currency"], as_of_utc=s["as_of"])
++    if s["peak"] and s["value"] and s["as_of"]:
++        out["drawdown"] = max(0.0, 1.0 - s["value"] / s["peak"])
++    if str(s["blocked"]).startswith("risk_halt:"):
++        return dict(out, status="stopped", why=s["blocked"])
++    why = s["blocked"] or ("%s:%s" % (W.NOT_LATEST, lost) if lost else None)
++    if why is None and latest_as_of is not ... and latest_as_of != s["as_of"]:
++        why = "the_latest_reading_had_no_account_value"
++    return dict(out, status="unknown", why=why, drawdown=None) if why or out["drawdown"] is None else dict(out, status="known", why=None)
++
++
++def view(conn: sqlite3.Connection, lifecycle: Any) -> Dict[str, Any]:
++    """For the snapshot and the page. ``lifecycle``: of today's row of ibkr_paper."""
++    latest = lifecycle.get("exposure_latest_reading") if isinstance(lifecycle, dict) else None
++    return summary(conn, latest.get("account_equity_as_of_utc") if isinstance(latest, dict) else None)
+--- a/bot/risk_authority/snapshot.py
++++ b/bot/risk_authority/snapshot.py
+@@ -30,6 +30,8 @@
+ from datetime import datetime, timezone
+ from typing import Dict, List, Optional, Tuple
+ 
++from bot.risk_authority import paper_drawdown
++
+ log = logging.getLogger(__name__)
+ 
+ # Per M14.B + ChatGPT correction #4: all four scopes are tracked for
+@@ -57,7 +59,7 @@
+     open_positions:          int
+     capital_deployed:        float
+     peak_equity:             Optional[float]
+-    drawdown_from_peak:      float
++    drawdown_from_peak:      Optional[float]   # None = unknown, never 0 for unknown
+     exposure_status:         str           # 'exposure_fresh' | 'exposure_partial' | 'exposure_unknown' | 'absent'
+     exposure_fresh_reads_count: int
+     exposure_batch_id:       Optional[str]
+@@ -74,6 +76,11 @@
+     pnl_fetched_at_utc:      Optional[str] = None
+     exposure_fetched_at_utc: Optional[str] = None
+ 
++    # Drawdown protection of the paper account (paper_drawdown.view): 'known' | 'stopped' | 'unknown', why, and the time of the value.
++    drawdown_status:         str = "unknown"
++    drawdown_why:            Optional[str] = None
++    equity_as_of_utc:        Optional[str] = None
++
+     # Helpers
+     def is_pnl_known(self) -> bool:
+         """Distinguishes known-zero from unknown-zero per M14.C
+@@ -149,7 +156,7 @@
+             open_positions=0,
+             capital_deployed=0.0,
+             peak_equity=None,
+-            drawdown_from_peak=0.0,
++            drawdown_from_peak=None,
+             exposure_status="absent",
+             exposure_fresh_reads_count=0,
+             exposure_batch_id=None,
+@@ -176,6 +183,15 @@
+         positions = _load_positions_for_batch(conn, scope, today,
+                                               exposure_batch_id)
+ 
++    # The paper account: read anew from its own record, never from a stored summary. Elsewhere nothing measures a drawdown across days;
++    # a value of today counts only if the account's value was really read.
++    if scope == "ibkr_paper":
++        d = paper_drawdown.view(conn, lifecycle)
++    else:
++        latest = lifecycle.get("exposure_latest_reading")
++        known = isinstance(latest, dict) and latest.get("current_equity_usd") is not None and row[8] is not None
++        d = dict(status="today_only" if known else "unknown", why=None, drawdown=float(row[8]) if known else None, peak=row[7], as_of_utc=None)
++
+     return ScopeView(
+         scope=scope,
+         realised_pnl_usd=float(row[0] or 0.0),
+@@ -186,8 +202,11 @@
+         pnl_fresh_reads_count=int(row[11] or 0),
+         open_positions=int(row[5] or 0),
+         capital_deployed=float(row[6] or 0.0),
+-        peak_equity=row[7],
+-        drawdown_from_peak=float(row[8] or 0.0),
++        peak_equity=d["peak"],
++        drawdown_from_peak=d["drawdown"],
++        drawdown_status=d["status"],
++        drawdown_why=d["why"],
++        equity_as_of_utc=d["as_of_utc"],
+         exposure_status=str(exposure_status),
+         exposure_fresh_reads_count=int(
+             lifecycle.get("exposure_fresh_reads_count", 0) or 0
+--- a/bot/risk_authority/dashboard_read.py
++++ b/bot/risk_authority/dashboard_read.py
+@@ -33,7 +33,7 @@
+ from datetime import datetime, timezone
+ from typing import Any, Dict, List, Optional
+ 
+-from bot.risk_authority.snapshot import ALL_BROKER_SCOPES
++from bot.risk_authority.snapshot import ALL_BROKER_SCOPES, _load_scope_row
+ 
+ log = logging.getLogger(__name__)
+ 
+@@ -193,7 +193,9 @@
+                 "open_positions":              0,
+                 "capital_deployed":            0.0,
+                 "peak_equity":                 None,
+-                "drawdown_from_peak":          0.0,
++                "drawdown_from_peak":          None,
++                "drawdown_status":             "unknown",
++                "drawdown_why":                "no reading today",
+                 "exposure_fresh_reads_count":  0,
+                 "daily_loss_block_active":     False,
+                 "last_ingested_at":            None,
+@@ -215,6 +217,9 @@
+         open_pos = int(row[5] or 0)
+         capital = float(row[6] or 0.0)
+ 
++        # As in snapshot.py: a drawdown that was not measured is None, never 0.
++        sv = _load_scope_row(conn, day, scope)
++
+         out[scope] = {
+             "scope":                       scope,
+             "pnl_status":                  str(pnl_status),
+@@ -231,8 +236,10 @@
+                                      and capital == 0.0),
+             "open_positions":              open_pos,
+             "capital_deployed":            capital,
+-            "peak_equity":                 row[7],
+-            "drawdown_from_peak":          float(row[8] or 0.0),
++            "peak_equity":                 sv.peak_equity,
++            "drawdown_from_peak":          sv.drawdown_from_peak,
++            "drawdown_status":             sv.drawdown_status,
++            "drawdown_why":                sv.drawdown_why,
+             "exposure_fresh_reads_count":  exp_count,
+             "daily_loss_block_active":     bool(row[4]),
+             "last_ingested_at":            row[10],
+--- a/tools/ingest_exposure_state.py
++++ b/tools/ingest_exposure_state.py
+@@ -117,12 +117,16 @@
+                                     positions_reader=_reader_live)
+ 
+     if scope == "ibkr_paper":
++        # The account's value comes from the SAME read-only paper session as the positions. The LIVE account is never read here:
++        # the reader accepts only a session for exactly this paper account.
++        from bot.paper_loop_d2.ibkr_adapter import EXPECTED_PAPER_ACCOUNT
+         from bot.risk_authority.ibkr_paper_reader import (
+-            make_ibkr_paper_positions_reader,
++            make_ibkr_paper_exposure_readers,
+         )
+-        _reader_paper = make_ibkr_paper_positions_reader()
++        _reader_paper, _account_paper = make_ibkr_paper_exposure_readers(EXPECTED_PAPER_ACCOUNT)
+         return IBKRExposureAdapter(broker_scope=scope,
+-                                    positions_reader=_reader_paper)
++                                    positions_reader=_reader_paper,
++                                    account_reader=_account_paper)
+ 
+     raise ValueError(f"unsupported IBKR scope {scope!r}")
+ 

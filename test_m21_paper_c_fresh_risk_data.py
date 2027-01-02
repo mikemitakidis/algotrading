@@ -181,10 +181,13 @@ def write_fresh_paper_state(db_path):
     from bot.risk_authority.ingest_exposure import ingest_exposure_once
     from bot.risk_authority.ingest_ibkr import IBKRPnLAdapter
     from bot.risk_authority.ingest_ibkr_exposure import IBKRExposureAdapter
+    import _test_operator
     conn = sqlite3.connect(db_path)
     try:
+        _test_operator.m14_value(conn)                       # the operator's starting point for M14's drawdown protection
         ingest_exposure_once(conn, scope="ibkr_paper",
-                             adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=lambda: []))
+                             adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=lambda: [], account_reader=lambda: dict(
+                                 account="DU0000001", net_liquidation=100_000.0, currency="USD", as_of_utc=datetime.now(timezone.utc).isoformat())))
         ingest_once(conn, scope="ibkr_paper",
                     adapter=IBKRPnLAdapter(broker_scope="ibkr_paper",
                                            executions_reader=lambda d: []))

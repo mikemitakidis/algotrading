@@ -481,7 +481,56 @@
          }).join('');
          evEl.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:11px">' +
            '<tr style="border-bottom:1px solid #30363d"><th style="padding:3px 6px;text-align:left;color:#8b949e">ts</th>' +
-@@ -3442,7 +3441,7 @@
+@@ -3404,17 +3403,21 @@
+     var daily = d.daily_state || {};
+     var ks = d.kill_switch || {};
+ 
++    // What nobody has measured is UNKNOWN: never OK, never 0, never "inactive". A snapshot older than a day says nothing about now.
++    var unknown = '<span style="color:#f85149">unknown</span>';
++    var snapAge = snap.created_at ? (Date.now() - Date.parse(String(snap.created_at).replace(' ', 'T').replace(/(Z|[+-]\d\d:?\d\d)?$/, function(z){ return z || 'Z'; }))) / 3600000 : NaN;
++    var snapUsable = !!snap.risk_status && isFinite(snapAge) && snapAge >= -1 && snapAge <= 24;
+     // Status banner
+-    var status = (snap.risk_status || 'ok').toUpperCase();
++    var status = snapUsable ? String(snap.risk_status).toUpperCase() : !d.latest_snapshot ? 'UNKNOWN (no snapshot)' : 'UNKNOWN (last snapshot: ' + (snap.created_at || 'no time') + ')';
+     var bannerEl = document.getElementById('riskBanner');
+     bannerEl.textContent = 'Risk Status: ' + status;
+-    bannerEl.style.background = status==='BLOCKED'?'#da3633':status==='WARNING'?'#9e6a03':'#1a7f37';
++    bannerEl.style.background = status==='BLOCKED'?'#da3633':status==='OK'?'#1a7f37':'#9e6a03';
+     bannerEl.style.color = '#fff';
+ 
+     // Kill switch
+     var ksActive = ks.active;
+     document.getElementById('rKillSwitch').innerHTML =
+-      ksActive ? '<span style="color:#da3633">ACTIVE</span>' : '<span style="color:#3fb950">INACTIVE</span>';
++      ksActive === true ? '<span style="color:#da3633">ACTIVE</span>' : ksActive === false ? '<span style="color:#3fb950">INACTIVE</span>' : unknown;
+ 
+     // Open trades
+     document.getElementById('rOpenTrades').textContent =
+@@ -3424,25 +3427,27 @@
+     // Daily P&L
+     var pnlAvail = daily.daily_pnl_available;
+     document.getElementById('rDailyPnl').innerHTML = pnlAvail
+-      ? (daily.realised_pnl_pct||0).toFixed(2)+'%'
++      ? (typeof daily.realised_pnl_pct === 'number' ? _h(daily.realised_pnl_pct.toFixed(2))+'%' : unknown)
+       : '<span style="color:#8b949e">Unavailable</span>';
+ 
+     // Loss streak
+     document.getElementById('rLossStreak').textContent =
+-      d.persistent_state && d.persistent_state.consecutive_losses
+-        ? d.persistent_state.consecutive_losses : '0';
++      d.persistent_state && d.persistent_state.consecutive_losses !== undefined && d.persistent_state.consecutive_losses !== null
++        ? d.persistent_state.consecutive_losses : 'unknown';
+ 
+     // Daily loss block
+     var blockEl = document.getElementById('rDailyLossBlock');
+     if(daily.daily_loss_block_active){
+       blockEl.innerHTML = '<span style="color:#da3633;font-weight:600">BLOCKED</span> — daily loss limit exceeded. Alert sent: '+(daily.daily_loss_alert_sent?'yes':'no');
+-    } else {
++    } else if(pnlAvail){
+       blockEl.innerHTML = '<span style="color:#3fb950">No block active</span>';
++    } else {
++      blockEl.innerHTML = unknown + ' &mdash; without the loss of today nobody can say whether the limit is reached';
+     }
  
      // P&L availability note
      document.getElementById('rPnlNote').innerHTML = pnlAvail
@@ -490,8 +539,11 @@
        : '<strong>Daily P&amp;L is currently unavailable.</strong> signal_outcomes has no qty/position_size column. '
         +'The system honestly returns daily_pnl_available=false and follows unavailable-data rules. '
         +'Real P&amp;L enforcement will activate when outcome linkage is complete in a future milestone.';
-@@ -3455,14 +3454,14 @@
+@@ -3453,16 +3458,17 @@
+       var sym = '—', sec = '—';
+       try{ var se = JSON.parse(snap.symbol_exposures_json||'{}'); sym = se.symbol ? se.symbol+': '+se.pct+'%' : '—'; }catch(e){}
        try{ var sece = JSON.parse(snap.sector_exposures_json||'{}'); sec = sece.sector ? sece.sector+': '+sece.pct+'%' : '—'; }catch(e){}
++      var portfolio = typeof snap.portfolio_value === 'number' ? '<span>$'+_h(snap.portfolio_value.toLocaleString())+'</span>' : unknown;
        snapEl.innerHTML =
          '<table style="border-collapse:collapse;width:100%">' +
 -        '<tr><td style="padding:3px 8px;color:#8b949e">Cycle</td><td style="padding:3px 8px">'+snap.cycle_id+'</td></tr>' +
@@ -504,7 +556,7 @@
 -        '<tr><td style="padding:3px 8px;color:#8b949e">Recorded</td><td style="padding:3px 8px">'+snap.created_at+'</td></tr>' +
 +        '<tr><td style="padding:3px 8px;color:#8b949e">Cycle</td><td style="padding:3px 8px">'+_h(snap.cycle_id)+'</td></tr>' +
 +        '<tr><td style="padding:3px 8px;color:#8b949e">Broker</td><td style="padding:3px 8px">'+_h(snap.broker)+'</td></tr>' +
-+        '<tr><td style="padding:3px 8px;color:#8b949e">Portfolio</td><td style="padding:3px 8px">$'+_h((snap.portfolio_value||0).toLocaleString())+' ('+_h(snap.portfolio_value_source)+')</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Portfolio</td><td style="padding:3px 8px">'+portfolio+' ('+_h(snap.portfolio_value_source)+')</td></tr>' +
 +        '<tr><td style="padding:3px 8px;color:#8b949e">Open Trades</td><td style="padding:3px 8px">'+_h(snap.open_trade_count)+'</td></tr>' +
 +        '<tr><td style="padding:3px 8px;color:#8b949e">Symbol Exposure</td><td style="padding:3px 8px">'+_h(sym)+'</td></tr>' +
 +        '<tr><td style="padding:3px 8px;color:#8b949e">Sector Exposure</td><td style="padding:3px 8px">'+_h(sec)+'</td></tr>' +
@@ -513,7 +565,7 @@
          '</table>';
      } else { snapEl.textContent = 'No snapshot yet.'; }
    }).catch(function(e){
-@@ -3481,10 +3480,10 @@
+@@ -3481,10 +3487,10 @@
        var checks = '';
        try{ checks = JSON.stringify(JSON.parse(r.risk_checks||'{}'), null, 1).substring(0,200); }catch(e){}
        return '<tr style="border-bottom:1px solid #30363d">' +
@@ -528,7 +580,7 @@
          '</tr>';
      }).join('');
      el.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:12px">' +
-@@ -3513,21 +3512,21 @@
+@@ -3513,21 +3519,21 @@
        var inputHtml;
        if(cfg.type === 'bool'){
          inputHtml = '<label style="display:flex;align-items:center;gap:6px;cursor:pointer">'
@@ -557,7 +609,7 @@
          '<td style="padding:6px 8px">'+inputHtml+'</td>' +
          '<td style="padding:6px 8px">'+rangeHint+'</td>' +
          '</tr>';
-@@ -3576,6 +3575,7 @@
+@@ -3576,6 +3582,7 @@
  // helper text, money-formatted labels, kill-switch emphasis, zero-cap warning.
  // Policy logic, persistence, validation, and DOM IDs are unchanged.
  var _baPolicy = null;
@@ -565,7 +617,7 @@
  
  function _baEscape(s){
    return String(s===undefined||s===null?'':s)
-@@ -3591,19 +3591,19 @@
+@@ -3591,19 +3598,19 @@
  
  function _baInput(id, value, attrs){
    attrs = attrs || '';
@@ -588,7 +640,7 @@
      '<span style="color:#8b949e;font-size:12px">enabled</span></label>';
  }
  function _baKillCheckbox(id, checked){
-@@ -3613,8 +3613,8 @@
+@@ -3613,8 +3620,8 @@
    return '<label style="display:inline-flex;align-items:center;gap:10px;cursor:pointer;padding:6px 10px;border:1px solid '+
           (checked?'#da3633':'#30363d')+';border-radius:6px;background:'+
           (checked?'rgba(248,81,73,0.10)':'transparent')+'">'+
@@ -599,7 +651,7 @@
        (checked?'\u26A0 KILL SWITCH ACTIVE':'kill switch')+
      '</span></label>';
  }
-@@ -3635,7 +3635,7 @@
+@@ -3635,7 +3642,7 @@
    };
    var c = cfg[state] || cfg.disabled;
    return '<span style="display:inline-block;padding:3px 10px;font-size:11px;font-weight:700;letter-spacing:0.6px;'+
@@ -608,7 +660,7 @@
  }
  
  function _baEffectiveState(block, isGlobal, globalState){
-@@ -3651,10 +3651,10 @@
+@@ -3651,10 +3658,10 @@
  
  function _baCard(title, badgeHtml, bodyHtml, accent){
    accent = accent || '#30363d';
@@ -622,7 +674,7 @@
      '</div>'+
      '<div style="padding:14px">'+bodyHtml+'</div>'+
      '</div>';
-@@ -3664,7 +3664,7 @@
+@@ -3664,7 +3671,7 @@
    // states: {global:'enabled'|'disabled'|'kill', ibkr:..., etoro:...}
    function row(label, s){
      return '<div style="display:flex;align-items:center;gap:10px">'+
@@ -631,7 +683,7 @@
        _baBadge(s)+'</div>';
    }
    return '<div style="border:1px solid #30363d;border-radius:8px;background:#161b22;padding:12px 14px;margin-bottom:14px">'+
-@@ -3743,19 +3743,19 @@
+@@ -3743,19 +3750,19 @@
      return '<label style="display:inline-flex;align-items:center;gap:6px;margin:0 14px 6px 0;padding:4px 8px;'+
        'border:1px solid '+(checked?'#3fb950':'#30363d')+';border-radius:6px;'+
        'background:'+(checked?'rgba(63,185,80,0.08)':'transparent')+';font-size:12px;color:#e6edf3;cursor:pointer">'+
@@ -656,7 +708,7 @@
        }).join('') + '</select>';
    }
  
-@@ -3799,6 +3799,7 @@
+@@ -3799,6 +3806,7 @@
          return;
        }
        _baPolicy = o.body.policy;
@@ -664,7 +716,7 @@
        renderBrokerAllocation(_baPolicy);
      })
      .catch(function(e){
-@@ -3858,6 +3859,7 @@
+@@ -3858,6 +3866,7 @@
    msg.style.color = '#8b949e';
    msg.textContent = 'Saving...';
    var payload = _baReadForm();
@@ -672,7 +724,7 @@
    fetch('/api/broker-allocation', {
      method: 'POST',
      credentials: 'include',
-@@ -3869,7 +3871,7 @@
+@@ -3869,7 +3878,7 @@
          msg.style.color = '#da3633';
          var errs = (o.body && o.body.errors) ? o.body.errors : [{msg: o.body && o.body.error || 'unknown'}];
          msg.innerHTML = 'Save rejected: <code style="font-size:11px">'+
@@ -681,16 +733,24 @@
          return;
        }
        msg.style.color = '#3fb950';
-@@ -3903,7 +3905,7 @@
+@@ -3903,7 +3912,15 @@
  }
  function _raFmtInt(v){
    if(v === null || v === undefined) return '<span style="color:#f85149">unknown</span>';
 -  return String(v);
 +  return _h(v);
++}
++function _raDrawdown(sv){
++  // Only a server that says HOW it knows the drawdown is believed (M14's drawdown protection). Without that a number, above all 0, means nothing.
++  var v = sv.drawdown_from_peak, n = typeof v === 'number' && isFinite(v) ? (v*100).toFixed(2)+'%' : null;
++  if(sv.drawdown_status === 'stopped') return '<span style="color:#f85149;font-weight:600">STOPPED</span> ' + _h((n || '') + ' ' + (sv.drawdown_why || ''));
++  if(sv.drawdown_status === 'known' && n !== null) return _h(n);
++  if(sv.drawdown_status === 'today_only' && n !== null) return _h(n + ' (today only)');
++  return '<span style="color:#f85149">unknown</span>' + _h(sv.drawdown_why ? ' (' + sv.drawdown_why + ')' : '');
  }
  function _raFmtBool(v){
    if(v === true) return '<span style="color:#f85149">yes</span>';
-@@ -3914,14 +3916,14 @@
+@@ -3914,14 +3931,14 @@
    // Known-zero must look different from unknown. Plan says: never collapse.
    if(label === 'absent') return '<span style="background:#3b1f2b;color:#f85149;padding:2px 6px;border-radius:3px;font-size:11px">absent (unknown)</span>';
    if(!known) return '<span style="background:#3b1f2b;color:#f85149;padding:2px 6px;border-radius:3px;font-size:11px">unknown</span>';
@@ -708,7 +768,7 @@
    }).join('');
  }
  function _raEscape(s){
-@@ -3946,7 +3948,7 @@
+@@ -3946,7 +3963,7 @@
        return;
      }
      document.getElementById('raSnapshotMeta').innerHTML =
@@ -717,16 +777,23 @@
        ' &middot; taken_at=' + _raEscape(s.taken_at) +
        ' &middot; policy_version=' + _raEscape(s.policy_version) +
        ' &middot; source=' + _raEscape(s.source);
-@@ -3979,7 +3981,7 @@
+@@ -3975,11 +3992,11 @@
+       html += '<div style="font-weight:700;color:#e6edf3;margin-bottom:6px">'+_raEscape(scope)+'</div>';
+       html += '<div style="font-size:11px;line-height:1.6">';
+       html += '<div><span style="color:#8b949e">PnL:</span> ' + _raStatusBadge(sv.pnl_status, sv.pnl_known, sv.pnl_known_zero) + '</div>';
+-      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.realised_daily_loss) + '</div>';
++      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.pnl_known === true ? sv.realised_daily_loss : null) + '</div>';
        html += '<div><span style="color:#8b949e">Exposure:</span> ' + _raStatusBadge(sv.exposure_status, sv.exposure_known, sv.exposure_known_zero) + '</div>';
-       html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.open_positions) + '</div>';
-       html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.capital_deployed) + '</div>';
+-      html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.open_positions) + '</div>';
+-      html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.capital_deployed) + '</div>';
 -      html += '<div><span style="color:#8b949e">Drawdown:</span> ' + (sv.drawdown_from_peak ? (Number(sv.drawdown_from_peak)*100).toFixed(2)+'%' : '0.00%') + '</div>';
-+      html += '<div><span style="color:#8b949e">Drawdown:</span> ' + _h((sv.drawdown_from_peak ? (Number(sv.drawdown_from_peak)*100).toFixed(2)+'%' : '0.00%')) + '</div>';
++      html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.exposure_known === true ? sv.open_positions : null) + '</div>';
++      html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.exposure_known === true ? sv.capital_deployed : null) + '</div>';
++      html += '<div><span style="color:#8b949e">Drawdown:</span> ' + _raDrawdown(sv) + '</div>';
        html += '<div><span style="color:#8b949e">Fresh reads:</span> ' + _raFmtInt(sv.exposure_fresh_reads_count) + '</div>';
        html += '<div style="margin-top:5px"><span style="color:#8b949e">Warnings:</span> ' + _raWarningBadges(sv.warnings) + '</div>';
        html += '</div></div>';
-@@ -4039,7 +4041,7 @@
+@@ -4039,7 +4056,7 @@
        html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.taken_at)+'</td>';
        html += '<td style="padding:4px 6px;color:#e6edf3">'+_raEscape(d.broker_scope)+'</td>';
        html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.requested_action)+'</td>';
@@ -735,7 +802,7 @@
        html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.authority_before)+' &rarr; '+_raEscape(d.authority_after)+'</td>';
        var rc = Array.isArray(d.reason_codes) ? d.reason_codes.join(', ') : '';
        html += '<td style="padding:4px 6px;color:#f0883e">'+_raEscape(rc)+'</td>';
-@@ -4623,14 +4625,17 @@
+@@ -4623,14 +4640,17 @@
      data = request.get_json(silent=True) or {}
      try:
          updates = {
@@ -760,7 +827,7 @@
          load_dotenv(BASE_DIR / '.env', override=True)
          code, res = _bot_after_settings_change()
          return jsonify(res), code
-@@ -4691,16 +4696,10 @@
+@@ -4691,16 +4711,10 @@
  @require_auth
  @csrf_required
  def save_password():
@@ -781,7 +848,7 @@
  
  
  
-@@ -5127,16 +5126,23 @@
+@@ -5127,16 +5141,23 @@
  
  # ── M13.4A Broker Allocation + Budget Controls ──────────────────────────────
  
@@ -807,7 +874,7 @@
      except Exception as e:
          return jsonify({'error': str(e)}), 500
  
-@@ -5146,7 +5152,7 @@
+@@ -5146,7 +5167,7 @@
  @csrf_required
  def broker_allocation_set():
      import sqlite3 as _sql
@@ -816,7 +883,7 @@
      payload = request.get_json(silent=True)
      if not isinstance(payload, dict):
          return jsonify({
-@@ -5154,22 +5160,59 @@
+@@ -5154,22 +5175,59 @@
              'errors': [{'path': '$', 'code': 'type_error',
                          'msg': 'request body must be a JSON object'}]
          }), 400
@@ -888,7 +955,7 @@
  
  
  # ── M14.G Risk Authority — READ-ONLY dashboard surface ───────────────────────
-@@ -6166,7 +6209,23 @@
+@@ -6166,7 +6224,23 @@
      return result
  
  

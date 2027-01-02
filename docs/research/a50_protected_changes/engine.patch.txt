@@ -79,7 +79,39 @@
  def _gate_amount_valid(ctx, snap, req, pol):
      if ctx.requested_action == "query_authority":
          return None
-@@ -869,6 +899,7 @@
+@@ -711,7 +741,8 @@
+ 
+ 
+ def _gate_broker_daily_loss(ctx, snap, req, pol):
+-    if ctx.requested_action == "query_authority":
++    # The limit is inclusive: a loss EQUAL to it has reached it and ends new trades for the day. Closing is never blocked by it.
++    if ctx.requested_action != "trade_open":
+         return None
+     sv = _scope_view(snap, ctx.broker_scope)
+     # Carry-forward: M14.C daily-loss latch is a hard block.
+@@ -724,18 +755,18 @@
+     cap = pol.broker_daily_loss_cap_usd.get(ctx.broker_scope)
+     if cap is None:
+         return None
+-    return None if sv.realised_daily_loss <= cap else "broker_daily_loss_exceeded"
++    return None if sv.realised_daily_loss < cap else "broker_daily_loss_exceeded"
+ 
+ 
+ def _gate_global_daily_loss(ctx, snap, req, pol):
+-    if ctx.requested_action == "query_authority":
++    if ctx.requested_action != "trade_open":
+         return None
+     if pol.global_daily_loss_cap_usd is None:
+         return None
+     g = _aggregate_view(snap, ctx.broker_scope).combined_realised_daily_loss
+     if g is None:
+         return "global_daily_loss_unknown"
+-    return None if g <= pol.global_daily_loss_cap_usd else "global_daily_loss_exceeded"
++    return None if g < pol.global_daily_loss_cap_usd else "global_daily_loss_exceeded"
+ 
+ 
+ def _gate_drawdown(ctx, snap, req, pol):
+@@ -869,6 +900,7 @@
      ("etoro_live_flag",          _gate_etoro_live_flag),
      ("etoro_live_env",           _gate_etoro_live_env),
      ("authority",                _gate_authority),

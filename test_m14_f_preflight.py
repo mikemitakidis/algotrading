@@ -64,6 +64,7 @@ class _DB:
     def cleanup(self):
         try:
             os.unlink(self.path)
+            os.unlink(self.path + ".witness")
         except OSError:
             pass
 
@@ -171,6 +172,9 @@ def _seed_fresh_state(conn: sqlite3.Connection, *,
          datetime.now(timezone.utc).isoformat()),
     )
     conn.commit()
+    if scope == "ibkr_paper" and exposure_known:
+        import _test_operator
+        _test_operator.m14_value(conn, at=now_iso)           # the paper account's value, for M14's drawdown protection
 
 
 def _seed_fresh_all_scopes(conn: sqlite3.Connection,

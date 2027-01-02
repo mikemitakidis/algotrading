@@ -114,7 +114,11 @@ def _scope(scope="ibkr_paper", *, pnl_known=True, exposure_known=True,
     # fetch times of now unless a test passes its own (or None).
     from datetime import datetime as _dt, timezone as _tz
     _now = _dt.now(_tz.utc).isoformat()
+    # the paper account's value is known, if this version of the snapshot asks for it (m14_drawdown.patch.txt)
+    _known = ({"drawdown_status": "known", "equity_as_of_utc": _now}
+              if "drawdown_status" in ScopeView.__dataclass_fields__ else {})
     return ScopeView(
+        **_known,
         scope=scope,
         realised_pnl_usd=realised_pnl,
         realised_daily_loss=realised_daily_loss,
