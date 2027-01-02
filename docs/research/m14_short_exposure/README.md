@@ -22,7 +22,7 @@ A short makes the room for new orders larger instead of smaller. The limits for 
 | WORKING ORDERS FOUND, to buy or to sell | 4 | **not accepted** |
 | UNKNOWN: anything that could not be proven, or no approval | 2 | **not accepted** |
 
-**It has never run, and nobody can run it yet:** the operator's key is not entered.
+**It has never run.** The operator's key was entered on 2 January 2027 (fingerprint `SHA256:+m6WyHk9LbaFkdvNMBhDdGfbtLDRCUTTDwBnXfsTBms`, confirmed by him). A run still needs its own text, signed by him.
 
 **What it reads** (read-only, paper port, paper mode)
 - Working orders of all programs and people, positions, orders again, positions again. A position or an order that comes or goes meanwhile stops the acceptance.
