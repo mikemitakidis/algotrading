@@ -28,7 +28,7 @@ PLACE = "@TRANSITION_COMMIT@"
 THE_GUARDS = ("test_m15_3_a_2_totp.TestProtectedFilesUntouched", "test_m15_3_a_dashboard_auth.TestProtectedFilesUntouched", "test_m15_3_b_manual_reset.TestProtectedFilesUntouched",
               "test_m15_3_c_audit_export.TestProtectedFilesUntouched", "test_m15_5_ibkr_exposure.TestProtectedFilesUntouched", "test_m16_historical_data.TestProtectedFilesUntouched",
               "test_m17_backtesting.G10_Hygiene", "test_m18_ml.G10_Hygiene", "test_m21_c5b_protected_baselines", "test_m14_e_engine.TestGateOrdering.test_gate_count_matches_plan",
-              "test_m21_a50_protected_proposals", "test_m14_short_exposure", "test_m21_protected_transition.TheRecord")
+              "test_m21_a50_protected_proposals", "test_m14_short_exposure", "test_m21_c5a_test_isolation.TestStaticIsolationGuards", "test_m21_protected_transition.TheRecord")
 
 
 class TheRecord(unittest.TestCase):
