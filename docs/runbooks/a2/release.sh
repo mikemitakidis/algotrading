@@ -101,8 +101,7 @@ IN=$(git diff --name-only --diff-filter=A --no-renames "$A" "$B" | while IFS= re
 [ -z "$IN" ] || stop "there are files of our own at paths the new commit brings: $(wc -l <<< "$IN")"
 echo "verified: commit, content, $(git diff --name-only --no-renames "$FROM" "$TO" | wc -l) changed files as reviewed, no new packages"
 
-SNAP=$STORE/$(date -u +%Y%m%dT%H%M%SZ)_$MODE
-mkdir -m 0700 "$SNAP" || stop "no folder for the copies"
+SNAP=$(mktemp -d "$STORE/$(date -u +%Y%m%dT%H%M%SZ)_$MODE.XXXXXX") || stop "no folder for the copies"       # only root may look inside
 stat -c '%s %Y' .env > "$SNAP/env.stat" || stop "the settings file is missing"
 FREE=$(df -Pk "$STORE" | awk 'NR==2 {print $4}'); [ "$FREE" -ge $(( $(du -sk data | cut -f1) * 2 + 2097152 )) ] || stop "not enough free disk"
 for db in data/*.db; do
