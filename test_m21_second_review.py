@@ -721,6 +721,16 @@ class TheWitness(unittest.TestCase):
         s.tick(h)
         self.assertFalse(self.witness(h).exists())
 
+    def test_a_signature_is_known_outside_at_once(self):
+        from bot.paper_loop_d2 import stop_witness as W
+        s, h = self.running()
+        s.tick(h, 80_000.0)
+        shutil.copy(h.db, h.db + ".copy")
+        self.assertEqual(s.approve(h)[0], 0)
+        shutil.copy(h.db + ".copy", h.db)                                           # before any new reading
+        with contextlib.closing(sqlite3.connect(h.db)) as c:
+            self.assertEqual(W.why_not_latest(c, self.witness(h)), "older")
+
     def test_it_holds_no_account(self):
         s, h = self.running()
         s.tick(h, 80_000.0)
