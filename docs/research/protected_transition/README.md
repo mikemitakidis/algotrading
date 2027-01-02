@@ -9,6 +9,7 @@ Four patches waited, each tested on its own copy. Applied together on `13b462b70
 |---|---|---|
 | 8: M15.3.A, A.2, B, C, M15.5, M16, M17, C5b | guards for protected files: they refuse a change that is not recorded. Right so | the record is prepared: `guards.patch.txt` |
 | `test_m14_e_engine` | 25 gates expected, there are 27 | in the same patch |
+| M17 and M18 again, seen only when the step is committed | they know by name every file that may differ from `main` | in the same patch |
 | 5: #55's, #56's and the two reviews' tests | they apply the patch once more, or read "today" from a file that is no longer today's | they take both contents from `_protected_transition.py`, before and after the change |
 
 **A second point came out of it.** The tests of `engine.patch.txt` and of #55 had never seen `m14_drawdown.patch.txt`. Against all four together they were refused by its two new gates, because the tests signed no limits and gave no value of the account. That was a gap of the tests, not a fault of the program. They now ask their questions to the file with all four patches.
