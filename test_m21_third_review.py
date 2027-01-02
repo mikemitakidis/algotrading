@@ -505,7 +505,7 @@ class TheLossOfTheDay(unittest.TestCase):
         t.account_loss("2027-01-20", worst=1000.0)
         self.assertEqual(self.verdict(t), ("DOES NOT QUALIFY", "the daily loss limit was reached"))
         o = t.go("judge")[1]
-        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 of 10", o)                       # both reviews: the 20 stay, the row begins again
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 now, longest 1 of 10", o)                       # decided by the owner: the days before it stay, the row begins again
 
     def test_m14s_record_must_reach_to_the_end_of_the_day(self):
         for at, want in (("20:00", "QUALIFIES"), ("19:59", "UNKNOWN")):

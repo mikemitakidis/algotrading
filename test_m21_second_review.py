@@ -877,7 +877,7 @@ class TheStatus(unittest.TestCase):
         self.trade(t, "old", "2027-01-19T15:00:00+00:00", "2027-01-20T16:00:00+00:00")       # bought before the stop, sold after it
         self.trade(t, "new", "2027-01-20T15:00:00+00:00", "2027-01-20T17:00:00+00:00")
         o = t.go("judge")[1]
-        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 2 of 10; completed trades: 1 of at least 5", o)
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 2 now, longest 2 of 10; completed trades: 1 of at least 5", o)
         self.assertIn("trades entered since 2027-01-19 21:00 UTC; the complete history, also from before a stop, stays in the journal and in the profit question (2 trades closed)", o)
         self.assertIn("profit question: 2 of 200 trades entered", o)
 
@@ -895,7 +895,7 @@ class TheStatus(unittest.TestCase):
         self.trade(t, "a", "2027-01-20T15:00:00+00:00", "2027-01-20T16:00:00+00:00", out=92.0)
         o = t.go("judge")[1]
         self.assertRegex(o, r"2027-01-20  DOES NOT QUALIFY  the daily loss limit was reached")
-        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 of 10", o)        # proposed: the 20 go on, the row begins again
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 now, longest 1 of 10", o)        # decided by the owner: the days before it stay, the row begins again
         t = self.program()
         with contextlib.closing(sqlite3.connect(t.data / "signals.db")) as c, c:
             c.execute("DROP TABLE risk_limit_changes")
