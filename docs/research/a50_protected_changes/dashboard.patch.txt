@@ -783,7 +783,7 @@
        html += '<div><span style="color:#8b949e">PnL:</span> ' + _raStatusBadge(sv.pnl_status, sv.pnl_known, sv.pnl_known_zero) + '</div>';
 -      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.realised_daily_loss) + '</div>';
 +      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.pnl_known === true ? sv.realised_daily_loss : null)
-+        + (typeof sv.worst_daily_loss === 'number' ? ' (worst today: ' + _raFmtUsd(sv.worst_daily_loss) + ')' : '') + '</div>';
++        + ', worst today: ' + _raFmtUsd(typeof sv.worst_daily_loss === 'number' ? sv.worst_daily_loss : null) + '</div>';
        html += '<div><span style="color:#8b949e">Exposure:</span> ' + _raStatusBadge(sv.exposure_status, sv.exposure_known, sv.exposure_known_zero) + '</div>';
 -      html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.open_positions) + '</div>';
 -      html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.capital_deployed) + '</div>';

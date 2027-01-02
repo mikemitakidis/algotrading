@@ -75,8 +75,8 @@ class TheProposal(unittest.TestCase):
     def test_nothing_else_is_changed(self):
         """Exactly these files; the LIVE reader stays unwired and no order method appears."""
         t = (DOCS / "m14_drawdown.patch.txt").read_text()
-        self.assertEqual(sorted(re.findall(r"^\+\+\+ b/(\S+)", t, re.M)), ["bot/risk_authority/" + f for f in ("dashboard_read.py", "engine.py", "exposure_reading.py", "ibkr_paper_reader.py", "ingest_exposure.py",
-                         "ingest_ibkr_exposure.py", "paper_drawdown.py", "snapshot.py")] + ["tools/ingest_exposure_state.py"])
+        self.assertEqual(sorted(re.findall(r"^\+\+\+ b/(\S+)", t, re.M)), ["bot/risk_authority/" + f for f in ("dashboard_read.py", "engine.py", "exposure_reading.py", "ibkr_paper_reader.py", "ingest.py",
+                         "ingest_exposure.py", "ingest_ibkr.py", "ingest_ibkr_exposure.py", "paper_drawdown.py", "snapshot.py")] + ["tools/ingest_exposure_state.py"])
         added = "\n".join(x for x in t.splitlines() if x.startswith("+"))
         self.assertNotRegex(added, r"placeOrder|cancelOrder|reqGlobalCancel|4001|readonly=False")
 
