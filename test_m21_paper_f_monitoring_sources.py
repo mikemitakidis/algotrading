@@ -635,7 +635,11 @@ class Runner(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.t = t.name
         self.db = self.t + "/j.db"
+        import _test_operator
+        from bot.paper_loop_d2.broker_port import AccountSnapshot
+        _test_operator.starting_point(self, self.db, "DU0000001", 100_000.0)          # without it the permanent stop is UNKNOWN
         self.j = LoopJournal(self.db)
+        self.j.record_equity(cycle_key="a", max_drawdown=0.1, now=NOW, snap=AccountSnapshot("DU0000001", 100_000.0, None, "USD", NOW.isoformat(), "ibkr_paper"))
         with sqlite3.connect(self.db) as c:
             for k, m in (("a", 20), ("b", 5)):
                 c.execute("INSERT INTO loop_cycles (cycle_key, started_at_utc, finished_at_utc, state) VALUES (?,?,?,'DONE')",
@@ -716,7 +720,7 @@ class Runner(unittest.TestCase):
 
     def test_unit_enables_the_broker_reading(self):
         u = (REPO / "infra/systemd/algo-paper-monitor.service").read_text()
-        self.assertIn("run_checks.py --broker-orders --host-checks\n", u)
+        self.assertIn("run_checks.py --broker-orders --host-checks --m14-stop\n", u)
         self.assertIn("ALLOW_PAPER_MONITOR", u)
 
 

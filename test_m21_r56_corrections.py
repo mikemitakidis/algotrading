@@ -348,21 +348,13 @@ class TheStop(unittest.TestCase):
         self.assertNotIn(h.broker.account, texts)
 
     def test_the_monitor_raises_a_critical_alarm(self):
-        from bot.monitoring.probe import read_journal
-        from bot.monitoring.risk_data import check_permanent_stop
+        from tools.monitoring.run_checks import collect
         h = self.harness()
         self.tick(h)
-        self.assertEqual(check_permanent_stop(read_journal(h.db)["cycles"]).status, "OK")
+        look = lambda: [(r.status, r.severity) for r in collect(journal_db=h.db, now=h.clock(), interval=timedelta(minutes=15), market_open=False, gateway_health=None, observations={}) if r.check == "permanent_stop"]  # noqa: E731
+        self.assertEqual(look(), [("OK", "CRITICAL")])
         self.tick(h, 80_000.0)
-        c = check_permanent_stop(read_journal(h.db)["cycles"])
-        self.assertEqual((c.status, c.severity), ("ALARM", "CRITICAL"))
-        one = lambda at, reason, state="DONE": dict(started_at_utc=at, reason=reason, state=state)                  # noqa: E731
-        for cycles, want in (([], "OK"), ([one(None, "risk_halt:x")], "OK"), ([one("1", None)], "OK"), ([one("2", "risk_halt_unknown:x"), one("1", None)], "ALARM"), ([one("2", None), one("1", "risk_halt:x")], "OK"),
-                             ([one("2", None, "RUNNING"), one("1", "risk_halt:x")], "ALARM"), ([one("2", None, "INTERRUPTED"), one("1", "risk_halt:x")], "ALARM")):
-            self.assertEqual(check_permanent_stop(cycles).status, want, cycles)
-        from tools.monitoring.run_checks import collect
-        got = collect(journal_db=h.db, now=h.clock(), interval=timedelta(minutes=15), market_open=False, gateway_health=None, observations={})
-        self.assertEqual([(r.status, r.severity) for r in got if r.check == "permanent_stop"], [("ALARM", "CRITICAL")])      # also while the market is closed
+        self.assertEqual(look(), [("ALARM", "CRITICAL")])                                          # also while the market is closed
 
 
 class TheEntryOrder(unittest.TestCase):
@@ -556,8 +548,8 @@ class TheDay(unittest.TestCase):
             c[7] = dict(c[7], reason=reason)
             d = H.judge(cycles=c)
             self.assertEqual((d["verdict"], d["halted"], d["reasons"]), (H.R.FAILS, True, ["trading was stopped by a permanent risk limit"]), reason)
-        for at, hit in ((H.PREV, False), (H.PREV + H.MIN, True), (H.Z, True), (H.Z + H.MIN, False)):
-            self.assertEqual(H.judge(stops=[at.isoformat()])["halted"], hit, at)
+        for at, end, hit in ((H.PREV, None, True), (H.PREV, H.PREV, False), (H.PREV - 9 * H.MIN, H.PREV + H.MIN, True), (H.PREV + H.MIN, H.PREV + 2 * H.MIN, True), (H.Z, None, True), (H.Z + H.MIN, None, False)):
+            self.assertEqual(H.judge(stops=[[at.isoformat(), end and end.isoformat()]])["halted"], hit, at)
         self.assertEqual(H.judge(stops=None)["verdict"], H.R.UNKNOWN)
 
     def test_other_reasons_are_no_stop(self):

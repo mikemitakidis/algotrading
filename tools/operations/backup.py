@@ -6,7 +6,10 @@
   drill          restore the newest backup into a temporary folder, check it, and read the loop journal from it exactly as
                  the monitor does. Changes nothing else.
   restore --to   write a backup into a NEW folder, which appears only when it is complete (files 0600). It never writes into data/: putting files back there is an operator
-                 step with the services stopped.
+                 step with the services stopped. THE RESTORED DATABASES DO NOT TRADE: in the loop's journal (and in M14's tables) a permanent
+                 stop "restored_from_backup" is written, because a backup cannot know what happened after it. Only the operator's signature ends
+                 it, after he has compared it with the broker (permanent_stop.py). The loop also finds an older copy that came another way
+                 (bot/paper_loop_d2/stop_witness.py).
 
 SOUND AND COMPLETE ARE TWO THINGS. Every finished backup is sound: each file was read back. It is a COMPLETE recovery set only if
 nothing that the earlier backups held is lost: a database that is gone or empty, a table that is gone, or fewer records in the trade
@@ -290,7 +293,25 @@ def create(data: Path, store: Path, now: datetime, accept: Sequence[str] = ()) -
     return dict(m, name=name)
 
 
-def restore(folder: Path, to: Path) -> Dict[str, Any]:
+def stop_trading(folder: Path, name: str) -> int:
+    """Every restored record of permanent stops begins with one. Returns how many accounts were stopped."""
+    from bot.paper_loop_d2 import risk_halt as R
+    n = 0
+    for p in sorted(folder.glob("*.db")):
+        c = sqlite3.connect(p, isolation_level=None)
+        try:
+            have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            c.execute("BEGIN IMMEDIATE")
+            for store in (R.LOOP, R.M14):
+                if {store.events, store.readings} <= have:
+                    n += R.mark_restored(c, at_utc=datetime.now(timezone.utc).isoformat(), name=name, limit=R.MAX_DRAWDOWN, store=store)
+            c.execute("COMMIT")
+        finally:
+            c.close()
+    return n
+
+
+def restore(folder: Path, to: Path, *, drill_only: bool = False) -> Dict[str, Any]:
     """Write a verified backup into a new folder. The folder appears under its name only when it is complete and checked;
     a restore that fails or is interrupted leaves at most <name>.partial, which nothing uses."""
     m = verify(folder)
@@ -312,6 +333,8 @@ def restore(folder: Path, to: Path) -> Dict[str, Any]:
                 if _sha(part / f["name"]) != f["sha256"]:
                     raise BackupError("%s was not restored correctly" % f["name"])
             os.chmod(part / f["name"], 0o600)
+        if not drill_only:
+            m = dict(m, stopped=stop_trading(part, folder.name))
         os.rename(part, to)
     except BaseException:
         shutil.rmtree(part, ignore_errors=True)
@@ -323,7 +346,7 @@ def drill(folder: Path) -> Dict[str, Any]:
     from bot.monitoring.probe import read_journal
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="algo-drill-") as t:
-        m = restore(folder, Path(t) / "data")
+        m = restore(folder, Path(t) / "data", drill_only=True)
         journal = Path(t) / "data" / JOURNAL
         try:
             orders: Any = len(read_journal(str(journal))["orders"]) if journal.exists() else None
@@ -386,8 +409,10 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[datetime] = None
             if lost and not a.name:
                 full = [p.name for p in have if is_complete(p)]
                 raise BackupError("%s. Choose with --name; the last complete backup is %s" % (note, full[-1] if full else "none"))
-            restore(chosen, to)
+            r = restore(chosen, to)
             print("RESTORED: %s into the new folder. The live data was not touched." % chosen.name)
+            print("TRADING STAYS STOPPED with these files until the operator has signed (%d record(s) marked): tools/paper_loop/permanent_stop.py" % r["stopped"] if r["stopped"] else
+                  "These files hold no reading of a real account: trading needs the operator's first starting point.")
             if lost:
                 print(note)
         if lost:

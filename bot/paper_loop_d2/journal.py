@@ -46,7 +46,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from bot.paper_loop_d2 import risk_halt
+from bot.paper_loop_d2 import risk_halt, stop_witness
+from bot.paper_loop_d2.broker_port import DATA_SOURCE_SIMULATED
 
 ACTIVE_STATES = ("PENDING_SUBMIT", "SUBMITTED", "OPEN", "NEEDS_REVIEW")
 TERMINAL_STATES = ("CLOSED", "REJECTED", "NOT_SUBMITTED")
@@ -162,6 +163,12 @@ _ADDED_COLUMNS = (
     ("candidate_id", "TEXT"),
     # R56-6: the limit price of the entry order = the most this entry may cost per share
     ("max_entry_price", "REAL"),
+    # withdrawal of a purchase that still waits after the permanent stop: written BEFORE the broker is asked
+    ("withdraw_requested_at_utc", "TEXT"), ("withdraw_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    # only a part was bought: ``qty`` is then that part, this is what was ordered
+    ("planned_qty", "REAL"),
+    # why the loop itself closed the trade, if not because of its time (NULL = time stop)
+    ("close_reason", "TEXT"),
 )
 # Outcome columns added later (also migrated onto older DBs).
 _ADDED_OUTCOME_COLUMNS = (
@@ -201,6 +208,7 @@ def default_db_path() -> str:
 class LoopJournal:
     def __init__(self, db_path: str):
         self.db_path = db_path
+        self.witness = stop_witness.place(db_path)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             c.executescript(_SCHEMA)
@@ -351,6 +359,8 @@ class LoopJournal:
             if halt:
                 o = c.execute("SELECT account, data_source FROM loop_orders WHERE client_ref=?", (client_ref,)).fetchone()
                 risk_halt.add(c, risk_halt.HALT, at_utc=_utc(now), account=o["account"] or "", data_source=o["data_source"], why=halt)
+        if halt:
+            self.note()
 
     @staticmethod
     def _claim(c: sqlite3.Connection, client_ref: str, claims: Optional[List[tuple]],
@@ -455,16 +465,42 @@ class LoopJournal:
 
     # ── equity ──
     def record_equity(self, *, cycle_key: str, snap, max_drawdown: float, now: datetime) -> None:
-        """The reading, and in the same transaction the permanent stop if it shows one."""
+        """The reading, and in the same transaction the permanent stop if it shows one, or if this is not the journal that was there last."""
+        real = snap.data_source != DATA_SOURCE_SIMULATED
         with self._tx() as c:
+            lost = stop_witness.why_not_latest(c, self.witness) if real else None
             c.execute("INSERT OR IGNORE INTO paper_equity_snapshots VALUES (?,?,?,?,?,?,?,?)",
                       ("%s|%s" % (cycle_key, snap.as_of_utc), cycle_key, snap.as_of_utc, snap.account,
                        snap.net_liquidation, snap.cash, snap.currency, snap.data_source))
+            if lost:
+                risk_halt.add(c, risk_halt.HALT, at_utc=_utc(now), account=snap.account, data_source=snap.data_source, currency=snap.currency,
+                              value=snap.net_liquidation, **stop_witness.halt_text(lost, self.witness))
             risk_halt.write_down(c, at_utc=_utc(now), account=snap.account, data_source=snap.data_source, limit=max_drawdown)
+        if real:
+            self.note(checked=True, keep_old=bool(lost))
+
+    def note(self, *, checked: bool = False, keep_old: bool = False) -> None:
+        """Tell the witness outside what the journal says now (bot.paper_loop_d2.stop_witness). Nothing for a simulated account alone."""
+        with self._conn() as c:
+            who = risk_halt.real_accounts(c)
+            if who:
+                s = [risk_halt.look(c, account=a, data_source=d, limit=1.0) for a, d in who]
+                stop_witness.save(c, self.witness, stopped=any(x["stopped"] for x in s), peak=max([x["peak"] for x in s if x["peak"] is not None], default=None),
+                                  checked=checked, keep_old=keep_old)
+
+    def stop_now(self, *, account: str, data_source: str, why: str, now: datetime) -> None:
+        """A permanent stop that somebody else has seen first (M14)."""
+        with self._tx() as c:
+            risk_halt.add(c, risk_halt.HALT, at_utc=_utc(now), account=account, data_source=data_source, why=why)
+        self.note()
 
     def risk_block(self, *, account: str, data_source: str, max_drawdown: float) -> Optional[str]:
-        """Why no new entry is allowed (risk_halt.look), or None. Signatures are checked."""
+        """Why no new entry is allowed (risk_halt.look), or None. Signatures are checked, and that this is the journal that was there last."""
         me = self.journal_id
         with self._conn() as c:
-            return risk_halt.look(c, account=account, data_source=data_source, limit=max_drawdown,
-                                  is_signed=lambda e, before: risk_halt.signed(e, before, me))["blocked"]
+            why = risk_halt.look(c, account=account, data_source=data_source, limit=max_drawdown,
+                                 is_signed=lambda e, before: risk_halt.signed(e, before, me))["blocked"]
+            if data_source == DATA_SOURCE_SIMULATED or str(why).startswith("risk_halt:"):
+                return why
+            lost = stop_witness.why_not_latest(c, self.witness)
+            return "risk_halt_unknown:%s:%s" % (stop_witness.NOT_LATEST, lost) if lost else why

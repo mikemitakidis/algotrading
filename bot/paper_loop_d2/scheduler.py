@@ -62,9 +62,11 @@ from bot.paper_loop_d2.broker_port import (
 from bot.paper_loop_d2.candidates import select_candidate
 from bot.paper_loop_d2.journal import ACTIVE_STATES, JournalConflict, LoopJournal
 from bot.paper_loop_d2.lock import CycleLock, LockHeld, _pid_alive
+from bot.paper_loop_d2.risk_halt import MAX_DRAWDOWN
 
 Gate = Callable[[], Tuple[bool, str]]
-MAX_DRAWDOWN = 0.10                                 # = M14's own threshold (engine.py)
+M14_STOP = "drawdown_throttle_hit"
+PART_FILL = "stopped_part_fill"                     # exit reason: only a part was bought before the permanent stop
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,10 @@ class PaperLearningLoop:
                                               {k: res[k] for k in ("recovered", "opened", "closed",
                                                                    "review", "errors", "entry")},
                                               self._now())
+            try:
+                self.journal.note()                         # the witness outside learns of this run's orders too
+            except Exception as exc:
+                res["errors"].append("stop_witness:%s" % type(exc).__name__)
             self._ledger_reconcile(now, res)
         finally:
             lock.release()
@@ -258,19 +264,12 @@ class PaperLearningLoop:
         """Recovery, outcome capture and equity. A broker outage is retried next
         tick. Any other failure is recorded and blocks this tick's entry
         (state may be inconsistent), but never kills the unattended loop."""
-        for name, step in (("recovery", lambda: self._recover(now, res)),
-                           ("capture", lambda: self._capture(now, res)),
-                           ("fees", lambda: self._finalize_fees(now, res))):
-            try:
-                step()
-            except BrokerUnavailable as exc:
-                res["errors"].append("%s_broker_unavailable:%s" % (name, exc))
-                res["_maintenance_incomplete"] = True
-            except Exception as exc:
-                res["errors"].append("%s_internal:%s" % (name, type(exc).__name__))
-                res["_maintenance_incomplete"] = True
+        # The reading first: what follows must already know of a stop that it shows.
         try:
             snap = self.broker.account_snapshot()
+            why = self._unusable(snap, now)
+            if why:
+                raise BrokerUnavailable(why)
             self.journal.record_equity(cycle_key=key, snap=snap, now=now,
                                        max_drawdown=self.config.max_drawdown_from_peak)
             res["equity"] = snap.net_liquidation
@@ -279,6 +278,98 @@ class PaperLearningLoop:
             res["errors"].append("equity_unavailable:%s" % exc)
         except Exception as exc:
             res["errors"].append("equity_internal:%s" % type(exc).__name__)
+        for name, step in (("recovery", lambda: self._recover(now, res)),
+                           ("capture", lambda: self._capture(now, res)),
+                           ("fees", lambda: self._finalize_fees(now, res)),
+                           ("withdrawal", lambda: self._withdraw(now, res))):
+            try:
+                step()
+            except BrokerUnavailable as exc:
+                res["errors"].append("%s_broker_unavailable:%s" % (name, exc))
+                res["_maintenance_incomplete"] = True
+            except Exception as exc:
+                res["errors"].append("%s_internal:%s" % (name, type(exc).__name__))
+                res["_maintenance_incomplete"] = True
+
+    def _unusable(self, snap: Any, now: datetime) -> Optional[str]:
+        """R56-1: a reading of another account, or one that is not of now, is no reading. None = usable."""
+        if snap.account != self._account or snap.data_source != self.broker.data_source:
+            return "reading_of_another_account"
+        try:
+            age = (now - _parse(snap.as_of_utc)).total_seconds()
+        except (TypeError, ValueError):
+            return "reading_without_a_usable_time"
+        return None if -300.0 <= age <= 300.0 else "reading_not_of_now"
+
+    def _stopped(self) -> Optional[str]:
+        return self.journal.risk_block(account=str(self._account), data_source=self.broker.data_source, max_drawdown=self.config.max_drawdown_from_peak)
+
+    # ── after the permanent stop: a purchase that still waits is withdrawn ──
+    def _withdraw(self, now: datetime, res: Dict[str, Any]) -> None:
+        """A stop allows no new risk, and an order that waits at the broker is new risk as soon as it is filled.
+
+        The wish is written down before the broker is asked, so a crash in between changes nothing: the next run asks again. Sending a
+        cancellation twice does no harm. What became of the order is never guessed, only read (``_settle``):
+          * bought completely before the cancellation arrived: a normal open trade with its take-profit and stop-loss;
+          * nothing bought, order dead, no exit left: ended;
+          * a part bought: IBKR cancels the exits together with the entry, so that part may be without protection: it is sold at once;
+          * anything else: asked again on every run, NEEDS_REVIEW (critical alarm) after ``close_resolution_minutes``.
+        """
+        rows = [o for o in self.journal.orders(["SUBMITTED", "NEEDS_REVIEW"]) if not o["entry_filled_at_utc"] and o["order_ref"]]
+        if not rows:
+            return
+        why = self._stopped()
+        try:
+            kill = self.kill_switch_active() is not False
+        except Exception:
+            kill = True
+        for o in rows:
+            ref, review = o["client_ref"], o["state"] == "NEEDS_REVIEW"
+            if not why and (review or not o["withdraw_requested_at_utc"]):
+                continue
+            if not (review and o["withdraw_requested_at_utc"]):
+                self.journal.update_fields(ref, o["state"], now, withdraw_requested_at_utc=o["withdraw_requested_at_utc"] or _iso(now),
+                                           withdraw_attempts=int(o["withdraw_attempts"] or 0) + 1)
+            trade = OwnedTrade(client_ref=ref, order_ref=o["order_ref"], symbol=o["symbol"], con_id=o.get("con_id"), account=o.get("account") or self._account,
+                               direction=o["direction"], open_qty=float(o["qty"]), leg_perm_ids=tuple(sorted(leg_perm_ids(o))),
+                               exit_leg_perm_ids=tuple(p for p in (o.get("tp_perm_id"), o.get("sl_perm_id")) if p))
+            try:
+                # With the kill switch on, a part that was bought could not be sold afterwards: then it keeps its exits.
+                got = self.broker.withdraw_entry(trade, only_unfilled=kill)
+                note = got.reason
+            except Exception as exc:
+                note = "outcome_unknown:%s" % type(exc).__name__
+            self._settle(self.journal.get_order(ref), note, now, res)
+
+    def _settle(self, o: Dict[str, Any], note: str, now: datetime, res: Dict[str, Any]) -> None:
+        ref, state, qty = o["client_ref"], o["state"], float(o["qty"])
+        review = state == "NEEDS_REVIEW"
+        lk = self.broker.lookup_order_ref(o["order_ref"], o["planned_at_utc"])
+        legs, owned, conflicts = classify_owned_orders(o, lk.orders, account=self._account)
+        att = attribute_fills(o, lk.fills, account=self._account, claims=self.journal.exec_claims())
+        conflicts = conflicts + att.conflicts
+        ent, got = legs.get(LEG_ENTRY), att.entry_qty
+        if conflicts:
+            if not review:
+                self._review(o, state, now, "withdrawal: identity conflict: " + "; ".join(conflicts), res)
+            return
+        if got >= qty - 1e-9:
+            if not review:
+                self._opened(o, att, now, res)
+            return
+        dead = lk.complete and ent is not None and ent.status in DEAD_STATUSES and (ent.filled or 0.0) <= got + 1e-9
+        if dead and got > 0:
+            o = self._opened(o, att, now, res, part=got)
+            return self._capture_open(o, att, now, res)
+        if dead and not any(x.status in WORKING_STATUSES for x in owned):
+            if not review:                                  # what a person was asked to look at, only a person ends
+                self.journal.transition(ref, state, "REJECTED", now, note="withdrawn after the permanent stop: order %s, nothing bought" % ent.status)
+            res.setdefault("withdrawn", []).append(ref)
+            return
+        res["errors"].append("withdrawal_pending:%s:%s" % (o["symbol"], note[:80]))
+        if not review and now - _parse(o["withdraw_requested_at_utc"]) > timedelta(minutes=self.config.close_resolution_minutes):
+            self._review(o, state, now, "a purchase could not be withdrawn after the permanent stop (%s; %s)"
+                         % (note, "bought so far %g" % got if lk.complete else "incomplete broker view"), res)
 
     def _review(self, o: Dict[str, Any], expected: str, now: datetime, why: str,
                 res: Dict[str, Any]) -> None:
@@ -377,28 +468,36 @@ class PaperLearningLoop:
                 if att.entry_qty < qty - 1e-9:
                     self._entry_not_filled(o, att, now, res)
                     continue
-                vwap, t_last, fees = _vwap(att.entry)
-                fields = {"entry_fill_price": vwap, "entry_filled_at_utc": t_last, "entry_fees": fees}
-                for leg, perm in att.learned_perms.items():
-                    col = {LEG_ENTRY: "broker_perm_id", LEG_FLATTEN: "flatten_perm_id"}[leg]
-                    if not o.get(col):
-                        fields[col] = perm
-                if not o.get("con_id"):
-                    fields["con_id"] = next((f.con_id for f in att.entry if f.con_id), None)
-                # R56-6: a limit order cannot be filled above its price. If it was, or if the price
-                # was never recorded, something is not as this program believes.
-                most = o.get("max_entry_price")
-                worst = max(f.price for f in att.entry)
-                halt = "fill_without_a_limit" if most is None else "fill_%.4f_above_limit_%.4f" % (worst, most) if worst > most + 1e-9 else None
-                self.journal.transition(ref, "SUBMITTED", "OPEN", now, halt=halt,
-                                        claims=[(f.exec_id, LEG_ENTRY) for f in att.entry], **fields)
-                res["opened"].append(ref)
-                o = self.journal.get_order(ref)
+                o = self._opened(o, att, now, res)
             self._capture_open(o, att, now, res)
+
+    def _opened(self, o: Dict[str, Any], att, now: datetime, res: Dict[str, Any], part: Optional[float] = None) -> Dict[str, Any]:
+        """The purchase is at the broker's side complete, or ``part`` of it and the rest will not come: then that part is closed at once."""
+        ref = o["client_ref"]
+        vwap, t_last, fees = _vwap(att.entry)
+        fields: Dict[str, Any] = {"entry_fill_price": vwap, "entry_filled_at_utc": t_last, "entry_fees": fees}
+        for leg, perm in att.learned_perms.items():
+            col = {LEG_ENTRY: "broker_perm_id", LEG_FLATTEN: "flatten_perm_id"}[leg]
+            if not o.get(col):
+                fields[col] = perm
+        if not o.get("con_id"):
+            fields["con_id"] = next((f.con_id for f in att.entry if f.con_id), None)
+        if part is not None:
+            fields.update(qty=part, planned_qty=float(o["qty"]), close_reason=PART_FILL)
+        # R56-6: a limit order cannot be filled above its price. If it was, or if the price
+        # was never recorded, something is not as this program believes.
+        most = o.get("max_entry_price")
+        worst = max(f.price for f in att.entry)
+        halt = "fill_without_a_limit" if most is None else "fill_%.4f_above_limit_%.4f" % (worst, most) if worst > most + 1e-9 else None
+        self.journal.transition(ref, o["state"], "OPEN", now, halt=halt, claims=[(f.exec_id, LEG_ENTRY) for f in att.entry], **fields)
+        res["opened"].append(ref)
+        return self.journal.get_order(ref)
 
     def _entry_not_filled(self, o: Dict[str, Any], att, now: datetime, res: Dict[str, Any]) -> None:
         """SUBMITTED without a complete entry fill. Only a complete broker
         lookup showing the entry order dead with no execution proves REJECTED."""
+        if self._stopped() or o["withdraw_requested_at_utc"]:
+            return                                          # _withdraw decides
         started = _parse(o["submitted_at_utc"] or o["planned_at_utc"])
         if now - started <= timedelta(minutes=self.config.entry_fill_timeout_minutes):
             return
@@ -429,7 +528,7 @@ class PaperLearningLoop:
             # a close may exist at the broker: reconcile it, NEVER send another
             return self._reconcile_close(o, exit_qty, now, res)
         entry_t = _parse(o["entry_filled_at_utc"])
-        if now - entry_t >= timedelta(minutes=self.config.max_hold_minutes):
+        if o.get("close_reason") or now - entry_t >= timedelta(minutes=self.config.max_hold_minutes):
             return self._time_stop(o, qty - exit_qty, now, res)
         if exit_qty == 0:
             pos = self._contract_position(o)
@@ -459,7 +558,7 @@ class PaperLearningLoop:
             if recheck:
                 # a bracket leg may have filled since the fills were read: re-read our own
                 # executions before concluding the position is not ours.
-                att = attribute_fills(o, self.broker.fills(o["entry_filled_at_utc"]),
+                att = attribute_fills(o, self.broker.fills(o["planned_at_utc"]),
                                       account=self._account, claims=self.journal.exec_claims())
                 if not att.conflicts and att.exit_qty > float(o["qty"]) - open_qty + 1e-9:
                     if att.exit_qty >= float(o["qty"]) - 1e-9:
@@ -517,7 +616,7 @@ class PaperLearningLoop:
                                  % (o["symbol"], flat.detail.get("reason", "")))
             return                                   # reconciled on later ticks, never resent
         o = self.journal.get_order(ref)
-        att = attribute_fills(o, self.broker.fills(o["entry_filled_at_utc"]),
+        att = attribute_fills(o, self.broker.fills(o["planned_at_utc"]),
                               account=self._account, claims=self.journal.exec_claims())
         if att.conflicts:
             return self._review(o, "OPEN", now, "identity conflict after time stop: "
@@ -589,7 +688,7 @@ class PaperLearningLoop:
         pending = self.journal.unfinalized_outcomes(since)
         if not pending:
             return
-        fills = {f.exec_id: f for f in self.broker.fills(min(p["entry_filled_at_utc"] for p in pending))}
+        fills = {f.exec_id: f for f in self.broker.fills(min(self.journal.get_order(p["trade_id"])["planned_at_utc"] for p in pending))}
         for p in pending:
             claims = self.journal.claims_for(p["trade_id"])
             got = [fills.get(x) for x in claims]
@@ -663,8 +762,7 @@ class PaperLearningLoop:
             res["entry_block"] = reason
 
         # R56-1: first of all, whatever else is wrong: a permanent stop is on every cycle's record.
-        why = self.journal.risk_block(account=str(self._account), data_source=self.broker.data_source,
-                                      max_drawdown=cfg.max_drawdown_from_peak)
+        why = self._stopped()
         if why:
             return block(why)
         if res.get("_maintenance_incomplete"):
@@ -741,6 +839,8 @@ class PaperLearningLoop:
         except Exception as exc:
             return reject("risk_gate_error:%s" % type(exc).__name__)
         if allowed is not True:
+            if M14_STOP in str(why):                        # M14 saw it first: one stop for both, with everything that follows from it
+                self.journal.stop_now(account=str(self._account), data_source=self.broker.data_source, why="m14:" + M14_STOP, now=now)
             return reject("risk:%s" % why, decision_id, notional)
         why = self._changed_meanwhile()
         if why:
@@ -825,7 +925,7 @@ class PaperLearningLoop:
 def _exit_reason(order: Dict[str, Any], vwap: float, legs: List[str]) -> str:
     kinds = set(legs)
     if LEG_FLATTEN in kinds:
-        return "time_stop"
+        return order.get("close_reason") or "time_stop"
     if len(kinds) == 1 and next(iter(kinds)) in (LEG_TP, LEG_SL):
         return next(iter(kinds))
     if order.get("time_stop_requested_at_utc"):

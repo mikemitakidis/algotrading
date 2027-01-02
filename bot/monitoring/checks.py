@@ -154,6 +154,10 @@ def check_unresolved_execution(orders: Iterable[Mapping[str, Any]], now: datetim
         if o.get("close_state") in ("INTENT", "SUBMITTED") and upd is not None \
                 and now - upd > close_intent_max:
             closing.append(o.get("client_ref"))
+        # a part that was bought before the permanent stop and is to be sold at once: it may be without protection
+        asked = _parse(o.get("withdraw_requested_at_utc"))
+        if st == "OPEN" and o.get("close_reason") and o.get("close_state") is None and (asked is None or now - asked > close_intent_max):
+            closing.append(o.get("client_ref"))
     if review:
         return CheckResult("unresolved_execution", ALARM, CRITICAL,
                            "NEEDS_REVIEW: %s" % ",".join(map(str, review)))

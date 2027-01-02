@@ -33,7 +33,11 @@ DAY parent, GTC take-profit limit, GTC stop) — and adds:
   * a live quote (``reqTickers``) with its market-data type and time;
   * ``flatten_owned``: closes only the trade's own quantity after proving the
     contract position equals it and no foreign order works on the contract;
-    cancels only the trade's own legs. Otherwise it refuses and does nothing.
+    cancels only the trade's own legs. Otherwise it refuses and does nothing;
+  * ``withdraw_entry``: cancels only the trade's own purchase that still waits
+    (after the permanent stop). It can only reduce risk, so the kill switch does
+    not forbid it, except when a part was bought: what would then have to follow,
+    the sale of that part, is forbidden.
 
 The submit acknowledgement is decided by the parent order's broker status:
 dead (Inactive / Cancelled) -> rejected; working or filled -> accepted;
@@ -57,7 +61,7 @@ from bot.paper_loop_d2.broker_port import (
     DATA_SOURCE_IBKR_PAPER, DEAD_STATUSES, LEG_ENTRY, LEG_SL, LEG_TP, WORKING_STATUSES,
     AccountSnapshot, BracketRequest, BrokerUnavailable, FillView, FlattenResult, LegId,
     OrderLookup, OrderView, OwnedTrade, PaperModeRefused, PositionView, Quote, SubmitAck,
-    _finite_or_none, _finite_pos, exit_side, flatten_ref,
+    WithdrawResult, _finite_or_none, _finite_pos, entry_side, exit_side, flatten_ref,
 )
 
 EXPECTED_PAPER_ACCOUNT = "DUP623346"
@@ -190,7 +194,7 @@ class IbkrLoopBroker:
         self._market_open = market_open
 
     # ── safety ──
-    def _preflight(self, *, entry: bool) -> Optional[str]:
+    def _preflight(self, *, entry: bool, kill: bool = True) -> Optional[str]:
         """The existing IBKR submit/flatten safety checks, re-evaluated per call."""
         try:
             if self._is_live():
@@ -203,7 +207,7 @@ class IbkrLoopBroker:
         except Exception as exc:
             return "preflight_error:%s" % type(exc).__name__
         try:
-            if self._kill() is not False:
+            if kill and self._kill() is not False:
                 return "kill_switch_active"
         except Exception as exc:
             return "kill_switch_error:%s" % type(exc).__name__
@@ -262,6 +266,15 @@ class IbkrLoopBroker:
             raise BrokerUnavailable("%s failed: %s" % (what, type(exc).__name__))
 
     # ── views ──
+    @staticmethod
+    def _filled(o: Any, st: Any) -> Optional[float]:
+        """How much was executed. Completed orders carry it in ``filledQuantity``; ``orderStatus.filled`` is then only a default of 0, so a 0 from there is unknown."""
+        q = _finite_or_none(getattr(o, "filledQuantity", None))
+        if q is not None and 0 <= q < UNSET_DOUBLE / 2:
+            return q
+        q = _finite_or_none(getattr(st, "filled", None))
+        return q if q else None
+
     def _order_view(self, tr: Any) -> Optional[OrderView]:
         o, st, c = tr.order, getattr(tr, "orderStatus", None), getattr(tr, "contract", None)
         acct = (getattr(o, "account", "") or "").strip() or None
@@ -276,7 +289,7 @@ class IbkrLoopBroker:
             perm_id=_str_id(getattr(o, "permId", None) or getattr(st, "permId", None)),
             parent_id=_str_id(getattr(o, "parentId", None)),
             con_id=_str_id(getattr(c, "conId", None)) if c is not None else None,
-            account=acct, order_type=getattr(o, "orderType", None))
+            account=acct, order_type=getattr(o, "orderType", None), filled=self._filled(o, st))
 
     def _open_trades(self, ib: Any) -> List[Any]:
         ib.reqAllOpenOrders()                            # orders of ALL clients, incl. manual
@@ -498,6 +511,21 @@ class IbkrLoopBroker:
             except Exception:
                 pass
 
+    def withdraw_entry(self, trade: OwnedTrade, *, only_unfilled: bool = False) -> WithdrawResult:
+        why = self._preflight(entry=False, kill=False)
+        if why:
+            return WithdrawResult(False, why)
+        try:
+            only_unfilled = only_unfilled or self._kill() is not False
+        except Exception:
+            only_unfilled = True
+        sent = [False]
+        try:
+            with self._session() as ib:
+                return self._withdraw_on(ib, trade, only_unfilled, sent)
+        except Exception as exc:
+            return WithdrawResult(None if sent[0] else False, "broker_unavailable:%s" % type(exc).__name__)
+
     def flatten_owned(self, trade: OwnedTrade) -> FlattenResult:
         """Close only ``trade.open_qty`` after proving it is the loop's own
         position. Never cancels or closes anything that is not the trade's."""
@@ -526,6 +554,40 @@ class IbkrLoopBroker:
                                  detail={"reason": "%s:%s" % ("close_outcome_unknown" if placed is not False
                                                               else "broker_unavailable",
                                                               type(exc).__name__)})
+
+    def _withdraw_on(self, ib: Any, trade: OwnedTrade, only_unfilled: bool, sent: List[bool]) -> WithdrawResult:
+        def own(trades: List[Any]) -> List[Tuple[Any, OrderView]]:
+            return [(tr, v) for tr, v in ((tr, self._order_view(tr)) for tr in trades) if v is not None and v.order_ref == trade.order_ref]
+
+        def bought() -> float:
+            return sum(f.qty for f in self._executions(ib) if f.order_ref == trade.order_ref and f.side == entry_side(trade.direction))
+
+        def cancel(trs: List[Any]) -> None:
+            for tr in trs:
+                sent[0] = True
+                ib.cancelOrder(tr.order)
+            waited = 0.0
+            while any(tr.orderStatus.status not in DEAD_STATUSES | {"Filled"} for tr in trs) and waited < self._cancel_wait:
+                ib.sleep(self._poll)
+                waited += self._poll
+        known = {p for p in trade.leg_perm_ids if p not in trade.exit_leg_perm_ids}          # the entry's own number, if it was recorded
+        mine = own(self._open_trades(ib))
+        entry = [(tr, v) for tr, v in mine if v.side == entry_side(trade.direction) and tr.orderStatus.status not in DEAD_STATUSES | {"Filled"}]
+        if len(entry) > 1 or any(v.symbol != trade.symbol or (trade.con_id and v.con_id != trade.con_id) or (known and v.perm_id not in known) for _, v in entry):
+            return WithdrawResult(False, "the_waiting_order_is_not_proven_to_be_ours")
+        if entry:
+            tr, v = entry[0]
+            if only_unfilled and (v.filled or bought() > 0):
+                return WithdrawResult(False, "partly_filled")
+            cancel([tr])
+            dead = tr.orderStatus.status in DEAD_STATUSES and not v.filled and not self._filled(tr.order, tr.orderStatus)
+        else:
+            done = [v for _, v in own(list(ib.reqCompletedOrders(False))) if v.side == entry_side(trade.direction)]
+            dead = len(done) == 1 and done[0].status in DEAD_STATUSES and not done[0].filled
+        # IBKR cancels the exits together with the entry. If one is still there although nothing was bought, it would open a short position.
+        if dead and bought() == 0:
+            cancel([tr for tr, v in own(self._open_trades(ib)) if v.side == exit_side(trade.direction) and tr.orderStatus.status not in DEAD_STATUSES | {"Filled"}])
+        return WithdrawResult(sent[0], "sent" if sent[0] else "no_waiting_entry")
 
     def _exit_leg_filled(self, ib: Any, trade: OwnedTrade) -> Optional[bool]:
         """True if one of the trade's own exit legs is already Filled at the

@@ -10731,6 +10731,7 @@ class G10_Hygiene(unittest.TestCase):
             "bot/operator_approval.py",
             "bot/paper_loop_d2/limits.py",
             "bot/paper_loop_d2/risk_halt.py",
+            "bot/paper_loop_d2/stop_witness.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",

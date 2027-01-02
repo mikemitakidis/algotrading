@@ -10,15 +10,22 @@ A day QUALIFIES only if every point holds; what cannot be read is UNKNOWN and do
   3. it was able to trade: almost no slot was blocked for a technical reason (no authorisation, no data, no broker, open review).
      "No good candidate" and "a trade is already open" are normal results, not failures. An unknown reason counts as technical;
   4. the monitor is PROVEN to have run through the session (a dead monitor raises no alarm);
-  5. no critical alarm was open or raised in the session, planned drills included: do drills on other days;
+  5. no critical alarm was open or raised in the session, planned drills included: do drills on other days. An alarm that began as a
+     warning counts from the moment it BECAME critical (the monitor's own record), not from the warning;
   6. every record of the session shows the registered system. A change starts both counts again from zero;
   7. trading was not stopped by the drawdown limit or another permanent stop, not even for one slot (R56-8). A stop that worked is
      good operational evidence, but the account has lost 10 percent or something was not as believed: the day does not qualify,
-     both counts start again from zero, and no day counts until the operator has ended the stop.
+     both counts start again from zero, and NO day counts until the operator's signature has ended the stop, whatever the scans of
+     those days look like. The same for a stop in M14's own record;
+  8. the limit for the loss of one day was not reached ("reached" = equal to it or more; M14's rule is the same). That the limit worked
+     is good evidence, but the day was cut short. It ends a row of unattended days. WHETHER IT ALSO SETS THE COUNT OF 20 BACK TO ZERO
+     IS THE OPERATOR'S DECISION (``daily_loss_restarts``); proposed: no.
 A qualifying day is also UNATTENDED if nobody had to touch the system, from the end of the previous session to the end of this
 one. Allowed by hand: the paper authorisation before the session, and one gateway login between two trading weeks. See ``touched``.
 Targets: 20 qualifying days, among them 10 unattended ones in a row (RD-11), and at least 5 trades completed in that time: a loop
-that never trades would pass every other point. Profit or loss never decides whether a day or a trade counts.
+that never trades would pass every other point. Only trades ENTERED after the last restart of the counts are among those 5. Profit or loss
+never decides whether a day or a trade counts, and nothing is ever taken out of the history: a trade from before a stop stays in the
+journal and in the profit question (result_plan.py), which takes every trade since the first day.
 
   python -m tools.operations.day_rule register --start YYYY-MM-DD     freeze everything; prints the text to post
   python -m tools.operations.day_rule judge                           the days so far
@@ -54,14 +61,16 @@ STOPPED, STOPPED_M14 = "risk_halt", "drawdown_throttle_hit"
 # The loop checks these before it asks the exchange's clock ("d1"). Any other reason proves that the clock said "open".
 BEFORE_THE_CLOCK = ("risk_halt", "risk_halt_unknown", "maintenance_incomplete", "journal_needs_review", "unresolved_pending_submit", "kill_switch_active", "kill_switch_error", "d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error")
 # M14 said no because a limit was reached: also a normal result. Any other answer of M14 (unknown, old, switched off) is technical.
-RISK_LIMITS = ("amount_below_min", "broker_capital_cap_exceeded", "broker_daily_loss_exceeded", "broker_open_positions_exceeded", "combined_exposure_cap_exceeded",
-               "concentration_cap_exceeded", "daily_loss_block_active", "global_capital_cap_exceeded", "global_daily_loss_exceeded",
+RISK_LIMITS = ("amount_below_min", "broker_capital_cap_exceeded", "broker_open_positions_exceeded", "combined_exposure_cap_exceeded",
+               "concentration_cap_exceeded", "global_capital_cap_exceeded",
                "global_open_positions_exceeded", "single_trade_cap_exceeded", "spread_too_wide")
+# The loss of the day has reached its limit: no technical fault, but the day does not qualify.
+DAILY_LOSS = ("broker_daily_loss_exceeded", "daily_loss_block_active", "global_daily_loss_exceeded")
 
 
 @dataclass(frozen=True)
 class Rule:
-    version: int = 4
+    version: int = 5
     slot_minutes: int = 15
     max_missing_slots: int = 1             # of 26 on a full day
     max_technical_slots: int = 2           # half an hour
@@ -69,13 +78,14 @@ class Rule:
     days_in_a_row: int = 10                # unattended
     qualifying_days: int = 20
     min_closed_trades: int = 5             # in the same period: days without any trade prove little
+    daily_loss_restarts: bool = False      # OPEN, the operator decides before day 1: does a day at the daily loss limit also set the 20 back to zero?
 
 
 REGISTRATION = "paper_registration.json"
 
 
 def registration(rule: Rule, plan: Plan, parts: Mapping[str, Any], calendar: str, start: date) -> Dict[str, Any]:
-    body = dict(rule=asdict(rule), plan=as_dict(plan), normal_reasons=list(NORMAL), risk_limits=list(RISK_LIMITS), before_the_clock=list(BEFORE_THE_CLOCK), stopped=[STOPPED, STOPPED_M14], system=dict(parts), setup=digest(parts),
+    body = dict(rule=asdict(rule), plan=as_dict(plan), normal_reasons=list(NORMAL), risk_limits=list(RISK_LIMITS), daily_loss=list(DAILY_LOSS), before_the_clock=list(BEFORE_THE_CLOCK), stopped=[STOPPED, STOPPED_M14], system=dict(parts), setup=digest(parts),
                 calendar=calendar, first_day=start.isoformat())
     return dict(body, digest=digest(body))
 
@@ -107,13 +117,32 @@ def technical(outcome: Any, reason: Any) -> bool:
     kind, _, rest = str(reason).partition(":")
     if kind == "risk":
         who, _, codes = rest.partition(":")
-        return who != "risk_authority_block" or not codes or any(c not in RISK_LIMITS for c in codes.split(","))
+        return who != "risk_authority_block" or not codes or any(c not in RISK_LIMITS + DAILY_LOSS for c in codes.split(","))
     return kind not in NORMAL
 
 
-def stopped(reason: Any) -> bool:
+def _m14_said(reason: Any) -> List[str]:
+    """The codes of M14's refusal, [] for anything else."""
     kind, _, rest = str(reason).partition(":")
-    return kind == STOPPED or kind == "risk" and rest.startswith("risk_authority_block:") and STOPPED_M14 in rest.partition(":")[2].split(",")
+    return rest.partition(":")[2].split(",") if kind == "risk" and rest.startswith("risk_authority_block:") else []
+
+
+def stopped(reason: Any) -> bool:
+    return str(reason).partition(":")[0] == STOPPED or STOPPED_M14 in _m14_said(reason)
+
+
+def loss_limit(orders: Sequence[Mapping[str, Any]], limits: Sequence[Tuple[datetime, float]], row: Mapping[str, str]) -> Optional[bool]:
+    """Did the trades closed on this day lose the signed daily limit or more? None = not provable. ``limits``: (since, dollars), oldest first.
+    The scans alone do not show it: after the loss the loop may have had no candidate, and then it never asked M14."""
+    today = [o for o in orders if o["state"] == "CLOSED" and o["exit_filled_at_utc"] and day_time(o["exit_filled_at_utc"]).astimezone(NY).date().isoformat() == row["date"]]
+    if not today:
+        return False
+    cap = [v for t, v in limits if t <= session(row)[1]]
+    try:
+        net = sum({"long": 1.0, "short": -1.0}[o["direction"]] * (float(o["exit_fill_price"]) - float(o["entry_fill_price"])) * float(o["qty"]) - float(o["entry_fees"]) - float(o["exit_fees"]) for o in today)
+    except (TypeError, ValueError, KeyError):
+        return None
+    return -net >= cap[-1] - 1e-9 if cap else None
 
 
 def day_time(v: Any) -> datetime:
@@ -173,17 +202,22 @@ def touched(records: Sequence[Mapping[str, Any]], before: Optional[datetime], a:
 
 def judge_day(row: Mapping[str, str], *, rule: Rule, now: datetime, cycles: Optional[Sequence[Mapping[str, Any]]], alarms: Optional[Sequence[Mapping[str, Any]]],
               records: Optional[Sequence[Mapping[str, Any]]], registered: str, before: Optional[datetime] = None, new_week: bool = False,
-              stops: Optional[Sequence[str]] = ()) -> Dict[str, Any]:
-    """One day. ``cycles``: loop_cycles; ``alarms``: monitor_alarms; ``records``: day_evidence; ``before``: the previous close; ``stops``: when
-    the journal recorded a permanent stop. None = unreadable."""
+              stops: Optional[Sequence[Sequence[Optional[str]]]] = (), lost: Optional[bool] = False) -> Dict[str, Any]:
+    """One day. ``cycles``: loop_cycles; ``alarms``: monitor_alarms with ``critical_at_utc``; ``records``: day_evidence; ``before``: the previous
+    close; ``stops``: [begin, end] of every permanent stop, end None = not ended; ``lost``: the daily loss limit was reached. None = unreadable."""
     a, z = session(row)
     bad, unknown, changed = [], [], False
     # Every scan since the previous close counts, not only the wanted slots, and the journal's own record even without a scan.
     since = before or a
-    halted = any((before or a - timedelta(days=1)) < day_time(t) <= z for t in stops or ()) or any(
+    halted = any(day_time(t) <= z and (end is None or day_time(end) > (before or a - timedelta(days=1))) for t, end in stops or ()) or any(
         stopped(c["reason"]) and str(c["cycle_key"]).startswith("slot:") and since <= day_time(str(c["cycle_key"])[5:]) < z for c in cycles or ())
     if halted:
         bad.append("trading was stopped by a permanent risk limit")
+    at_limit = lost is True or any(set(_m14_said(c["reason"])) & set(DAILY_LOSS) and str(c["cycle_key"]).startswith("slot:") and since <= day_time(str(c["cycle_key"])[5:]) < z for c in cycles or ())
+    if at_limit:
+        bad.append("the daily loss limit was reached")
+    elif lost is None:
+        unknown.append("the loss of the day cannot be proven")
     if stops is None:
         unknown.append("the record of permanent stops cannot be read")
     if now < z:
@@ -221,13 +255,13 @@ def judge_day(row: Mapping[str, str], *, rule: Rule, now: datetime, cycles: Opti
         unknown.append("the alarms cannot be read")
     else:
         try:
-            hot = sorted({x["check_name"] for x in alarms if x["severity"] == "CRITICAL" and day_time(x["raised_at_utc"]) <= z and (x["closed_at_utc"] is None or day_time(x["closed_at_utc"]) >= a)})
+            hot = sorted({x["check_name"] for x in alarms if x["severity"] == "CRITICAL" and day_time(x.get("critical_at_utc") or x["raised_at_utc"]) <= z and (x["closed_at_utc"] is None or day_time(x["closed_at_utc"]) >= a)})
             if hot:
                 bad.append("critical alarm: " + ", ".join(hot))
         except (KeyError, ValueError):
             unknown.append("the alarms cannot be read")
     hands, dark = touched(records, before, a, z, new_week) if records is not None else ([], ["no evidence"])
-    return dict(day=row["date"], verdict=FAILS if bad else UNKNOWN if unknown else QUALIFIES, reasons=bad + unknown, changed=changed, halted=halted,
+    return dict(day=row["date"], verdict=FAILS if bad else UNKNOWN if unknown else QUALIFIES, reasons=bad + unknown, changed=changed, halted=halted, loss_limit=at_limit,
                 unattended=not hands and not dark, touched=hands + dark)
 
 
@@ -235,7 +269,7 @@ def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optio
     """All days since the start, in order. A trade that still needs review leaves the whole result open."""
     total = row = best = closed = 0
     for d in days:
-        if d["changed"] or d["halted"]:
+        if d["changed"] or d["halted"] or rule.daily_loss_restarts and d.get("loss_limit"):
             total = row = best = closed = 0
         if not d["halted"]:                       # what was closed on such a day belongs to the time before the stop
             closed += d["closed"]
@@ -278,10 +312,52 @@ def _rows(db: Path, sql: str) -> Optional[List[Dict[str, Any]]]:
         return None
 
 
+def _stops(data: Path) -> Optional[List[List[Optional[str]]]]:
+    """Every permanent stop in the loop's own record and, once it exists, in M14's. Only the operator's signature is an end. None = unreadable."""
+    from bot.paper_loop_d2 import risk_halt as H
+    out: List[List[Optional[str]]] = []
+    for name, store in (("paper_lifecycles.db", H.LOOP), ("signals.db", H.M14)):
+        f = data / name
+        try:
+            c = sqlite3.connect("file:%s?mode=ro" % str(f).replace("%", "%25").replace("?", "%3f").replace("#", "%23"), uri=True, timeout=10)
+            try:
+                if store is H.M14 and not c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (store.events,)).fetchone():
+                    continue
+                me = H.own_id(c, store)
+                out += H.stops(c, is_signed=lambda e, before: H.signed(e, before, me, store), store=store)
+            finally:
+                c.close()
+        except (sqlite3.Error, TypeError):
+            if store is H.LOOP or f.exists():
+                return None
+    return out
+
+
+def _alarms(f: Path) -> Optional[List[Dict[str, Any]]]:
+    """The alarms, each critical one with the time from which it was critical."""
+    alarms = _rows(f, "SELECT alarm_id, check_name, severity, raised_at_utc, closed_at_utc FROM monitor_alarms")
+    became = _rows(f, "SELECT alarm_id, MIN(at_utc) AS at_utc FROM monitor_events WHERE kind='ESCALATED' GROUP BY alarm_id")
+    if alarms is None or became is None:
+        return None
+    at = {e["alarm_id"]: e["at_utc"] for e in became}
+    return [dict(a, critical_at_utc=at.get(a["alarm_id"], a["raised_at_utc"])) for a in alarms]
+
+
+def _loss_limits(data: Path) -> List[Tuple[datetime, float]]:
+    """(since, signed daily loss limit). [] if there are none or they cannot be read: then a day with closed trades is not provable."""
+    out = []
+    for r in _rows(data / "signals.db", "SELECT changed_at_utc, after_json FROM risk_limit_changes ORDER BY n") or []:
+        try:
+            out.append((day_time(r["changed_at_utc"]), float(json.loads(r["after_json"])["ibkr.max_daily_loss"])))
+        except (ValueError, KeyError, TypeError):
+            return []
+    return out
+
+
 def completed(o: Mapping[str, Any], day: str) -> bool:
     """A trade that was opened and closed by the loop, with known prices, and ended on this New York date."""
     try:
-        return o["state"] == "CLOSED" and None not in (o["entry_fill_price"], o["exit_fill_price"]) and day_time(o["exit_filled_at_utc"]).astimezone(NY).date().isoformat() == day
+        return o["state"] == "CLOSED" and None not in (o["entry_fill_price"], o["exit_fill_price"], o.get("entry_filled_at_utc")) and day_time(o["exit_filled_at_utc"]).astimezone(NY).date().isoformat() == day
     except ValueError:
         return False
 
@@ -299,16 +375,20 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     start, (cal, _) = date.fromisoformat(reg["first_day"]), market_calendar.load()
     cycles = _rows(data / "paper_lifecycles.db", "SELECT cycle_key, state, outcome, reason FROM loop_cycles")
     orders = _rows(data / "paper_lifecycles.db", "SELECT * FROM loop_orders")
-    stops = _rows(data / "paper_lifecycles.db", "SELECT at_utc FROM loop_risk_events WHERE kind='HALT'")
-    alarms = _rows(data / "monitor_alarms.db", "SELECT check_name, severity, raised_at_utc, closed_at_utc FROM monitor_alarms")
+    stops, alarms, limits = _stops(data), _alarms(data / "monitor_alarms.db"), _loss_limits(data)
     ev = day_evidence.read(data / "day_evidence.db")
     rows, days, before = check_calendar(cal, start, now, cycles), [], None
+    sample = session(rows[0])[0] if rows else None                      # the counts cover trades entered from here on
     for k, r in enumerate(rows):
         week = lambda x: date.fromisoformat(x["date"]).isocalendar()[:2]                                       # noqa: E731
         days.append(judge_day(r, rule=rule, now=now, cycles=cycles, alarms=alarms, records=None if ev is None else ev[0], registered=reg["setup"], before=before,
-                              stops=None if stops is None else [s["at_utc"] for s in stops], new_week=k > 0 and week(rows[k - 1]) != week(r)))
-        days[-1]["closed"] = sum(completed(o, r["date"]) for o in orders or [])
+                              stops=stops, lost=None if orders is None else loss_limit(orders, limits, r), new_week=k > 0 and week(rows[k - 1]) != week(r)))
         before = session(r)[1]
+        if days[-1]["halted"]:
+            sample = before                                             # what was entered before the end of this day belongs to the time of the stop
+        elif days[-1]["changed"] or rule.daily_loss_restarts and days[-1]["loss_limit"]:
+            sample = session(r)[0]
+        days[-1]["closed"] = sum(completed(o, r["date"]) and day_time(o["entry_filled_at_utc"]) >= sample for o in orders or [])
     res = judge_run(days, rule, None if orders is None else sum(o["state"] == "NEEDS_REVIEW" for o in orders))
     first = session(dict(date=start.isoformat(), open=cal["open"], close=cal["close"]))[0]
     profit = evaluate(orders, Plan(), first, now)
@@ -318,6 +398,9 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     out.append("qualifying days: %d of %d; unattended days in a row: %d of %d; completed trades: %d of at least %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
                                                                                     res["closed"], rule.min_closed_trades,
                                                                                     "ALL TARGETS REACHED" if res["reached"] else "NOT YET" + (": " + res["note"] if res["note"] else "")))
+    if sample is not None:
+        out.append("these counts hold trades entered since %s; the complete history, also from before a stop, stays in the journal and in the profit question (%s trades closed)"
+                   % (sample.strftime("%Y-%m-%d %H:%M UTC"), "unknown" if orders is None else sum(o["state"] == "CLOSED" for o in orders)))
     out.append("profit question: %s" % (profit["text"] if profit["status"] in ("NOT YET", "UNKNOWN") else "ready to be answered once (day_rule answer)"))
     out.append("end of the evidence chain: %s" % (ev[1] or "empty" if ev else "UNKNOWN"))
     return dict(res, days=days, profit=profit, registration=reg["digest"]), out
