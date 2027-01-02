@@ -317,8 +317,15 @@ class IbkrLoopBroker:
                 out.append(v)
         return out
 
+    def _positions(self, ib: Any) -> List[Any]:
+        """A51-1: without the broker's complete list an empty one means nothing."""
+        from bot.ib_session import POSITIONS, missing
+        if POSITIONS in missing(ib):
+            raise BrokerUnavailable("the list of positions did not arrive completely")
+        return list(ib.positions(self.account) or [])
+
     def _contract_qty(self, ib: Any, con_id: str) -> float:
-        return sum(float(p.position) for p in ib.positions(self.account) or []
+        return sum(float(p.position) for p in self._positions(ib)
                    if getattr(p, "account", self.account) == self.account
                    and _str_id(getattr(p.contract, "conId", None)) == str(con_id))
 
@@ -358,7 +365,7 @@ class IbkrLoopBroker:
     def positions(self) -> List[PositionView]:
         def fn(ib):
             out = []
-            for p in ib.positions(self.account) or []:
+            for p in self._positions(ib):
                 if getattr(p, "account", self.account) != self.account or float(p.position) == 0:
                     continue
                 out.append(PositionView(symbol=str(p.contract.symbol), qty=float(p.position),

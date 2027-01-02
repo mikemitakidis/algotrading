@@ -37,6 +37,7 @@ from unittest import mock
 
 import _test_isolation  # noqa: E402
 _test_isolation.install()
+import _test_ib_start  # noqa: E402
 
 from bot.paper_loop_d2.broker_port import (  # noqa: E402
     AccountSnapshot, BracketRequest, BrokerUnavailable, FillView, OrderLookup, OrderView,
@@ -1417,9 +1418,10 @@ class FakeWorld:
                                                   position=qty, avgCost=100.0))
 
 
-class FakeIB:
+class FakeIB(_test_ib_start.Start):
     def __init__(self, w):
         self.w = w
+        _test_ib_start.opened(self)                      # the factories of these tests hand out a session that is open already
         self.client = SimpleNamespace(getReqId=self._req_id)
 
     def _req_id(self):

@@ -6,6 +6,17 @@ Base: #50 at `2b8b31a8b149c218b66dfc43532894518d70de72`. Nothing here has run on
 
 **State of 2 January 2027, after the [third review at `6b1880a`](https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6590252028).** Section 00 is new; where it differs from a later section, section 00 holds.
 
+## 000. Finding A51-1 (2 January 2027, evening): a fifth patch, `session.patch.txt`
+Found while reading the reader of the paper account line by line. **Not part of #56**, which stays as it is.
+
+`ib_insync` does not fail when a request of the start of a session gets no answer within the time limit. It writes a line into its log and goes on, and its lists hold what has arrived so far, perhaps nothing.
+- **M14** (`ibkr_paper_reader.py`, protected): if neither the positions nor the portfolio arrived, both lists are empty, "agree", and M14 records 0 positions and 0 USD as known. The limits for capital and number of positions then do not bind. Two accounts on one session have the same effect, because the library then asks for no portfolio at all.
+- **The order loop** (`ibkr_adapter.py`): one list is enough. An open trade looks sold; a symbol held by hand looks free.
+
+Now `bot/ib_session.py` keeps the library's own two requests and looks whether the broker has closed them. If not: M14 says unknown, the loop says unavailable. Nothing is asked a second time. Withdrawing a waiting purchase needs no positions and goes on. The loop's session also gets a time limit for every later question (30 seconds; before, only systemd ended it after 14 minutes).
+
+Proof, with the real library: `test_m21_session_start.py`. Whether a real gateway ever answers that late is not known; the stable check of two days will not show it either.
+
 ## 00. Corrections after the third review
 Every line has a test that failed at `6b1880a`: `test_m21_third_review.py` (class `TheFindings`) and `InsideTheThirdReview` in `test_m21_m14_drawdown_proposal.py`.
 

@@ -1,6 +1,6 @@
 # The change of protected files before paper trading, as one step
 
-**State: prepared, not made.** Every file named here is protected. The step needs (1) ChatGPT's acceptance of the four patches, (2) the owner's approval for protected files. It is made on the combined branch, before the merge, never on the server.
+**State: prepared, not made.** Every file named here is protected. The step needs (1) ChatGPT's acceptance of the five patches, (2) the owner's approval for protected files. It is made on the combined branch, before the merge, never on the server.
 
 ## Why
 Four patches waited, each tested on its own copy. Applied together on `13b462b70786728c53a01b796380f0f439283077`, 14 test modules turned red:
@@ -23,7 +23,7 @@ Four patches waited, each tested on its own copy. Applied together on `13b462b70
 ```bash
 # on the combined branch, clean checkout
 for p in docs/research/a50_protected_changes/engine.patch.txt docs/research/a50_protected_changes/m14_drawdown.patch.txt \
-         docs/research/a50_protected_changes/dashboard.patch.txt docs/research/m14_short_exposure/proposed_change.patch.txt; do git apply "$p" || break; done
+         docs/research/a50_protected_changes/session.patch.txt docs/research/a50_protected_changes/dashboard.patch.txt docs/research/m14_short_exposure/proposed_change.patch.txt; do git apply "$p" || break; done
 python3 -B -c 'import _protected_transition as T; assert T.state() == "after", T.state()'
 git add bot/risk_authority dashboard/app.py tools/ingest_exposure_state.py && git commit     # first commit: the files
 sed "s/@TRANSITION_COMMIT@/$(git rev-parse HEAD)/" docs/research/protected_transition/guards.patch.txt | git apply -
@@ -39,5 +39,5 @@ Then the complete suite, then the independent run of that commit.
 Every guard keeps its old starting point and its full list. Nothing is taken out of a list. A file is excused only if it was exactly as recorded before **and** is exactly as recorded now. One more line in any of the thirteen files is refused (tested for each).
 
 ## Not covered
-- Whether the four patches are right: that is the review of #56 and #55.
+- Whether the patches are right: that is the review of #56, of #55 and, for `session.patch.txt` (A51-1, the fifth, added here), of this pull request.
 - The five guards' lists are not made longer. That would be a change of the guards themselves; I propose it for after the start.

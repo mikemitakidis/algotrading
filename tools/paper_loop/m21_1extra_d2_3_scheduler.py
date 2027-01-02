@@ -244,8 +244,11 @@ def _ibkr_parts(args, journal=None):
         # dedicated client id for the loop; orders carry orderRef, so ownership
         # does not depend on the client id that placed them
         from ib_insync import IB
+        from bot.ib_session import StartWatch
         ib = IB()
+        StartWatch(ib)
         ib.connect(host, port, clientId=int(cid) + 7, readonly=False, timeout=15)
+        ib.RequestTimeout = 30          # otherwise a question without an answer waits until systemd ends the run. Not before: it would also limit connect
         return ib
 
     broker = IbkrLoopBroker(ib_factory=ib_factory)
