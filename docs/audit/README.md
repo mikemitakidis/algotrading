@@ -2,14 +2,14 @@
 
 **State:** 2 January 2027. `main` is `963bb893c81c2482a08d78a11b1aafe98f542b51`. 20 open drafts, nothing merged. Requested by the owner on 31 December.
 
-**Result: the audit is not complete.** The open pull requests hold 233 different file versions (a file that several of them change counts once per version).
+**Result: the audit is not complete.** The open pull requests hold 240 different file versions (a file that several of them change counts once per version).
 
 | | All files | Code, scripts and settings (no tests, no documents) |
 |---|---|---|
 | **A** read completely, unchanged since | 8 | 7 |
 | **B** looked at in part, unchanged since | 50 | 39 |
-| **C** looked at earlier, **changed since** (or only its checksum) | 41 | 22 |
-| **D** **not named in any review** | 134 | 48 |
+| **C** looked at earlier, **changed since** (or only its checksum) | 42 | 23 |
+| **D** **not named in any review** | 140 | 51 |
 
 **B is no complete reading either.** `bot/risk_authority/engine.py`, which decides about every order, is only B in its final form.
 
@@ -40,7 +40,7 @@ A file counts as looked at only if a review **names or describes it**. Reviews t
 | [#53](PR_53.md) | `2088bc723b062fe1b33d2ab791394db860673117` | 8 | 1 | 2 | 2 | 3 | **no** | failed, 6 of 136 modules; older commit | 136 modules, 0 failed |
 | [#54](PR_54.md) | `98890069715349a9c8e1fda00fb1d8708d8932ea` | 13 | 2 | 3 | 5 | 3 | yes, see page | not in the run | 146 modules, 0 failed |
 | [#55](PR_55.md) | `25184b3d0a77783457b9626d2dd0a5987a02fdca` | 8 | 0 | 3 | 0 | 5 | yes, see page | not in the run | 137 modules, 0 failed |
-| [#56](PR_56.md) | `6b1880a88f5229ac372d619ec3bb4e50f461519d` | 50 | 0 | 4 | 19 | 27 | **no** | not in the run | 155 modules, 0 failed |
+| [#56](PR_56.md) | `3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67` | 57 | 0 | 4 | 20 | 33 | **no** | not in the run | 157 modules, 0 failed |
 
 Each page lists every file with its number, the reviews, the tests that use it and the independent result. The same data for machines: `register.json`.
 
@@ -142,6 +142,13 @@ ChatGPT read them **in part** on 31 December ([review](https://github.com/mikemi
 | `tools/paper_loop/context_audit.py, loop_journal_setup.py` | all (2 January) | nothing found |
 | `docs/runbooks/a2/: a2_containment.sh, a2_precheck.sh, a2_deploy.sh, a2_rollback_code.sh, a2_alpaca_keys.sh, a2_dashboard_password.sh` | all (2 January) | nothing found that stops Gate A-2. The approval is an address here too; it records the approval and does not prove it (compare A50-13) |
 | `infra/systemd/algo-paper-*.service and .timer: all six` | all (2 January) | nothing found |
+| `docs/runbooks/paper/paper_gateway_evidence.py` | 1-265 of 265 (2 January) | nothing found |
+| `docs/runbooks/paper/paper_p0_timezone.py` | 1-474 of 474 (2 January) | nothing found |
+| `research/dataqa/acquisition.py` | 1-127 of 127 (2 January) | nothing found |
+| `research/integrity/paper_question.py` | 1-26 of 26 (2 January) | nothing found |
+| `tools/operations/us_market_calendar_2027.json` | all (2 January) | nothing found |
+| `infra/systemd/algo-paper-daily.service and .timer` | all (2 January) | nothing found |
+| `bot/paper_loop_d2/scheduler.py, risk_halt.py, stop_witness.py, limits.py, tools/operations/day_rule.py` | all, again, in the version of #56 at `3443a81` (2 January) | R56-9 to R56-11, R56c-1; after that only the changes were read |
 | `bot/risk_authority/ingest_exposure.py, ingest_ibkr_exposure.py, exposure_reading.py, tools/ingest_exposure_state.py` | all | A50-2 in detail: no reader for the account's value, the highest value is kept per day only, an unknown drawdown is stored as 0 |
 
 Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`. A50-8 and A50-9: the tests named `Today` in `test_m21_a50_protected_proposals.py` of #56. R56-1 to R56-8, A50-10, R56b-1 to R56b-5 and A50-12: the commits of #56 that contain only failing tests (`9e152c6`, `c1d68f2`, `e4047ee`, `d3b7fcf`).
@@ -153,37 +160,41 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [_protected_baselines.py](https://github.com/mikemitakidis/algotrading/blob/dc39c2e6598af141dd034b415644dd0305c5fc03/_protected_baselines.py) | #36 | +12 −0 | D |
 | [_protected_baselines.py](https://github.com/mikemitakidis/algotrading/blob/f09543b7d2d0c32539db7e933b12799cb7f2e7cf/_protected_baselines.py) | #38 | +21 −9 | D |
 | [_protected_baselines.py](https://github.com/mikemitakidis/algotrading/blob/5f23352e7bd3fffc6747acc3b630b4f581d8b5b5/_protected_baselines.py) | #40 | +10 −3 | D |
-| [bot/paper_loop_d2/risk_halt.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/risk_halt.py) | #56 | +203 −0 | C |
+| [bot/paper_loop_d2/risk_halt.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/risk_halt.py) | #56 | +214 −0 | C |
 | [bot/risk_authority/engine.py](https://github.com/mikemitakidis/algotrading/blob/dc39c2e6598af141dd034b415644dd0305c5fc03/bot/risk_authority/engine.py) | #36 | +115 −8 | D |
 | [bot/risk_authority/engine.py](https://github.com/mikemitakidis/algotrading/blob/f09543b7d2d0c32539db7e933b12799cb7f2e7cf/bot/risk_authority/engine.py) | #38 | +71 −1 | D |
 
-**2. Order loop, journal, start and stop** (11)
+**2. Order loop, journal, start and stop** (15)
 
 | File | In | Lines | State |
 |---|---|---|---|
-| [bot/paper_loop_d2/broker_port.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/broker_port.py) | #56 | +12 −2 | D |
-| [bot/paper_loop_d2/ibkr_adapter.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/ibkr_adapter.py) | #56 | +124 −8 | C |
-| [bot/paper_loop_d2/journal.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/journal.py) | #56 | +65 −7 | C |
-| [bot/paper_loop_d2/lock.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/lock.py) | #56 | +38 −4 | D |
-| [bot/paper_loop_d2/scheduler.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/scheduler.py) | #56 | +194 −33 | C |
-| [bot/paper_loop_d2/sim_broker.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/sim_broker.py) | #56 | +58 −11 | D |
-| [bot/paper_loop_d2/stop_witness.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/paper_loop_d2/stop_witness.py) | #56 | +126 −0 | D |
-| [tools/paper_loop/check_limits.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/tools/paper_loop/check_limits.py) | #56 | +50 −0 | C |
-| [tools/paper_loop/loop_journal_setup.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/tools/paper_loop/loop_journal_setup.py) | #56 | +2 −1 | D |
+| [bot/paper_loop_d2/broker_port.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/broker_port.py) | #56 | +12 −2 | D |
+| [bot/paper_loop_d2/central_risk.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/central_risk.py) | #56 | +69 −0 | D |
+| [bot/paper_loop_d2/ibkr_adapter.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/ibkr_adapter.py) | #56 | +129 −9 | C |
+| [bot/paper_loop_d2/journal.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/journal.py) | #56 | +67 −7 | C |
+| [bot/paper_loop_d2/limits.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/limits.py) | #56 | +102 −0 | C |
+| [bot/paper_loop_d2/lock.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/lock.py) | #56 | +38 −4 | D |
+| [bot/paper_loop_d2/scheduler.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/scheduler.py) | #56 | +306 −43 | C |
+| [bot/paper_loop_d2/sim_broker.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/sim_broker.py) | #56 | +58 −11 | D |
+| [bot/paper_loop_d2/stop_witness.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/paper_loop_d2/stop_witness.py) | #56 | +155 −0 | D |
+| [tools/paper_loop/check_limits.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/check_limits.py) | #56 | +50 −0 | C |
+| [tools/paper_loop/loop_journal_setup.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/loop_journal_setup.py) | #56 | +2 −1 | D |
 | [tools/paper_loop/m21_1extra_d2_3_scheduler.py](https://github.com/mikemitakidis/algotrading/blob/f09543b7d2d0c32539db7e933b12799cb7f2e7cf/tools/paper_loop/m21_1extra_d2_3_scheduler.py) | #38 | +9 −2 | D |
-| [tools/paper_loop/permanent_stop.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/tools/paper_loop/permanent_stop.py) | #56 | +151 −0 | C |
+| [tools/paper_loop/m21_1extra_d2_3_scheduler.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/m21_1extra_d2_3_scheduler.py) | #56 | +5 −3 | D |
+| [tools/paper_loop/paper_live_isolation.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/paper_live_isolation.py) | #56 | +6 −7 | D |
+| [tools/paper_loop/permanent_stop.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/permanent_stop.py) | #56 | +205 −0 | C |
 
-**3. Monitoring and services** (28)
+**3. Monitoring and services** (29)
 
 | File | In | Lines | State |
 |---|---|---|---|
-| [bot/monitoring/broker_orders.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/monitoring/broker_orders.py) | #56 | +1 −1 | D |
+| [bot/monitoring/broker_orders.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/monitoring/broker_orders.py) | #56 | +1 −1 | D |
 | [bot/monitoring/checks.py](https://github.com/mikemitakidis/algotrading/blob/a8a53fe3887313543e88b6654d04db3899f40c84/bot/monitoring/checks.py) | #42 | +2 −1 | D |
-| [bot/monitoring/checks.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/monitoring/checks.py) | #56 | +4 −0 | D |
+| [bot/monitoring/checks.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/monitoring/checks.py) | #56 | +12 −3 | D |
 | [bot/monitoring/data_states.py](https://github.com/mikemitakidis/algotrading/blob/a8a53fe3887313543e88b6654d04db3899f40c84/bot/monitoring/data_states.py) | #42 | +62 −0 | D |
 | [bot/monitoring/probe.py](https://github.com/mikemitakidis/algotrading/blob/b3207fdc9fadd38bcb94aa64d9751b34a23e98cb/bot/monitoring/probe.py) | #39 | +1 −1 | D |
 | [bot/monitoring/risk_data.py](https://github.com/mikemitakidis/algotrading/blob/b3207fdc9fadd38bcb94aa64d9751b34a23e98cb/bot/monitoring/risk_data.py) | #39 | +55 −0 | D |
-| [bot/monitoring/risk_data.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/bot/monitoring/risk_data.py) | #56 | +53 −4 | C |
+| [bot/monitoring/risk_data.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/bot/monitoring/risk_data.py) | #56 | +35 −5 | C |
 | [infra/logrotate/algo-paper](https://github.com/mikemitakidis/algotrading/blob/2e7212df1e1b3c185bd95167bf641a93bee6a661/infra/logrotate/algo-paper) | #47 | +21 −0 | D |
 | [infra/systemd/algo-paper-daily.service](https://github.com/mikemitakidis/algotrading/blob/2e7212df1e1b3c185bd95167bf641a93bee6a661/infra/systemd/algo-paper-daily.service) | #47 | +23 −0 | D |
 | [infra/systemd/algo-paper-daily.timer](https://github.com/mikemitakidis/algotrading/blob/2e7212df1e1b3c185bd95167bf641a93bee6a661/infra/systemd/algo-paper-daily.timer) | #47 | +13 −0 | D |
@@ -193,17 +204,18 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [infra/systemd/algo-paper-monitor.service](https://github.com/mikemitakidis/algotrading/blob/a8a53fe3887313543e88b6654d04db3899f40c84/infra/systemd/algo-paper-monitor.service) | #42 | +5 −4 | D |
 | [infra/systemd/algo-paper-monitor.service](https://github.com/mikemitakidis/algotrading/blob/2e7212df1e1b3c185bd95167bf641a93bee6a661/infra/systemd/algo-paper-monitor.service) | #47 | +1 −1 | D |
 | [infra/systemd/algo-paper-monitor.service](https://github.com/mikemitakidis/algotrading/blob/6e5e3baebc46abd2df4d6e0966a466a14c059724/infra/systemd/algo-paper-monitor.service) | #49 | +5 −2 | D |
-| [infra/systemd/algo-paper-monitor.service](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/infra/systemd/algo-paper-monitor.service) | #56 | +1 −1 | D |
+| [infra/systemd/algo-paper-monitor.service](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/infra/systemd/algo-paper-monitor.service) | #56 | +1 −1 | D |
 | [infra/systemd/algo-paper-monitor.timer](https://github.com/mikemitakidis/algotrading/blob/b3207fdc9fadd38bcb94aa64d9751b34a23e98cb/infra/systemd/algo-paper-monitor.timer) | #39 | +12 −0 | D |
 | [infra/systemd/install_paper_units.sh](https://github.com/mikemitakidis/algotrading/blob/b3207fdc9fadd38bcb94aa64d9751b34a23e98cb/infra/systemd/install_paper_units.sh) | #39 | +204 −0 | C |
 | [tools/monitoring/__init__.py](https://github.com/mikemitakidis/algotrading/blob/b3207fdc9fadd38bcb94aa64d9751b34a23e98cb/tools/monitoring/__init__.py) | #39 | +0 −0 | D |
 | [tools/monitoring/run_checks.py](https://github.com/mikemitakidis/algotrading/blob/b3207fdc9fadd38bcb94aa64d9751b34a23e98cb/tools/monitoring/run_checks.py) | #39 | +188 −0 | C |
 | [tools/monitoring/run_checks.py](https://github.com/mikemitakidis/algotrading/blob/2e7212df1e1b3c185bd95167bf641a93bee6a661/tools/monitoring/run_checks.py) | #47 | +28 −3 | C |
-| [tools/monitoring/run_checks.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/tools/monitoring/run_checks.py) | #56 | +14 −4 | C |
+| [tools/monitoring/run_checks.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/monitoring/run_checks.py) | #56 | +14 −4 | C |
 | [tools/operations/__init__.py](https://github.com/mikemitakidis/algotrading/blob/2e7212df1e1b3c185bd95167bf641a93bee6a661/tools/operations/__init__.py) | #47 | +1 −0 | D |
-| [tools/operations/backup.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/tools/operations/backup.py) | #56 | +29 −4 | D |
+| [tools/operations/backup.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/operations/backup.py) | #56 | +29 −4 | D |
 | [tools/operations/daily.py](https://github.com/mikemitakidis/algotrading/blob/6e5e3baebc46abd2df4d6e0966a466a14c059724/tools/operations/daily.py) | #49 | +17 −0 | C |
-| [tools/operations/day_rule.py](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/tools/operations/day_rule.py) | #56 | +124 −19 | C |
+| [tools/operations/day_evidence.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/operations/day_evidence.py) | #56 | +2 −1 | D |
+| [tools/operations/day_rule.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/operations/day_rule.py) | #56 | +189 −19 | C |
 | [tools/signal_scoring/evidence.py](https://github.com/mikemitakidis/algotrading/blob/a8a53fe3887313543e88b6654d04db3899f40c84/tools/signal_scoring/evidence.py) | #42 | +21 −0 | D |
 
 **4. Scripts for the server** (8)
@@ -219,15 +231,14 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [docs/runbooks/paper/paper_p0_readonly.sh](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/paper/paper_p0_readonly.sh) | #34 | +331 −0 | C |
 | [docs/runbooks/paper/paper_p0_timezone.py](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/paper/paper_p0_timezone.py) | #34 | +474 −0 | D |
 
-**5. Not connected: scanner gate, research, data** (14)
+**5. Not connected: scanner gate, research, data** (13)
 
 | File | In | Lines | State |
 |---|---|---|---|
 | [bot/scanner_risk/__init__.py](https://github.com/mikemitakidis/algotrading/blob/98890069715349a9c8e1fda00fb1d8708d8932ea/bot/scanner_risk/__init__.py) | #54 | +5 −0 | D |
 | [bot/scanner_risk/permits.py](https://github.com/mikemitakidis/algotrading/blob/98890069715349a9c8e1fda00fb1d8708d8932ea/bot/scanner_risk/permits.py) | #54 | +264 −0 | C |
-| [docs/research/a50_protected_changes/dashboard.patch.txt](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/docs/research/a50_protected_changes/dashboard.patch.txt) | #56 | +981 −0 | C |
-| [docs/research/a50_protected_changes/engine.patch.txt](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/docs/research/a50_protected_changes/engine.patch.txt) | #56 | +121 −0 | C |
-| [docs/research/a50_protected_changes/m14_drawdown.patch.txt](https://github.com/mikemitakidis/algotrading/blob/6b1880a88f5229ac372d619ec3bb4e50f461519d/docs/research/a50_protected_changes/m14_drawdown.patch.txt) | #56 | +578 −0 | D |
+| [docs/research/a50_protected_changes/dashboard.patch.txt](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/docs/research/a50_protected_changes/dashboard.patch.txt) | #56 | +982 −0 | C |
+| [docs/research/a50_protected_changes/m14_drawdown.patch.txt](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/docs/research/a50_protected_changes/m14_drawdown.patch.txt) | #56 | +699 −0 | C |
 | [docs/research/m14_short_exposure/proposed_change.patch.txt](https://github.com/mikemitakidis/algotrading/blob/25184b3d0a77783457b9626d2dd0a5987a02fdca/docs/research/m14_short_exposure/proposed_change.patch.txt) | #55 | +36 −0 | D |
 | [research/dataqa/acquisition.py](https://github.com/mikemitakidis/algotrading/blob/31ebed8b1603ef3127546afc901b88047dd73d62/research/dataqa/acquisition.py) | #46 | +127 −0 | D |
 | [research/dataqa/membership.py](https://github.com/mikemitakidis/algotrading/blob/b987e7cecf643d9f066dee3f7defdc00baeb0858/research/dataqa/membership.py) | #51 | +191 −0 | C |
@@ -238,7 +249,7 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [research/portfolio/exposure.py](https://github.com/mikemitakidis/algotrading/blob/2088bc723b062fe1b33d2ab791394db860673117/research/portfolio/exposure.py) | #53 | +263 −0 | C |
 | [tools/historical_data/__init__.py](https://github.com/mikemitakidis/algotrading/blob/31ebed8b1603ef3127546afc901b88047dd73d62/tools/historical_data/__init__.py) | #46 | +1 −0 | D |
 
-**6. Tests:** 85, see the pages.
+**6. Tests:** 88, see the pages.
 
 **7. Documents:** 23, see the pages.
 
@@ -267,17 +278,20 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | R56-7 | #56 | the limits could be set without the operator's signature and had no ceiling; they also apply to live | red `9e152c6`, fix `b436b94`; `limits.py`, `set_limits.py`, `check_limits.py` | corrected, reviewed at `20d83d8`: then the whole life of an approval tested; the signature is checked by the loop, not by M14. **Last version not reviewed yet** |
 | R56-8 | #56 | a day with a drawdown stop counted as a good day | red `9e152c6`, fix `b436b94`; `day_rule.py` | corrected, reviewed at `20d83d8`: day of the stop confirmed by the review; then R56b-3. **Last version not reviewed yet** |
 | A50-10 | #50 | `bot/monitoring/alarms.py` `evaluate`: an alarm raised as a warning keeps that severity when it becomes critical (disk below 2 GiB, no backup for 50 hours). No new message, no latch, and the day rule does not see it | #56: red `c1d68f2`, fix `3bb5d9c` | corrected; confirmed by the reviewer's own offline check at `20d83d8`. Also on main, where it is **open** |
-| R56b-1 | #56 | a purchase that waited at the broker when trading stopped for good stayed there and could still be filled, also in part | red `e4047ee`, fix `d912555` (`scheduler.py` `_withdraw`, `ibkr_adapter.py` `withdraw_entry`) | corrected offline, **not reviewed yet**. The gateway's treatment of the exits after a part fill is not measured |
-| R56b-2 | #56 | a restored or older journal traded again | red `e4047ee`, fix `d912555` (`stop_witness.py`, `backup.py restore`, runbook) | corrected, **not reviewed yet**. Not visible: the whole server put back |
-| R56b-3 | #56 | status and days: the monitor asked the last scan and called nothing OK; an alarm counted from its warning; days during a stop could count; the page showed unknown as 0 and OK | red `e4047ee`, fix `d912555`; page: `dashboard.patch.txt` | corrected, **not reviewed yet**; the page is a proposal only |
-| R56b-4 | #56 | a loss equal to the daily limit still allowed trades, and the day counted | red `e4047ee`, fix `d912555`; M14: `engine.patch.txt` | day rule corrected, M14 proposal only, **not reviewed yet**. Whether such a day sets the 20 back to zero: **open**, the operator decides |
-| R56b-5 | #56 | M14 needs its own working drawdown protection before paper trading | red `e4047ee`, proposal `f8898ff`, last version at the head (`m14_drawdown.patch.txt`, nine protected files, one of them new) | **proposal only**, **not reviewed yet** |
-| A50-11 | #50 | `scheduler.py`: a purchase filled in two steps was read only from its last step. Its closing looked larger than the purchase, late fees were never settled. Impossible with one share | #56: fix `d912555`, test in `test_m21_second_review.py` | corrected, **not reviewed yet**. Also on main |
-| A50-12 | #50 | `bot/paper_loop_d2/lock.py`: two starters that both find a leftover lock can both hold it; a leftover lock whose process number belongs to another program now blocks the loop for good | #56: red `d3b7fcf`, fix `86c5269` | corrected, **not reviewed yet**. Also on main |
-| A50-13 | #50 | `tools/paper_loop/paper_live_isolation.py`: `restrict-routing` and above all `restore-routing`, which can bring back a route to live, accept the address of a GitHub comment as approval. An address proves nothing. Comes from #45 | none yet | **open**. Do not use `restore-routing`. Needs the operator's signature like the other tools |
+| R56b-2 | #56 | a restored or older journal traded again | red `e4047ee`, fix `d912555` (`stop_witness.py`, `backup.py restore`, runbook) | normal cases confirmed by the reviewer's tests at `6b1880a`. The whole server put back: since `3443a81` visible with a checkpoint kept on another computer, **not reviewed yet** |
+| R56b-3 | #56 | status and days: the monitor asked the last scan and called nothing OK; an alarm counted from its warning; days during a stop could count; the page showed unknown as 0 and OK | red `e4047ee`, fix `d912555`; page: `dashboard.patch.txt` | direction confirmed at `6b1880a`; **last version not reviewed yet**; the page is a proposal only |
+| R56b-5 | #56 | M14 needs its own working drawdown protection before paper trading | red `e4047ee`, proposal `f8898ff`, last version at the head (`m14_drawdown.patch.txt`, nine protected files, one of them new) | **proposal only.** Design agreed at `6b1880a`, not the exact patch; then R56-9 to R56-11. **Last version (eleven files) not reviewed yet** |
+| R56-9 | #56 | a waiting purchase stayed at the broker when the risk was no longer known, and M14's stop was heard only when a candidate came | red `bc37ed4`, fix `3443a81`, `6886518` (`scheduler.py` `_no_longer`, `_central`; `central_risk.py`) | corrected, **not reviewed yet** |
+| R56-10 | #56 | a day on which the loss limit was reached counted as good if a later gain brought the sum back; M14 has no memory of it either | red `bc37ed4`, fix `3443a81` (`day_rule.py` `loss_limit`, `_account_loss`); M14: `m14_drawdown.patch.txt` | day rule corrected, M14 **proposal only**, **not reviewed yet** |
+| R56-11 | #56 | an account worth zero or less was called unknown instead of a permanent stop, in the loop and in the proposal for M14 | red `bc37ed4`, fix `3443a81`; M14: `m14_drawdown.patch.txt` | loop corrected, M14 **proposal only**, **not reviewed yet** |
+| R56c-1 | #56 | point of the same review: the exits of an open trade were assumed, not checked | fix `3443a81` (`scheduler.py` `_check_exits`) | corrected, **not reviewed yet**. In normal operation missing exits raise the alarm and stop new trades, a person decides; the list of the real gateway is not measured |
+| R56c-2 | #56 | point of the same review: M14 does not check that the operator signed the five limits | proposal `m14_drawdown.patch.txt`, gate `limits_approved`, both IBKR scopes | **proposal only**, protected, **not reviewed yet**. eToro has no such signature and must stay disabled |
+| R56c-3 | #56 | two different values of the same account in one answer of the gateway: the loop took the first | fix `3443a81` (`ibkr_adapter.py`) | corrected, **not reviewed yet** |
+| R56c-4 | #56 | the proposed page showed 0.00% as the drawdown while trading was stopped for good | proposal `m14_drawdown.patch.txt` | **proposal only**, **not reviewed yet** |
+| A50-13 | #50 | `tools/paper_loop/paper_live_isolation.py`: `restrict-routing` and above all `restore-routing`, which can bring back a route to live, accept the address of a GitHub comment as approval. An address proves nothing. Comes from #45 | #56: `restore-routing` switched off, fix `3443a81` | **switched off in #56, not reviewed yet.** Open on main and in #45. The review asks that it stays off until its approval has been reviewed on its own |
 | A00-1 | main | `bot/heartbeat.py`: a late write can replace a newer one; `test_m15_2_health` can fail by chance | none | **open on main**: protected file, needs the owner's approval |
 
-All 64 findings are on the pages.
+All 71 findings are on the pages.
 
 ## The independent run of 30 December
 
