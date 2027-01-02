@@ -64,7 +64,7 @@ def version(after):
     try:
         for f in FILES:
             (tmp / f).parent.mkdir(parents=True, exist_ok=True)
-            (tmp / f).write_bytes(T.content(f, after))
+            (tmp / f).write_bytes(T.content(f, after, alone=T.PATCHES[-1:]))
         return load(tmp)
     finally:
         shutil.rmtree(tmp)
