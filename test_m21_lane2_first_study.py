@@ -85,7 +85,7 @@ class World:
                         second=None if drop_second else M.Feed("two", self.start, self.end, ch("two")), accept_blind_days=9999 if drop_second else 0)
 
     def prepare(self, raw=None, **kw):
-        d = dict(actions_until=self.end, membership=kw.pop("membership", None) or self.membership(), cal=CAL, start=self.start, end=self.end, origin="synthetic", provider="invented")
+        d = dict(actions_until=self.end, membership=kw.pop("membership") if "membership" in kw else self.membership(), cal=CAL, start=self.start, end=self.end, origin="synthetic", provider="invented")
         return P.prepare(self.raw() if raw is None else raw, self.actions, **dict(d, **kw))
 
 
@@ -292,7 +292,8 @@ class TheRefusals(unittest.TestCase):
         w = World()
         p = self.refused(w, membership=w.membership(drop_second=True))
         self.assertIn("would not be seen", p.why[0])
-        self.assertRaises(ValueError, w.prepare, membership=w.membership().periods)
+        for table in (w.membership().periods, None):
+            self.assertRaisesRegex(ValueError, "a proven membership", w.prepare, membership=table)
         self.assertIn("does not cover the whole window", self.refused(w, start=date(2018, 1, 1)).why[0])
 
     def test_an_index_that_nobody_ever_left(self):
