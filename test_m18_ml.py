@@ -10500,6 +10500,7 @@ class G10_Hygiene(unittest.TestCase):
             # M20.A: paper-trading firewall contracts proof tests.
             "test_m20_paper.py",
             "test_m21_1_e2_context_audit.py",
+            "test_m23_d02_drift.py",
             # M20.UA: universe registry proof tests.
             "test_m20_universe.py",
             # M20.B: paper routing decision proof tests.
