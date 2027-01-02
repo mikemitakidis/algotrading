@@ -10690,9 +10690,11 @@ class G10_Hygiene(unittest.TestCase):
             "bot/scanner_risk/gate.py",
             "bot/scanner_risk/governor_store.py",
             "bot/scanner_risk/operator_approval.py",
+            "bot/scanner_risk/ownership.py",
             "bot/scanner_risk/permits.py",
             "bot/scanner_risk/session_proof.py",
             "test_m22_c01_scanner_risk_gate.py",
+            "test_m22_c04_ownership.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",
