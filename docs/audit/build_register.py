@@ -193,7 +193,7 @@ def readme(reg):
     code = [k for k in best if not k[0].startswith("test_") and not k[0].endswith(".md")]
     c, cc = Counter(best.values()), Counter(best[k] for k in code)
     seen_head = [r["pr"] for r in reg if any(x[0] == r["pr"] and git("rev-parse", x[1]).decode().strip() == r["head"] for x in R.REVIEWS)]
-    L = ["# Audit register of all open pull requests", "", "**State:** 1 January 2027. `main` is `963bb893c81c2482a08d78a11b1aafe98f542b51`. %d open drafts, nothing merged. Requested by the owner on 31 December." % len(reg), "",
+    L = ["# Audit register of all open pull requests", "", "**State:** 2 January 2027. `main` is `963bb893c81c2482a08d78a11b1aafe98f542b51`. %d open drafts, nothing merged. Requested by the owner on 31 December." % len(reg), "",
          "**Result: the audit is not complete.** The open pull requests hold %d different file versions (a file that several of them change counts once per version)." % len(best), "",
          "| | All files | Code, scripts and settings (no tests, no documents) |", "|---|---|---|"]
     L += ["| **%s** %s | %d | %d |" % (k, STATE[k], c[k], cc[k]) for k in "ABCD"]
@@ -223,9 +223,9 @@ def readme(reg):
     L += ["| `%s` | %s | %s | %s |" % (p, *read[p]) for p in R.TEN]
     more = R.AUTHOR_READ_MORE
     assert more[0] == by[50]["head"], "the reading is for another commit"
-    L += ["", "**Further files, read line by line by the author** at the same commit (1 January). Not independent either.", "", "| File | Lines read | Result |", "|---|---|---|"]
+    L += ["", "**Further files, read line by line by the author** at the same commit (1 and 2 January). Not independent either.", "", "| File | Lines read | Result |", "|---|---|---|"]
     L += ["| `%s` | %s | %s |" % (p, *v) for p, v in more[1].items()]
-    L += ["", "Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`. A50-8 and A50-9: the tests named `Today` in `test_m21_a50_protected_proposals.py` of #56. R56-1 to R56-8 and A50-10: the two commits of #56 that contain only failing tests.", ""]
+    L += ["", "Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`. A50-8 and A50-9: the tests named `Today` in `test_m21_a50_protected_proposals.py` of #56. R56-1 to R56-8, A50-10, R56b-1 to R56b-5 and A50-12: the commits of #56 that contain only failing tests (`9e152c6`, `c1d68f2`, `e4047ee`, `d3b7fcf`).", ""]
     for g, _ in R.ORDER:
         todo = sorted((k for k in best if best[k] in "CD" and group(k[0]) == g), key=lambda k: k[0])
         if g.startswith(("6", "7")):
