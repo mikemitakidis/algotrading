@@ -490,5 +490,48 @@ class O9_Boundary(unittest.TestCase):
                 self.assertNotIn("research.optimiser", p.read_text(encoding="utf-8", errors="ignore"), str(p))
 
 
+class O12_WhatTheDriverTakesForGranted(unittest.TestCase):
+    """Found on 2 January 2027 while joining lane 2 (FS-1, FS-2)."""
+
+    def test_the_last_test_buys_only_members(self):
+        """FS-2: the one-shot test on the sealed history forgot who was in the index. Here nobody is, from the seal on."""
+        _, bars = C.market(5004, n_symbols=30, n_sessions=750, template="mean_reversion", strength=0.5)
+        n = len(W.timeline_of(bars))
+        cut = int(n * 0.8)
+        full = {s: np.arange(len(b)) < cut for s, b in bars.items()}
+        r = W.run(bars, W.WFConfig(templates=MR), ledger=Ledger(), data_seed=5004, membership=full)["templates"]["mean_reversion"]
+        self.assertEqual(r["verdict"], "PASS")                                                # the years before are as they were
+        self.assertEqual((r["holdout"]["trades"], r["holdout"]["status"]), (0, "INCONCLUSIVE"))
+        r = W.run(bars, W.WFConfig(templates=MR), ledger=Ledger(), data_seed=5004, membership={s: np.ones(len(b), bool) for s, b in bars.items()})["templates"]["mean_reversion"]
+        self.assertGreater(r["holdout"]["trades"], 5)
+
+    def test_membership_must_fit_the_bars(self):
+        bars, cfg = small(), W.WFConfig(templates=MR)
+        good = {s: np.ones(len(b), bool) for s, b in bars.items()}
+        a = sorted(bars)[0]
+        for bad in ({k: v for k, v in good.items() if k != a}, dict(good, **{a: good[a][:-1]}), {}):
+            with mock.patch.object(W, "run_template", side_effect=AssertionError("must not run")):
+                self.assertRaisesRegex(ValueError, "membership", W.run, bars, cfg, ledger=Ledger(), data_seed=1, membership=bad)
+
+    def test_a_missing_list_of_actions_is_not_an_empty_one(self):
+        """FS-1: a company without a list counted as "proven: no split, no dividend"."""
+        from datetime import date
+        from research.economics.model import CorporateActions, SplitEvent
+        bars, g = small(), seed_genome("mean_reversion")
+        tl = W.timeline_of(bars)
+        sub, mask = W._slice(bars, tl, W.Window(0, len(tl) - 1))
+        res = E.run_genome(g, sub, E.EngineConfig(fee_bps=0, slippage_bps=0), mask)
+        a = res.trades[0].symbol
+        seen = lambda actions: {s: {"corporate_actions_unverified" in te.flags for t, te in W.reprice(res, sub, g, EconomicsModel(), actions=actions) if t.symbol == s} for s in {t.symbol for t in res.trades}}      # noqa: E731
+        self.assertEqual(set().union(*seen(None).values()), {False})                          # an invented market has none
+        some = {s: CorporateActions(True) for s in bars if s != a}
+        self.assertEqual({s: v for s, v in seen(some).items() if True in v}, {a: {True}})
+        self.assertEqual(set().union(*seen(dict(some, **{a: CorporateActions(True, (SplitEvent(date(2030, 1, 1), 2.0),))})).values()), {False})
+        real = {s: b.assign(bar_open_ts=pd.to_datetime(b["ts_utc"], utc=True) - pd.Timedelta(hours=6)) for s, b in bars.items()}
+        for bad in (None, some):
+            with mock.patch.object(W, "run_template", side_effect=AssertionError("must not run")):
+                self.assertRaisesRegex(ValueError, "actions", W.run, real, W.WFConfig(templates=MR), ledger=Ledger(), data_seed=1, origin="real", actions=bad)
+
+
 if __name__ == "__main__":
     unittest.main()
