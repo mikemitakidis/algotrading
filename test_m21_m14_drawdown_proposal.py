@@ -25,26 +25,24 @@ from unittest import mock
 
 import _test_isolation  # noqa: E402
 _test_isolation.install()
+import _protected_transition as T  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
 DOCS = REPO / "docs/research/a50_protected_changes"
-ORDER = ("engine", "m14_drawdown", "dashboard")             # the second one is written on top of the first
 IN_TREE = os.environ.get("M14_PROPOSAL_TREE") == str(REPO)
 UTC = timezone.utc
 
 
-def tree(patches=ORDER):
-    """A copy of the program with the proposed patches, as far as they exist."""
+def tree():
+    """A copy of the program with all four proposed patches."""
     root = Path(tempfile.mkdtemp(prefix="m14_proposal_"))
     for d in ("bot", "tools", "dashboard"):
         shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
     (root / "data").mkdir()
     for f in [*REPO.glob("test_m*.py"), *REPO.glob("_*.py")]:
         shutil.copy(f, root / f.name)
-    for p in patches:
-        f = DOCS / (p + ".patch.txt")
-        if f.is_file():
-            subprocess.run(["git", "apply", "--unsafe-paths", str(f)], cwd=root, check=True, capture_output=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent)))
+    for rel in T.FILES:                                          # all four patches, whether the repository holds them already or not
+        (root / rel).write_bytes(T.content(rel, True))
     return root
 
 
@@ -640,7 +638,7 @@ class InsideTheWholeWay(_Inside):
             self.addCleanup(p.stop)
 
         class Page(P._Dashboard, unittest.TestCase):
-            patched = False                                                                     # this copy has the proposal already
+            patched = True                                                                      # this copy has the proposal already
             runTest = None
         Page.setUpClass()
         self.addCleanup(Page.doClassCleanups)
