@@ -25,6 +25,10 @@ Every line has a test that failed at `20d83d8`: `test_m21_second_review.py` (cla
 
 **Found while testing this, older than #56:** a purchase filled in two steps was read only from its last step. Its closing then looked larger than the purchase, and late fees were never settled. With one share it cannot happen; corrected all the same.
 
+**A50-12, found while reading `lock.py`, older than #56:** two starters that both find a leftover lock could both hold it, and a leftover lock whose process number meanwhile belongs to another program blocked the loop for good. Corrected.
+
+**Who checks what.** A limit of 0 is refused by M14 itself, for everybody who asks. Whether the limits carry the operator's **signature** is checked by the paper loop only, before it asks M14. Nothing else trades unattended; if that ever changes, this check has to move into M14 first. The whole way (signature, page, M14, loop, closing) is tested with all proposals together: `InsideTheWholeWay`.
+
 **An unexplained rise of more than 5 percent is not proof of a deposit.** It stops trading because it needs reconciliation: money from outside would hide a later loss.
 
 **Not provable offline, to be measured with the first supervised paper order:** what the gateway does with the exits when a partly filled entry is cancelled (both possibilities are tested); that a cancellation from the loop's own client number is accepted; which field says how much of a completed order was filled.

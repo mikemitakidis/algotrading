@@ -28,8 +28,7 @@ _test_isolation.install()
 
 REPO = Path(__file__).resolve().parent
 DOCS = REPO / "docs/research/a50_protected_changes"
-ORDER = ("engine", "m14_drawdown")                          # the second one is written on top of the first
-COPIED = ("_test_isolation.py", "_test_operator.py", "test_m14_f_preflight.py", Path(__file__).name)
+ORDER = ("engine", "m14_drawdown", "dashboard")             # the second one is written on top of the first
 IN_TREE = os.environ.get("M14_PROPOSAL_TREE") == str(REPO)
 UTC = timezone.utc
 
@@ -40,8 +39,8 @@ def tree(patches=ORDER):
     for d in ("bot", "tools", "dashboard"):
         shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
     (root / "data").mkdir()
-    for f in COPIED:
-        shutil.copy(REPO / f, root / f)
+    for f in [*REPO.glob("test_m*.py"), *REPO.glob("_*.py")]:
+        shutil.copy(f, root / f.name)
     for p in patches:
         f = DOCS / (p + ".patch.txt")
         if f.is_file():
@@ -66,6 +65,9 @@ class TheProposal(unittest.TestCase):
 
     def test_the_protection(self):
         self.inside("InsideTheProtection")
+
+    def test_from_the_signature_over_the_page_to_the_decision(self):
+        self.inside("InsideTheWholeWay")
 
     def test_nothing_else_is_changed(self):
         """Exactly these files; the LIVE reader stays unwired and no order method appears."""
@@ -107,6 +109,8 @@ class Gateway:
 
 
 class _Inside(unittest.TestCase):
+    loss = 0.0                                              # of today, as M14's other reader reports it
+
     def setUp(self):
         import test_m14_f_preflight as F
         from bot.broker_allocation import save_policy
@@ -147,7 +151,7 @@ class _Inside(unittest.TestCase):
         from bot.risk_authority.reading import BrokerPnLReading, ReadingQuality
         now = datetime.now(UTC)
         with contextlib.closing(sqlite3.connect(self.db)) as c:
-            ingest_once(c, scope="ibkr_paper", adapter=SimpleNamespace(name="ibkr_paper", read=lambda **k: BrokerPnLReading("ibkr_paper", now.strftime("%Y-%m-%d"), now.isoformat(), True, realised_pnl_usd=0.0, realised_daily_loss=0.0, quality=ReadingQuality.FRESH)))
+            ingest_once(c, scope="ibkr_paper", adapter=SimpleNamespace(name="ibkr_paper", read=lambda **k: BrokerPnLReading("ibkr_paper", now.strftime("%Y-%m-%d"), now.isoformat(), True, realised_pnl_usd=-self.loss, realised_daily_loss=self.loss, quality=ReadingQuality.FRESH)))
             r = run_risk_preflight(c, broker_scope="ibkr_paper", request=self.F._request(amount_usd=100.0), current_authority=Authority.AUTO_ALLOWED)
         return ("allow" if r.allowed else "block"), tuple(r.reason_codes)
 
@@ -418,6 +422,109 @@ class InsideTheProtection(_Inside):
         self.assertEqual(look(), "OK")
         self.read(80_000.0)
         self.assertEqual(look(), "ALARM")
+
+
+@unittest.skipUnless(IN_TREE, "only in the patched copy")
+class InsideTheWholeWay(_Inside):
+    """R56-2, R56-4, R56-7: the operator signs, the page saves, M14 and the loop decide; every step through the real program, all proposals together."""
+
+    def setUp(self):
+        import test_m21_a50_corrections as A50
+        import test_m21_a50_protected_proposals as P
+        super().setUp()
+        for k in ("ALPACA_KEY", "ALPACA_SECRET"):
+            p = mock.patch.dict(os.environ, {k: "test"})
+            p.start()
+            self.addCleanup(p.stop)
+
+        class Page(P._Dashboard, unittest.TestCase):
+            patched = False                                                                     # this copy has the proposal already
+            runTest = None
+        Page.setUpClass()
+        self.addCleanup(Page.doClassCleanups)
+        self.page = Page()
+        self.page.setUp()
+        self.addCleanup(self.page.doCleanups)
+        p = mock.patch.object(self.page.D, "DB_PATH", Path(self.db))
+        p.start()
+        self.addCleanup(p.stop)
+        self.limits = A50.SetLimits("test_only_the_five_numbers_change")
+        self.limits.addCleanup = self.addCleanup
+        self.limits.db = self.db
+        self.assertEqual(self.limits.run_it("--write")[0], 2)                                   # refused while trading is authorised
+        self.signed()                                                                           # 1500, 1500, 100, 1, 5000
+        InsideTheProtection.start(self)
+        self.read(100_000.0)
+
+    tool, sign = InsideTheProtection.tool, InsideTheProtection.sign
+
+    def signed(self, **change):
+        """The day's authorisation is revoked, the limits are signed and stored, the authorisation is given again."""
+        from bot.broker_allocation import load_policy, save_policy
+        for on in (False, True):
+            with contextlib.closing(sqlite3.connect(self.db)) as c:
+                p = load_policy(c)
+                for lane in ("global", "ibkr_paper"):
+                    p[lane].update(auto_trading_enabled=on, auto_trading_enabled_until_utc=self.F._future_utc_iso() if on else None)
+                save_policy(c, p)
+            if not on:
+                self.assertEqual(self.limits.run_it("--write", **change)[0], 0)
+
+    def save(self, **change):
+        """The page is opened, the operator changes numbers and saves."""
+        import copy
+        form = copy.deepcopy(self.page.FORM)
+        form["global"].update(kill_switch=False, auto_trading_enabled=True)
+        for k, v in change.items():
+            b, key = k.split("__")
+            form[b][key] = v
+        return self.page.post("/api/broker-allocation", dict(form, based_on=self.page.loaded()["based_on"]))[0]
+
+    def loop(self, action=None):
+        """What the loop's own gate says; it asks M14 itself."""
+        import test_m21_1extra_d2_3_learning_loop as D23
+        from bot.paper_loop_d2.risk_gate import make_risk_authority_gate
+        self.ask()                                                                              # refreshes the result of the day
+        g = make_risk_authority_gate(conn_factory=lambda: sqlite3.connect(self.db), market_state=D23.market_state(), clock=lambda: D23.MS_NOW)
+        return g(symbol="AAA", side="long", notional_usd=100.0, stop_loss=95.0, take_profit=110.0)[1]
+
+    def close(self):
+        from bot.broker_allocation import load_policy
+        from bot.risk_authority import Authority
+        from bot.risk_authority import engine as E
+        from bot.risk_authority.snapshot import assemble_snapshot
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            return E.decide(E.RiskContext("ibkr_paper", "trade_close", Authority.AUTO_ALLOWED), assemble_snapshot(c), E.TradeRequest("AAA", 100.0, "long"), policy=E.policy_view_from_allocation_policy(load_policy(c))).result
+
+    def test_the_life_of_an_approval(self):
+        self.assertEqual(self.loop(), "risk_authority_allow")
+        self.assertEqual(self.save(ibkr__max_daily_loss=90), 200)                                 # lower: needs no signature
+        self.assertEqual(self.loop(), "risk_authority_allow")
+        self.assertEqual(self.save(ibkr__max_daily_loss=101), 200)                                # higher: stored, but nothing trades with it
+        self.assertEqual(self.loop(), "risk_limits_not_signed:above_the_signed:ibkr.max_daily_loss")
+        self.signed(daily_loss="101")
+        self.assertEqual(self.loop(), "risk_authority_allow")
+        self.assertEqual(self.save(global__kill_switch=True), 200)
+        self.assertEqual(self.loop(), "risk_authority_block:global_kill")
+
+    def test_each_limit_of_zero_in_the_centre(self):
+        """Not only the loop: M14 itself refuses, whoever asks. Closing stays possible."""
+        for block, key in (("ibkr", "max_auto_trading_capital"), ("ibkr", "max_single_trade_amount"), ("ibkr", "max_daily_loss"), ("ibkr", "max_open_positions"), ("global", "max_auto_trading_capital")):
+            change = {"%s__%s" % (block, key): 0}
+            if key == "max_auto_trading_capital" and block == "ibkr":
+                change["ibkr__max_single_trade_amount"] = 0
+            self.assertEqual(self.save(**change), 200, key)
+            self.assertEqual(self.ask(), ("block", ("limit_not_set",)), key)
+            self.assertTrue(self.loop().startswith("risk_limits_not_set:"), key)
+            self.assertEqual(self.close(), "allow", key)
+        self.assertEqual(self.save(), 200)
+        self.assertEqual((self.ask(), self.close()), (("allow", ()), "allow"))
+
+    def test_the_loss_of_the_day_and_closing(self):
+        for loss, want in ((99.99, ("allow", ())), (100.0, ("block", ("broker_daily_loss_exceeded",))), (500.0, ("block", ("broker_daily_loss_exceeded",)))):
+            with mock.patch.object(self, "loss", loss):
+                self.assertEqual(self.ask(), want, loss)
+                self.assertEqual(self.close(), "allow", loss)
 
 
 if __name__ == "__main__":

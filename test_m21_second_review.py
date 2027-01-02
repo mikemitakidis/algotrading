@@ -308,6 +308,23 @@ class TheWithdrawal(unittest.TestCase):
         h.tick(15)
         self.assertEqual(self.row(h)["state"], "REJECTED")
 
+    def test_half_an_answer_proves_nothing(self):
+        """The list of orders shows a dead order, but the executions could not be read; or the order says 0.4 and no execution is there yet."""
+        for change in (dict(complete=False, reasons=["executions_unavailable"]), dict(fills=[], filled=0.4)):
+            h = waiting_entry(self, fill=0.4)
+            real = h.broker.lookup_order_ref
+
+            def half(ref, since):
+                lk = real(ref, since)
+                orders = [dataclasses.replace(o, filled=change.get("filled")) for o in lk.orders]
+                return dataclasses.replace(lk, orders=orders, fills=[], **{k: v for k, v in change.items() if k in ("complete", "reasons")})
+            h.broker.lookup_order_ref = half
+            stop(self, h)
+            self.assertEqual((self.row(h)["state"], position(h)), ("SUBMITTED", 0.4), change)
+            h.broker.lookup_order_ref = real
+            h.tick(15)
+            self.assertEqual((self.row(h)["state"], position(h)), ("CLOSED", 0.0), change)
+
     def test_every_crash_and_lost_answer(self):
         """Before the broker is asked, after it has acted, and while the part is sold. A new program goes on with the same journal and broker."""
         def crash(*a, **k):
