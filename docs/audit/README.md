@@ -1,15 +1,15 @@
 # Audit register of all open pull requests
 
-**State:** 2 January 2027. `main` is `963bb893c81c2482a08d78a11b1aafe98f542b51`. 20 open drafts, nothing merged. Requested by the owner on 31 December.
+**State:** 2 January 2027. `main` is `963bb893c81c2482a08d78a11b1aafe98f542b51`. 24 open drafts, nothing merged. Requested by the owner on 31 December.
 
-**Result: the audit is not complete.** The open pull requests hold 240 different file versions (a file that several of them change counts once per version).
+**Result: the audit is not complete.** The open pull requests hold 260 different file versions (a file that several of them change counts once per version).
 
 | | All files | Code, scripts and settings (no tests, no documents) |
 |---|---|---|
 | **A** read completely, unchanged since | 8 | 7 |
 | **B** looked at in part, unchanged since | 50 | 39 |
 | **C** looked at earlier, **changed since** (or only its checksum) | 42 | 23 |
-| **D** **not named in any review** | 140 | 51 |
+| **D** **not named in any review** | 160 | 57 |
 
 **B is no complete reading either.** `bot/risk_authority/engine.py`, which decides about every order, is only B in its final form.
 
@@ -41,6 +41,10 @@ A file counts as looked at only if a review **names or describes it**. Reviews t
 | [#54](PR_54.md) | `98890069715349a9c8e1fda00fb1d8708d8932ea` | 13 | 2 | 3 | 5 | 3 | yes, see page | not in the run | 146 modules, 0 failed |
 | [#55](PR_55.md) | `25184b3d0a77783457b9626d2dd0a5987a02fdca` | 8 | 0 | 3 | 0 | 5 | yes, see page | not in the run | 137 modules, 0 failed |
 | [#56](PR_56.md) | `3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67` | 57 | 0 | 4 | 20 | 33 | **no** | not in the run | 157 modules, 0 failed |
+| [#57](PR_57.md) | `d5534429b3ee0c35f3007b4acf260bf8f0512b69` | 6 | 0 | 0 | 0 | 6 | **no** | not in the run | 157 modules, 0 failed |
+| [#58](PR_58.md) | `0823181d07c0b55f1a7a7c53d0bdb0c95e1700fc` | 3 | 0 | 0 | 0 | 3 | **no** | not in the run | 137 modules, 0 failed |
+| [#59](PR_59.md) | `4888f66da7c4fad163e8089ca490237b7c0058c0` | 4 | 0 | 0 | 0 | 4 | **no** | not in the run | 131 modules, 0 failed |
+| [#60](PR_60.md) | `e0ebc073620d349d988d4db5c3ed432948670198` | 7 | 0 | 0 | 0 | 7 | **no** | not in the run | 136 modules, 0 failed |
 
 Each page lists every file with its number, the reviews, the tests that use it and the independent result. The same data for machines: `register.json`.
 
@@ -149,6 +153,10 @@ ChatGPT read them **in part** on 31 December ([review](https://github.com/mikemi
 | `tools/operations/us_market_calendar_2027.json` | all (2 January) | nothing found |
 | `infra/systemd/algo-paper-daily.service and .timer` | all (2 January) | nothing found |
 | `bot/paper_loop_d2/scheduler.py, risk_halt.py, stop_witness.py, limits.py, tools/operations/day_rule.py` | all, again, in the version of #56 at `3443a81` (2 January) | R56-9 to R56-11, R56c-1; after that only the changes were read |
+| `tools/historical_data/alpaca_history.py` | 1-355 of 355 (2 January) | A46-1. Its approval is the address of a comment too (compare A50-13) |
+| `docs/runbooks/paper/paper_gateway_install_check.py` | 1-219 of 219 (2 January) | nothing found in the file; it does not look at who can reach the port: A44-1 |
+| `docs/runbooks/paper/paper_p2_gateway.sh` | 1-138 of 138 (2 January) | nothing found in the file; A44-1. Its approval is the address of a comment |
+| `docs/runbooks/paper/gateway_update_exclusion.sh, docs/runbooks/a2/capture.sh` | all (2 January) | nothing found |
 | `bot/risk_authority/ingest_exposure.py, ingest_ibkr_exposure.py, exposure_reading.py, tools/ingest_exposure_state.py` | all | A50-2 in detail: no reader for the account's value, the highest value is kept per day only, an unknown drawdown is stored as 0 |
 
 Proof of every finding, on the real code and offline: `repro/findings_2026_12_31.py`, output in `repro/findings_2026_12_31.txt`. A50-8 and A50-9: the tests named `Today` in `test_m21_a50_protected_proposals.py` of #56. R56-1 to R56-8, A50-10, R56b-1 to R56b-5 and A50-12: the commits of #56 that contain only failing tests (`9e152c6`, `c1d68f2`, `e4047ee`, `d3b7fcf`).
@@ -184,7 +192,7 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [tools/paper_loop/paper_live_isolation.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/paper_live_isolation.py) | #56 | +6 −7 | D |
 | [tools/paper_loop/permanent_stop.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/paper_loop/permanent_stop.py) | #56 | +205 −0 | C |
 
-**3. Monitoring and services** (29)
+**3. Monitoring and services** (30)
 
 | File | In | Lines | State |
 |---|---|---|---|
@@ -216,9 +224,10 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [tools/operations/daily.py](https://github.com/mikemitakidis/algotrading/blob/6e5e3baebc46abd2df4d6e0966a466a14c059724/tools/operations/daily.py) | #49 | +17 −0 | C |
 | [tools/operations/day_evidence.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/operations/day_evidence.py) | #56 | +2 −1 | D |
 | [tools/operations/day_rule.py](https://github.com/mikemitakidis/algotrading/blob/3dd4a4b804f1d1f386108d7f7010ac4cccd4ba67/tools/operations/day_rule.py) | #56 | +189 −19 | C |
+| [tools/operations/day_rule.py](https://github.com/mikemitakidis/algotrading/blob/d5534429b3ee0c35f3007b4acf260bf8f0512b69/tools/operations/day_rule.py) | #57 | +10 −9 | D |
 | [tools/signal_scoring/evidence.py](https://github.com/mikemitakidis/algotrading/blob/a8a53fe3887313543e88b6654d04db3899f40c84/tools/signal_scoring/evidence.py) | #42 | +21 −0 | D |
 
-**4. Scripts for the server** (8)
+**4. Scripts for the server** (10)
 
 | File | In | Lines | State |
 |---|---|---|---|
@@ -227,11 +236,13 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [docs/runbooks/a2/a2_dashboard_password.sh](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/a2/a2_dashboard_password.sh) | #34 | +121 −0 | D |
 | [docs/runbooks/a2/a2_precheck.sh](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/a2/a2_precheck.sh) | #34 | +203 −0 | C |
 | [docs/runbooks/a2/a2_rollback_code.sh](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/a2/a2_rollback_code.sh) | #34 | +39 −0 | D |
+| [docs/runbooks/paper/operator_approval.py](https://github.com/mikemitakidis/algotrading/blob/0823181d07c0b55f1a7a7c53d0bdb0c95e1700fc/docs/runbooks/paper/operator_approval.py) | #58 | +4 −2 | D |
 | [docs/runbooks/paper/paper_gateway_evidence.py](https://github.com/mikemitakidis/algotrading/blob/2e4082ec62f3f5e85f0d011e1e2790bd59425128/docs/runbooks/paper/paper_gateway_evidence.py) | #44 | +265 −0 | D |
 | [docs/runbooks/paper/paper_p0_readonly.sh](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/paper/paper_p0_readonly.sh) | #34 | +331 −0 | C |
 | [docs/runbooks/paper/paper_p0_timezone.py](https://github.com/mikemitakidis/algotrading/blob/76179faa4d1406c0f454a01033754efc8a5a8be6/docs/runbooks/paper/paper_p0_timezone.py) | #34 | +474 −0 | D |
+| [docs/runbooks/paper/paper_port_reach.sh](https://github.com/mikemitakidis/algotrading/blob/4888f66da7c4fad163e8089ca490237b7c0058c0/docs/runbooks/paper/paper_port_reach.sh) | #59 | +54 −0 | D |
 
-**5. Not connected: scanner gate, research, data** (13)
+**5. Not connected: scanner gate, research, data** (16)
 
 | File | In | Lines | State |
 |---|---|---|---|
@@ -243,15 +254,18 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | [research/dataqa/acquisition.py](https://github.com/mikemitakidis/algotrading/blob/31ebed8b1603ef3127546afc901b88047dd73d62/research/dataqa/acquisition.py) | #46 | +127 −0 | D |
 | [research/dataqa/membership.py](https://github.com/mikemitakidis/algotrading/blob/b987e7cecf643d9f066dee3f7defdc00baeb0858/research/dataqa/membership.py) | #51 | +191 −0 | C |
 | [research/dataqa/readiness.py](https://github.com/mikemitakidis/algotrading/blob/b987e7cecf643d9f066dee3f7defdc00baeb0858/research/dataqa/readiness.py) | #51 | +35 −6 | D |
+| [research/drift/__init__.py](https://github.com/mikemitakidis/algotrading/blob/e0ebc073620d349d988d4db5c3ed432948670198/research/drift/__init__.py) | #60 | +1 −0 | D |
+| [research/drift/detectors.py](https://github.com/mikemitakidis/algotrading/blob/e0ebc073620d349d988d4db5c3ed432948670198/research/drift/detectors.py) | #60 | +124 −0 | D |
+| [research/drift/watch.py](https://github.com/mikemitakidis/algotrading/blob/e0ebc073620d349d988d4db5c3ed432948670198/research/drift/watch.py) | #60 | +140 −0 | D |
 | [research/integrity/paper_question.py](https://github.com/mikemitakidis/algotrading/blob/6e5e3baebc46abd2df4d6e0966a466a14c059724/research/integrity/paper_question.py) | #49 | +26 −0 | D |
 | [research/portfolio/__init__.py](https://github.com/mikemitakidis/algotrading/blob/2088bc723b062fe1b33d2ab791394db860673117/research/portfolio/__init__.py) | #53 | +1 −0 | D |
 | [research/portfolio/combine.py](https://github.com/mikemitakidis/algotrading/blob/2088bc723b062fe1b33d2ab791394db860673117/research/portfolio/combine.py) | #53 | +130 −0 | C |
 | [research/portfolio/exposure.py](https://github.com/mikemitakidis/algotrading/blob/2088bc723b062fe1b33d2ab791394db860673117/research/portfolio/exposure.py) | #53 | +263 −0 | C |
 | [tools/historical_data/__init__.py](https://github.com/mikemitakidis/algotrading/blob/31ebed8b1603ef3127546afc901b88047dd73d62/tools/historical_data/__init__.py) | #46 | +1 −0 | D |
 
-**6. Tests:** 88, see the pages.
+**6. Tests:** 98, see the pages.
 
-**7. Documents:** 23, see the pages.
+**7. Documents:** 27, see the pages.
 
 ## Findings that are not finished
 
@@ -289,15 +303,17 @@ Proof of every finding, on the real code and offline: `repro/findings_2026_12_31
 | R56c-3 | #56 | two different values of the same account in one answer of the gateway: the loop took the first | fix `3443a81` (`ibkr_adapter.py`) | corrected, **not reviewed yet** |
 | R56c-4 | #56 | the proposed page showed 0.00% as the drawdown while trading was stopped for good | proposal `m14_drawdown.patch.txt` | **proposal only**, **not reviewed yet** |
 | A50-13 | #50 | `tools/paper_loop/paper_live_isolation.py`: `restrict-routing` and above all `restore-routing`, which can bring back a route to live, accept the address of a GitHub comment as approval. An address proves nothing. Comes from #45 | #56: `restore-routing` switched off, fix `3443a81` | **switched off in #56, not reviewed yet.** Open on main and in #45. The review asks that it stays off until its approval has been reviewed on its own |
+| DL-1 | #56 | `day_rule.py`: the report shows only the longest row of unattended days. 8 good days and then a day at the loss limit read "8 of 10 in a row", against the decision (0) | #57: red `1815511`, fix `d553442` | corrected in #57, **not reviewed yet**. The calculation itself was right |
+| A44-1 | #44 | nothing recorded says whether port 4002 of the gateway can be reached from the internet, and neither C0 nor the start script asks | #59: `paper_port_reach.sh`, read-only | check built, **not reviewed yet**, never run on the server. **To be answered before the gateway starts** |
 | A00-1 | main | `bot/heartbeat.py`: a late write can replace a newer one; `test_m15_2_health` can fail by chance | none | **open on main**: protected file, needs the owner's approval |
 
-All 71 findings are on the pages.
+All 74 findings are on the pages.
 
 ## The independent run of 30 December
 
 [Run 52831356388](https://github.com/mikemitakidis/algotrading/actions/runs/52831356388), 16 jobs, **all failed**. 1,298 of the 1,300 failing tests failed because of empty settings in the workflow file, two because of a test that read the machine's own folders. The results per module are recorded because they are real; **they are no acceptance**.
 
-- Not in that run: #48 (a document), #54, #55, #56.
+- Not in that run: #48 (a document), #54, #55, #56 to #60.
 - An older commit was tested for: #44, #50, #51, #53.
 - A second run needs the owner's approval. None is given. The corrected text is `independent-suite.yml.example`; `check_suite_definition.py` checks it offline.
 
