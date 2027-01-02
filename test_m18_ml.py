@@ -10725,7 +10725,7 @@ class G10_Hygiene(unittest.TestCase):
             "test_m21_a50_corrections.py",
             "test_m21_a50_protected_proposals.py",
             "test_m21_r56_corrections.py",
-            "test_m21_second_review.py",
+            "test_m21_second_review.py", "test_m21_third_review.py",
             "test_m21_m14_drawdown_proposal.py",
             "_test_operator.py",
             "bot/operator_approval.py",

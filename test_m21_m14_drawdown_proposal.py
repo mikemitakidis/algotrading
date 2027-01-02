@@ -69,6 +69,9 @@ class TheProposal(unittest.TestCase):
     def test_from_the_signature_over_the_page_to_the_decision(self):
         self.inside("InsideTheWholeWay")
 
+    def test_the_third_review(self):
+        self.inside("InsideTheThirdReview")
+
     def test_nothing_else_is_changed(self):
         """Exactly these files; the LIVE reader stays unwired and no order method appears."""
         t = (DOCS / "m14_drawdown.patch.txt").read_text()
@@ -422,6 +425,51 @@ class InsideTheProtection(_Inside):
         self.assertEqual(look(), "OK")
         self.read(80_000.0)
         self.assertEqual(look(), "ALARM")
+
+
+@unittest.skipUnless(IN_TREE, "only in the patched copy")
+class InsideTheThirdReview(_Inside):
+    """R56-11, and what the third review asks of M14 itself: true numbers, the day's loss, the signed limits. Red at 6b1880a."""
+    HIT, tool, sign, start, kinds = (getattr(InsideTheProtection, k) for k in ("HIT", "tool", "sign", "start", "kinds"))
+
+    def test_r56_11_nothing_left_is_a_loss_and_not_an_unknown_value(self):
+        for v in ("0", "-5.5"):
+            self.setUp()
+            self.start()
+            self.assertEqual(self.ask_after(v), self.HIT, v)
+            self.assertEqual(self.kinds(), [("BASELINE", "signed"), ("HALT", "drawdown")])
+            self.assertEqual(self.ask_after(100_000.0), self.HIT, v)                               # a recovery ends nothing
+
+    def view(self):
+        from bot.risk_authority.snapshot import assemble_snapshot
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            return assemble_snapshot(c).scopes["ibkr_paper"]
+
+    def test_truth_a_stopped_account_shows_its_real_loss(self):
+        """It showed 0.00 percent beside the stop."""
+        self.start()
+        self.read(80_000.0)
+        v = self.view()
+        self.assertEqual((v.drawdown_status, v.peak_equity), ("stopped", 100_000.0))
+        self.assertAlmostEqual(v.drawdown_from_peak, 0.20)
+        self.read(95_000.0)
+        self.assertAlmostEqual(self.view().drawdown_from_peak, 0.05)
+
+    def test_r56_10_the_loss_of_the_day_lasts_for_the_day(self):
+        """M14 forgot it as soon as a later gain made the sum better."""
+        self.start()
+        self.read(100_000.0)
+        for loss, want in ((0.0, "allow"), (100.0, "block"), (20.0, "block"), (0.0, "block")):
+            with mock.patch.object(self, "loss", loss):
+                self.assertEqual(self.ask()[0], want, loss)
+
+    def test_centre_m14_itself_asks_for_the_signature_of_the_limits(self):
+        """Every way to a new IBKR trade, not only the loop's."""
+        self.start()
+        self.read(100_000.0)
+        with contextlib.closing(sqlite3.connect(self.db)) as c, c:
+            c.execute("DROP TABLE IF EXISTS risk_limit_changes")
+        self.assertEqual(self.ask()[0], "block")
 
 
 @unittest.skipUnless(IN_TREE, "only in the patched copy")
