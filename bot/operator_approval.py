@@ -11,7 +11,10 @@ a short text that names the step, the exact things it is for (checksums of the f
 ``check`` accepts the text only if every character is the one expected here, the time fits, and ``ssh-keygen`` confirms the signature with
 the public key below. ``use_once`` then marks the number as used, before anything else happens. Any doubt refuses.
 
-OPERATOR_KEY is empty until the operator has made his key and a reviewed change has entered the public half. UNTIL THEN EVERYTHING IS REFUSED.
+OPERATOR_KEY is the public half of the key that the operator made himself and handed over on 2 January 2027. Its fingerprint:
+        SHA256:+m6WyHk9LbaFkdvNMBhDdGfbtLDRCUTTDwBnXfsTBms
+He compares it on his own computer with ``ssh-keygen -lf algo_operator.pub``. The key approves nothing by itself: each step still needs its own signed
+text. It counts on the server only after this change has been reviewed, merged and deployed. Empty or damaged = EVERYTHING IS REFUSED.
 What this cannot do: protect against somebody who can change these files on the server. The launcher pins their checksums.
 """
 import os
@@ -20,7 +23,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
 
-OPERATOR_KEY = ""                                       # "ssh-ed25519 AAAA..." : the public half, nothing else
+OPERATOR_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDXp4anitH0elAyEDAr0urAmJxGEiGrBX+mXwIIWfGlv"                   # the public half, nothing else
 NAMESPACE = "algo-trader-approval"
 LONGEST = timedelta(hours=48)
 TOOL = "/usr/bin/ssh-keygen"
