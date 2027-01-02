@@ -10731,6 +10731,8 @@ class G10_Hygiene(unittest.TestCase):
             "test_m21_second_review.py", "test_m21_third_review.py", "test_m21_operator_key.py",
             # the change of protected files of January 2027, prepared and not made
             "_protected_transition.py", "test_m21_protected_transition.py",
+            # A51-1: did the start of an IBKR session finish?
+            "bot/ib_session.py", "_test_ib_start.py", "test_m21_session_start.py",
             "test_m21_m14_drawdown_proposal.py",
             "_test_operator.py",
             "bot/operator_approval.py",

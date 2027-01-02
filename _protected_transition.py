@@ -1,4 +1,4 @@
-"""The one change of protected files that waits for the operator: four patches, twelve files and one new file (M21, January 2027).
+"""The one change of protected files that waits for the operator: five patches, twelve files and one new file (M21, January 2027).
 
 TEST-ONLY helper. It writes nothing into the repository and opens no connection; it reads files and git objects and applies the patches to
 copies in a temporary folder.
@@ -9,7 +9,7 @@ recorded here, file by file, and every test can ask for both whichever state the
 
     state()          "before", "after", or "mixed" when a file is neither: then a test fails
     content(rel, 0)  the file before the change, from git
-    content(rel, 1)  the file after all four patches: from the repository if they are in, otherwise from a copy
+    content(rel, 1)  the file after all five patches: from the repository if they are in, otherwise from a copy
 
 ``python3 _protected_transition.py`` prints the table again after a patch has changed.
 """
@@ -27,6 +27,7 @@ REPO = Path(__file__).resolve().parent
 PATCHES = (                                                                     # in this order: the second one is written on top of the first
     "docs/research/a50_protected_changes/engine.patch.txt",
     "docs/research/a50_protected_changes/m14_drawdown.patch.txt",
+    "docs/research/a50_protected_changes/session.patch.txt",                     # A51-1, on top of the second one
     "docs/research/a50_protected_changes/dashboard.patch.txt",
     "docs/research/m14_short_exposure/proposed_change.patch.txt",
 )
@@ -34,7 +35,7 @@ FILES = {                                                                       
     "bot/risk_authority/dashboard_read.py":              ("8b39c45f9efed3b6abc6657dfbbb8e0d777c7d88", "ba57e0b27401dde2dcb668eb93ead5fc4693814b"),
     "bot/risk_authority/engine.py":                      ("080898e4b30136152fdb4288e7602511f842a76d", "f21925232eeb6ba358cc8d54179b79f7618591e4"),
     "bot/risk_authority/exposure_reading.py":            ("d98ac4234906886505ff7ae7f6244d1d95d9d57c", "2dcea7ce9da567beade38d78ad937956a2645d3d"),
-    "bot/risk_authority/ibkr_paper_reader.py":           ("887efd4fbe960fd358768722edecefd94caa291e", "13c18427da6eb6368889f4ea4622cb699531974d"),
+    "bot/risk_authority/ibkr_paper_reader.py":           ("887efd4fbe960fd358768722edecefd94caa291e", "644758d4d94330dc85b71e7328b65313b984aecc"),
     "bot/risk_authority/ingest.py":                      ("e5d42d7e707536e3ea53b15d0c9023994381ae7f", "368c69468769821e038c96c1e20e5b63c8fc3474"),
     "bot/risk_authority/ingest_etoro_exposure.py":       ("0eeebea885fc51594f19bd36843c54ee81f92d50", "a21f87d5f82d8d1c5c2db9d3b62cd890370ceab3"),
     "bot/risk_authority/ingest_exposure.py":             ("445a33e4713ae32836fcb9a06933909df824ae39", "065b440fb3293165f78fea80b29f3951d0215a48"),
@@ -78,7 +79,7 @@ def apply(root, patches=PATCHES, repo=REPO):
 
 @functools.lru_cache(maxsize=None)
 def built(repo=REPO):
-    """{file: bytes} of all four patches on the files before the change. Nothing is taken from the files as they are now."""
+    """{file: bytes} of all five patches on the files before the change. Nothing is taken from the files as they are now."""
     root = Path(tempfile.mkdtemp(prefix="transition_"))
     try:
         for rel, (old, _) in FILES.items():

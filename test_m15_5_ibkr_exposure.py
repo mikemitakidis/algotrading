@@ -40,6 +40,7 @@ if _REPO not in sys.path:
 # runtime files, secrets (.env) and brokers. See _test_isolation.py.
 import _test_isolation  # noqa: E402
 _test_isolation.install()
+import _test_ib_start  # noqa: E402
 import _protected_baselines  # noqa: E402  (C5b approved-change table)
 
 from bot.risk_authority.ibkr_paper_reader import (
@@ -474,6 +475,7 @@ class TestReaderReadOnlySession(unittest.TestCase):
         mock_ib.isConnected.return_value = True
         mock_ib.portfolio.return_value = []
         mock_ib.positions.return_value = []
+        _test_ib_start.answer_start(mock_ib)             # A51-1
         # accountValues non-empty on the first poll — proves snapshot
         # readiness without us needing to spin.
         mock_ib.accountValues.return_value = [object(), object(), object()]
@@ -529,6 +531,7 @@ class TestReaderReadOnlySession(unittest.TestCase):
         mock_ib.isConnected.return_value = True
         mock_ib.accountValues.return_value = [object()]
         mock_ib.portfolio.side_effect = TimeoutError("api timeout")
+        _test_ib_start.answer_start(mock_ib)             # A51-1
 
         class _FakeIB:
             def __new__(cls):

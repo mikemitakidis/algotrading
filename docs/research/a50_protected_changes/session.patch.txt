@@ -1,0 +1,24 @@
+diff --git a/bot/risk_authority/ibkr_paper_reader.py b/bot/risk_authority/ibkr_paper_reader.py
+--- a/bot/risk_authority/ibkr_paper_reader.py
++++ b/bot/risk_authority/ibkr_paper_reader.py
+@@ -332,8 +332,10 @@
+     # without ib_insync being loaded. Imported NAMES limited to
+     # IB only — order classes are explicitly NOT imported.
+     from ib_insync import IB   # noqa: F401 — narrow import surface
++    from bot.ib_session import StartWatch
+     ib = IB()
+     try:
++        watch = StartWatch(ib)
+         ib.connect(
+             host, port,
+             clientId=client_id,
+@@ -342,6 +344,9 @@
+         )
+         # api_timeout governs the snapshot-ready wait below.
+         snap = _wait_for_snapshot_ready(ib, timeout=api_timeout)
++        # A51-1: the library does not fail when a request of the start gets no answer. Without the broker's complete lists
++        # of positions AND portfolio an empty list is not "no positions": not ready, so EXPOSURE_UNKNOWN.
++        snap = dict(snap, ready=bool(snap["ready"]) and not watch.missing())
+         portfolio_items: List[Any] = []
+         position_records: List[Any] = []
+         if snap["ready"]:

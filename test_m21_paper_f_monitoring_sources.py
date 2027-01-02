@@ -730,6 +730,7 @@ class WithTheRealLoop(E2E._E2E):
         """A read-only session on the simulated gateway the loop traded on."""
         def connect(self, *a, readonly=False, **k):
             assert readonly
+            self.start()
 
         def isConnected(self):
             return True

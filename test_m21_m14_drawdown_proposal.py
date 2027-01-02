@@ -26,6 +26,7 @@ from unittest import mock
 import _test_isolation  # noqa: E402
 _test_isolation.install()
 import _protected_transition as T  # noqa: E402
+import _test_ib_start  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
 DOCS = REPO / "docs/research/a50_protected_changes"
@@ -79,12 +80,13 @@ class TheProposal(unittest.TestCase):
         self.assertNotRegex(added, r"placeOrder|cancelOrder|reqGlobalCancel|4001|readonly=False")
 
 
-class Gateway:
+class Gateway(_test_ib_start.Start):
     """What ib_insync.IB would be. ``values``: the rows of the account."""
     account, currency, value, accounts, rows, connected = None, "USD", 100_000.0, None, None, []
 
     def connect(self, host, port, **kw):
         Gateway.connected.append((port, kw))
+        self.start()
 
     def isConnected(self):
         return True

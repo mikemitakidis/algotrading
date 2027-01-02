@@ -61,7 +61,7 @@ index 03cea4f..4332ccd 100644
 +    ),
 +    "bot/risk_authority/ibkr_paper_reader.py": ApprovedChange(
 +        from_blob="887efd4fbe960fd358768722edecefd94caa291e",
-+        to_blob="13c18427da6eb6368889f4ea4622cb699531974d",
++        to_blob="644758d4d94330dc85b71e7328b65313b984aecc",
 +        commit="@TRANSITION_COMMIT@",
 +        approval="The change of January 2027: m14_drawdown.patch.txt. "
 +                 "Exactly the reviewed patches listed in _protected_transition.py",
@@ -154,7 +154,7 @@ index ba6bdf2..9535473 100644
      # M21 PR-c: ...and the snapshot.
      "bot/risk_authority/snapshot.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
                                         "d73a04a", "ceb8cd5"),
-+    # January 2027: the four reviewed patches (_protected_transition.py).
++    # January 2027: the reviewed patches (_protected_transition.py).
 +    "bot/risk_authority/ibkr_paper_reader.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
 +                                                "13a3aa4"),
 +    "bot/risk_authority/exposure_reading.py": ("648682c", "60281c4", "ae8fb0d", "384e484"),
@@ -211,7 +211,7 @@ index ba6bdf2..9535473 100644
          self.assertEqual(rc, 0)
          self.assertNotIn("pkill", new)
  
-+    def test_the_change_of_january_is_exactly_the_four_reviewed_patches(self):
++    def test_the_change_of_january_is_exactly_the_reviewed_patches(self):
 +        # Built anew from the files before the change and the patches in docs/research, never from the files as they are.
 +        built = PT.built()
 +        self.assertEqual(sorted(built), sorted(PT.FILES))
@@ -250,8 +250,8 @@ index ba6bdf2..9535473 100644
 -    "bot/risk_authority/snapshot.py": "d886ed4c639e586dc7e91eb246e71cb87a968d8afd9e16ae9bfe440382fa7e9e",
 +    # January 2027: the reviewed patches of _protected_transition.py (re-pinned).
 +    "bot/risk_authority/snapshot.py": "87455badfad3733e6e1d0e3f1c9d603420c042e2a54d07b69a3a22c101b91b2d",
-+    # January 2027: m14_drawdown.patch.txt, see _protected_transition.py.
-+    "bot/risk_authority/ibkr_paper_reader.py": "9bbfdfe4893cb5cff1602566e000481c5b61652c269308d45c50d4b0d8fb8044",
++    # January 2027: m14_drawdown.patch.txt and session.patch.txt, see _protected_transition.py.
++    "bot/risk_authority/ibkr_paper_reader.py": "4d1dea3a49458086e39551711c9e829e36c8dc16efba549cf960f710189ac0a8",
  }
  
  # Forbidden imports for any module in bot/backtesting/ (except

@@ -2,7 +2,7 @@
 
 Until now four patches waited, each tested on its own copy. Applied together they would have turned 14 test modules red: guards that do not
 know the change, tests that apply the same patch again, and tests that had never seen the other patches. Here the whole step is made in a
-clone that is thrown away: the four patches, the record for the guards (docs/research/protected_transition/guards.patch.txt), and then the
+clone that is thrown away: the patches, the record for the guards (docs/research/protected_transition/guards.patch.txt), and then the
 guards themselves.
 
 **No production file is changed.** EVIDENCE CLASS: OFFLINE. No broker, no network.
@@ -70,11 +70,15 @@ class TheWholeStep(unittest.TestCase):
         cls.root = top / "clone"
         subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(REPO), str(cls.root)], check=True, capture_output=True, timeout=120)
         cls.git("checkout", "-q", "--detach", subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, check=True, capture_output=True, text=True).stdout.strip())
-        for f in (Path(__file__).name, "_protected_transition.py", "test_m21_a50_protected_proposals.py", "test_m17_backtesting.py"):
-            shutil.copy(REPO / f, cls.root / f)                                                  # as they are here, also before they are committed
+        here = subprocess.run(["git", "ls-files", "-m", "-o", "--exclude-standard"], cwd=REPO, check=True, capture_output=True, text=True).stdout.split()
+        for f in here:                                                                            # as they are here, also before they are committed
+            (cls.root / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / f, cls.root / f)
+        if here:
+            cls.commit("not yet committed")
         for p in T.PATCHES:
             cls.git("apply", str(REPO / p))
-        cls.made = cls.commit("the four patches")
+        cls.made = cls.commit("the patches")
         (top / "guards.patch").write_text(GUARDS.read_text().replace(PLACE, cls.made))
         cls.git("apply", str(top / "guards.patch"))
         cls.commit("the record for the guards")

@@ -153,6 +153,7 @@ class ReadOnlyIB(D23.FakeIB):
         self.w.connects.append((clientId, readonly, port))
         if port != 4002:
             raise AssertionError("read-only session on a non-paper port")
+        self.start()
 
     def reqPnL(self, account, modelCode=""):
         return SimpleNamespace(realizedPnL=(self.w.ib_realized if self.w.pnl_available
