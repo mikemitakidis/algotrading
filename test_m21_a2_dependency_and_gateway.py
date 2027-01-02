@@ -714,6 +714,86 @@ esac""" % (d, d))
 
 
 # ─── C0: installation, by IBC's rules ───────────────────────────────────────
+class PortReach(unittest.TestCase):
+    """Is the gateway's port closed for the internet? The firewall's answers below were taken from the real ufw 0.36.2."""
+    HEAD = "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\n\nTo                         Action      From\n--                         ------      ----\n"
+    SSH = "22/tcp                     ALLOW IN    Anywhere                  \n"
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        d = self.d = Path(t.name)
+        exe(d / "start.sh", "IBC_INI=%s/config.ini" % d)
+        (d / "config.ini").write_text("IbLoginId=myibuser\nIbPassword=hunter2\nAcceptIncomingConnectionAction=reject\n")
+        (d / "ufw.default").write_text("# x\nIPV6=yes\n")
+        s = (RUN / "paper" / "paper_port_reach.sh").read_text()
+        for a, b in (("START=/opt/ibc/start_ibgateway.sh", "START=%s/start.sh" % d), ("UFW=/usr/sbin/ufw", "UFW=%s/ufw" % d), ("DEFAULTS=/etc/default/ufw", "DEFAULTS=%s/ufw.default" % d)):
+            self.assertIn(a, s)
+            s = s.replace(a, b)
+        (d / "reach.sh").write_text(s)
+        exe(d / "bin/id", "echo 0")
+        self.ports()
+
+    def ports(self, *addresses):
+        exe(self.d / "bin/ss", "\n".join("echo 'LISTEN 0 50 %s 0.0.0.0:*'" % a for a in ("0.0.0.0:22", "127.0.0.1:14002") + addresses))
+
+    def go(self, status=None):
+        if status is not None:
+            (self.d / "answer").write_text(status)
+            exe(self.d / "ufw", '[ "$*" = "status verbose" ] && cat %s/answer' % self.d)
+        r = subprocess.run(["bash", str(self.d / "reach.sh")], capture_output=True, text=True, env=dict(os.environ, PATH="%s/bin:%s" % (self.d, os.environ["PATH"])), timeout=30)
+        for secret in SECRETS:
+            self.assertNotIn(secret, r.stdout + r.stderr)
+        return r.returncode, r.stdout
+
+    def test_closed(self):
+        for rules in ("", self.SSH, self.SSH + "80,443/tcp (Caddy)         ALLOW IN    Anywhere\n22/tcp (v6)                ALLOW IN    Anywhere (v6)\n", "OpenSSH                    LIMIT IN    Anywhere\n",
+                      "4002/tcp                   DENY IN     Anywhere\n", "4003:5000/tcp              ALLOW IN    Anywhere\n", "4002                       ALLOW OUT   Anywhere\n"):
+            rc, out = self.go(self.HEAD + rules)
+            self.assertEqual((rc, "CLOSED" in out), (0, True), rules + out)
+        self.assertIn("IBC, connection from an address that is not trusted: reject", out)
+        self.assertIn("port 4002 listens now on: nothing, the gateway is off", out)
+
+    def test_a_rule_that_could_let_strangers_in(self):
+        for rule in ("4002                       ALLOW IN    Anywhere", "4002/tcp                   LIMIT IN    203.0.113.9", "4000:4100/tcp              ALLOW IN    Anywhere", "22,4002/tcp                ALLOW IN    Anywhere",
+                     "22,4000:4100/tcp           ALLOW IN    Anywhere", "4002/tcp (v6)              ALLOW IN    Anywhere (v6)", "Anywhere                   ALLOW IN    203.0.113.9", "Anywhere (v6)              ALLOW IN    Anywhere (v6)",
+                     "Anywhere on eth0           ALLOW IN    Anywhere", "MyOwnName                  ALLOW IN    Anywhere", "203.0.113.9 4002/tcp       ALLOW IN    Anywhere"):
+            rc, out = self.go(self.HEAD + self.SSH + rule + "\n")
+            self.assertEqual((rc, "NOT PROVEN: 1 of them" in out, "CLOSED" in out), (3, True, False), rule + out)
+
+    def test_a_firewall_that_is_missing_off_open_or_unreadable(self):
+        self.assertEqual(self.go()[0], 3)
+        for status in ("", "Status: inactive\n", self.HEAD.replace("deny (incoming)", "allow (incoming)"), self.HEAD.replace("Status: active", "Status: active?"), self.HEAD.replace("deny (incoming), allow (outgoing)", "allow (outgoing), deny (routed)")):
+            rc, out = self.go(status)
+            self.assertEqual((rc, "NOT PROVEN" in out), (3, True), status + out)
+        exe(self.d / "ufw", "cat %s/answer; exit 1" % self.d)
+        (self.d / "answer").write_text(self.HEAD)
+        self.assertEqual(self.go()[0], 3)
+        for ipv6 in ("IPV6=no\n", "#IPV6=yes\n", ""):
+            (self.d / "ufw.default").write_text(ipv6)
+            self.assertEqual(self.go(self.HEAD)[0], 3, ipv6)
+
+    def test_where_it_listens_and_what_ibc_answers(self):
+        for addresses, want in ((("0.0.0.0:4002",), "every or an outside address"), (("[::]:4002",), "every or an outside address"), (("*:4002",), "every or an outside address"), (("203.0.113.9:4002",), "every or an outside address"),
+                                (("127.0.0.1:4002",), "loopback"), (("[::1]:4002", "[::ffff:127.0.0.1]:4002"), "loopback"), (("127.0.0.1:4002", "*:4002"), "every or an outside address,loopback")):
+            self.ports(*addresses)
+            self.assertIn("port 4002 listens now on: %s\n" % want, self.go(self.HEAD)[1])
+        for line, want in (("AcceptIncomingConnectionAction=accept", "accept"), ("AcceptIncomingConnectionAction=Manual", "manual"), ("AcceptIncomingConnectionAction=", "not set"), ("AcceptIncomingConnectionAction=hunter2", "another word"), ("", "not set")):
+            (self.d / "config.ini").write_text(line + "\n")
+            self.assertIn("not trusted: %s\n" % want, self.go(self.HEAD)[1])
+        (self.d / "config.ini").unlink()
+        self.assertIn("not trusted: unknown\n", self.go(self.HEAD)[1])
+
+    def test_it_only_reads(self):
+        text = (RUN / "paper" / "paper_port_reach.sh").read_text()
+        self.assertEqual(re.findall(r'"\$UFW" (.*?) 2>', text), ["status verbose"])
+        self.assertNotRegex(text.split("set -uo pipefail")[1], r"systemctl|iptables|\b(rm|mv|cp|install|tee|curl)\b")
+        exe(self.d / "bin/ss", "exit 1")
+        self.assertEqual(self.go(self.HEAD)[0], 2)
+        exe(self.d / "bin/id", "echo 1000")
+        self.assertEqual(self.go(self.HEAD)[0], 2)
+
+
 class GatewayInstallation(unittest.TestCase):
     START = "#!/bin/bash\nTWS_MAJOR_VRSN=1037\nTRADING_MODE=paper\nIBC_INI={d}/ibc/config.paper.ini\nTWS_PATH={tws}\nTWS_SETTINGS_PATH=\nJAVA_PATH=\nTWSPASSWORD=hunter2\nXvfb :99 &\nexec /opt/ibc/scripts/displaybannerandlaunch.sh\n"
 
