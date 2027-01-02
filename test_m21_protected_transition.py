@@ -27,7 +27,7 @@ GUARDS = REPO / "docs/research/protected_transition/guards.patch.txt"
 PLACE = "@TRANSITION_COMMIT@"
 THE_GUARDS = ("test_m15_3_a_2_totp.TestProtectedFilesUntouched", "test_m15_3_a_dashboard_auth.TestProtectedFilesUntouched", "test_m15_3_b_manual_reset.TestProtectedFilesUntouched",
               "test_m15_3_c_audit_export.TestProtectedFilesUntouched", "test_m15_5_ibkr_exposure.TestProtectedFilesUntouched", "test_m16_historical_data.TestProtectedFilesUntouched",
-              "test_m17_backtesting.G10_Hygiene.test_protected_files_unchanged_vs_M17_baseline", "test_m21_c5b_protected_baselines", "test_m14_e_engine.TestGateOrdering.test_gate_count_matches_plan",
+              "test_m17_backtesting.G10_Hygiene", "test_m18_ml.G10_Hygiene", "test_m21_c5b_protected_baselines", "test_m14_e_engine.TestGateOrdering.test_gate_count_matches_plan",
               "test_m21_a50_protected_proposals", "test_m14_short_exposure", "test_m21_protected_transition.TheRecord")
 
 
@@ -108,7 +108,7 @@ class TheWholeStep(unittest.TestCase):
         self.assertEqual(sorted(set(changed) & set(T.FILES)), sorted(T.FILES))
         self.assertEqual([f for f in changed if f not in T.FILES and not Path(f).name.startswith(("test_", "_"))], [])
         record = self.git("diff", "--name-only", "HEAD~1", "HEAD").splitlines()
-        self.assertEqual(sorted(record), sorted(["_protected_baselines.py", "test_m14_e_engine.py", "test_m15_3_b_manual_reset.py", "test_m17_backtesting.py", "test_m21_c5b_protected_baselines.py"]))
+        self.assertEqual(sorted(record), sorted(["_protected_baselines.py", "test_m14_e_engine.py", "test_m15_3_b_manual_reset.py", "test_m17_backtesting.py", "test_m18_ml.py", "test_m21_c5b_protected_baselines.py"]))
 
     def test_one_more_line_in_any_of_the_files_is_refused(self):
         for rel in T.FILES:
