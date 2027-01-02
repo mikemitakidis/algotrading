@@ -158,6 +158,7 @@ class PaperLearningLoop:
         self.journal = journal
         # R56-9: M14's state of the whole account (bot.paper_loop_d2.central_risk). Without it a real account never trades.
         self.central = central
+        self._seen_quote: Optional[Dict[str, Any]] = None       # D08: only kept, never decided with
         # M21 WP7: optional ledger sink, injected by the caller (the loop never
         # imports it). None, or a sink whose writer is disabled, changes nothing.
         self.ledger = ledger
@@ -199,7 +200,7 @@ class PaperLearningLoop:
         res: Dict[str, Any] = {"cycle_key": key, "at_utc": _iso(now), "skipped": None,
                                "interrupted_cycles": [], "recovered": [], "opened": [],
                                "closed": [], "review": [], "fees_finalized": [],
-                               "entry": None, "entry_block": None,
+                               "entry": None, "entry_block": None, "quote_at_send": None,
                                "errors": [], "data_source": getattr(self.broker, "data_source", None)}
         try:
             lock = CycleLock(self.lock_path, pid=self.pid, pid_alive=self.pid_alive,
@@ -224,7 +225,7 @@ class PaperLearningLoop:
                     outcome = "entry_submitted" if res["entry"] else "no_entry"
                     self.journal.finish_cycle(key, outcome, res["entry_block"],
                                               {k: res[k] for k in ("recovered", "opened", "closed",
-                                                                   "review", "errors", "entry")},
+                                                                   "review", "errors", "entry", "quote_at_send")},
                                               self._now())
             try:
                 self.journal.note()                         # the witness outside learns of this run's orders too
@@ -798,6 +799,7 @@ class PaperLearningLoop:
     def _quote_block(self, cand, now: datetime) -> Tuple[Optional[str], Optional[float]]:
         """Fresh live quote, enforced. Returns (block_reason, price)."""
         cfg = self.config
+        self._seen_quote = None
         quote_fn = getattr(self.broker, "quote", None)
         if not callable(quote_fn):
             return "quote_unsupported", None
@@ -828,6 +830,9 @@ class PaperLearningLoop:
         drift = abs(px - cand.entry_ref_price) / cand.entry_ref_price
         if drift > cfg.max_entry_drift_pct:
             return "entry_drift:%s:%.4f" % (cand.symbol, drift), None
+        # D08: only for the comparison of fills later. Nothing decides with it, so a missing bid or ask changes nothing.
+        side = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None  # noqa: E731
+        self._seen_quote = {"symbol": cand.symbol, "price": float(px), "bid": side(getattr(q, "bid", None)), "ask": side(getattr(q, "ask", None)), "as_of_utc": _iso(as_of), "source": str(getattr(q, "source", ""))[:40]}
         return None, float(px)
 
     def _changed_meanwhile(self) -> Optional[str]:
@@ -952,7 +957,7 @@ class PaperLearningLoop:
             return reject(why, decision_id, notional)
         if px > most:
             return reject("entry_drift:%s:above_the_limit" % cand.symbol, decision_id, notional)
-        res["quote"] = px
+        res["quote"], res["quote_at_send"] = px, self._seen_quote
         self._ledger_call("risk", res, cand, passed=True, reason=None, now=now, cycle_key=key,
                           decision_id=decision_id, notional_usd=notional)
         ref = "%s|%s" % (key, cand.symbol)
