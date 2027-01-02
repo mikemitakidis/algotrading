@@ -311,6 +311,13 @@ class TheRefusals(unittest.TestCase):
         k = len(w.truth["S007"])
         self.assertEqual((int(p.member["S007"].sum()), int(p.member["S008"].sum()), bool(p.member["S008"][k - 1]), bool(p.member["S008"][k])), (k, len(w.days) - k, False, True))
 
+    def test_nothing_from_outside_the_window(self):
+        w = World()
+        p = w.prepare(start=w.days[20], end=w.days[-10])
+        self.assertTrue(p.ready, p.why)
+        self.assertEqual({(ny(b).iloc[0], ny(b).iloc[-1]) for s, b in p.bars.items() if s != "S007"}, {(w.days[20], w.days[-10])})
+        self.assertEqual(p.report["member_days"], 8 * (len(w.days) - 29))
+
     def test_settings(self):
         w = World()
         for kw in (dict(origin="true"), dict(start=w.end), dict(max_lost=1.0), dict(max_lost=-0.1)):
