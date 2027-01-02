@@ -308,6 +308,56 @@ class TheWithdrawal(unittest.TestCase):
         h.tick(15)
         self.assertEqual(self.row(h)["state"], "REJECTED")
 
+    def test_two_steps_and_an_exit_during_the_time_stop(self):
+        h = waiting_entry(self, fill=0.3)
+        h.prices["AAA"], h.candidates = 100.0, []
+        h.tick(15)
+        self.assertEqual((self.row(h)["state"], position(h)), ("OPEN", 1.0))
+        real = h.broker.positions
+
+        def the_target_is_reached_right_now():
+            h.prices["AAA"], h.broker.positions = 111.0, real
+            return real()
+        h.broker.positions = the_target_is_reached_right_now
+        h.loop.config = dataclasses.replace(h.loop.config, max_hold_minutes=10)
+        r = h.tick(15)
+        self.assertEqual((r["closed"][0]["exit_reason"], r["review"], position(h)), ("take_profit", [], 0.0))
+
+    def test_a_dead_purchase_with_a_living_exit_is_not_ended(self):
+        """Nothing was bought, but a sell order still works: it would open a short position. Asked again, then the operator is called."""
+        h = waiting_entry(self)
+        real = h.broker.withdraw_entry
+
+        def leaves_an_exit(trade, **k):
+            r = real(trade, **k)
+            next(o for o in h.broker._s["orders"] if o["kind"] == "stop_loss")["status"] = "Submitted"
+            return r
+        h.broker.withdraw_entry = leaves_an_exit
+        for want in ("SUBMITTED", "SUBMITTED", "SUBMITTED", "NEEDS_REVIEW"):
+            stop(self, h)
+            self.assertEqual(self.row(h)["state"], want)
+
+    def test_orders_that_contradict_each_other(self):
+        h = waiting_entry(self)
+        real = h.broker.lookup_order_ref
+        h.broker.lookup_order_ref = lambda ref, since: (lambda lk: dataclasses.replace(lk, orders=[dataclasses.replace(o, account="OTHER") for o in lk.orders]))(real(ref, since))
+        r = stop(self, h)
+        self.assertEqual((self.row(h)["state"], r["review"][0]["reason"][:29]), ("NEEDS_REVIEW", "withdrawal: identity conflict"))
+
+    def test_the_candidate_ledger_says_cancelled(self):
+        import test_m21_1_wp7_ledger_wiring as WP7
+        db = WP7.LedgerDB(self)
+        h = WP7.with_ledger(self, D23.LoopHarness(self), db)
+        h.broker.slip_next_entry, h.prices["AAA"] = 5.0, 105.0
+        h.loop._quote_block = lambda cand, now: (None, 100.0)
+        cid = WP7.cid_of(h, h.candidates[0])
+        h.tick()
+        h.loop.journal.stop_now(account=h.broker.account, data_source="simulated", why="test", now=h.clock())
+        h.tick(15)
+        self.assertEqual((self.row(h)["state"], db.terminal(cid)), ("REJECTED", "cancelled"))
+        for report in db.report(h.db):
+            self.assertTrue(report.ok, report)
+
     def test_half_an_answer_proves_nothing(self):
         """The list of orders shows a dead order, but the executions could not be read; or the order says 0.4 and no execution is there yet."""
         for change in (dict(complete=False, reasons=["executions_unavailable"]), dict(fills=[], filled=0.4)):
