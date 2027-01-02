@@ -19,12 +19,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import _test_isolation  # noqa: E402
 _test_isolation.install()
 
+import _protected_transition as T  # noqa: E402
+import _test_operator  # noqa: E402
 from bot.broker_allocation import save_policy  # noqa: E402
 from bot.flywheel import init_flywheel_tables  # noqa: E402
 from bot.risk_authority import Authority  # noqa: E402
@@ -40,7 +43,6 @@ from test_m14_f_preflight import _seed_fresh_all_scopes, _valid_policy  # noqa: 
 REPO = Path(__file__).resolve().parent
 DAY = "2026-05-29"
 FILES = ("bot/risk_authority/ingest_ibkr_exposure.py", "bot/risk_authority/ingest_etoro_exposure.py")
-PATCH = REPO / "docs/research/m14_short_exposure/proposed_change.patch.txt"
 
 
 def load(root):
@@ -56,13 +58,13 @@ def load(root):
     return SimpleNamespace(ibkr=out[0].IBKRExposureAdapter, etoro=out[1].EtoroExposureAdapter)
 
 
-def patched():
+def version(after):
+    """Both adapters before or after the change, whichever of the two the repository holds."""
     tmp = Path(tempfile.mkdtemp())
     try:
         for f in FILES:
             (tmp / f).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(REPO / f, tmp / f)
-        subprocess.run(["git", "apply", "--unsafe-paths", str(PATCH)], cwd=tmp, check=True, capture_output=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(tmp.parent)))
+            (tmp / f).write_bytes(T.content(f, after))
         return load(tmp)
     finally:
         shutil.rmtree(tmp)
@@ -81,16 +83,16 @@ def read(a, *items):
 class Today(unittest.TestCase):
     def test_a_short_makes_the_capital_smaller(self):
         """The defect as it is on ``main``: 1,000 long and 3,000 short are counted as minus 2,000."""
-        self.assertEqual(read(load(REPO), item("AAA", 10), item("BBB", -30)).capital_deployed_usd, -2000.0)
+        self.assertEqual(read(version(False), item("AAA", 10), item("BBB", -30)).capital_deployed_usd, -2000.0)
 
-    def test_the_real_files_are_unchanged(self):
-        self.assertEqual([f for f in FILES if "no longer frees" in (REPO / f).read_text() or "it frees none" in (REPO / f).read_text()], [])
+    def test_the_real_files_are_one_of_the_two(self):
+        self.assertIn(T.state(), ("before", "after"))
 
 
 class Proposed(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.a = patched()
+        cls.a = version(True)
 
     def test_a_short_adds_to_the_capital(self):
         r = read(self.a, item("AAA", 10), item("BBB", -30))
@@ -129,23 +131,26 @@ class TheLimitsHold(unittest.TestCase):
         init_flywheel_tables(self.conn)
         save_policy(self.conn, _valid_policy(**{"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": "2099-01-01T00:00:00+00:00", "ibkr.max_single_trade_amount": 5000.0,
                                                 "ibkr.max_auto_trading_capital": 5000.0, "etoro.max_single_trade_amount": 5000.0, "etoro.max_auto_trading_capital": 5000.0}))
+        _test_operator.install(self)
+        _test_operator.highest_limits(self.conn)                                # signed by a test key, where M14 itself asks for it
         _seed_fresh_all_scopes(self.conn)
 
     def ask(self, a, *items, amount=1500.0, symbol="NEW"):
         rows = [_position_dict_from_portfolio_item(i) for i in items]
         ingest_exposure_once(self.conn, scope="ibkr_paper", adapter=a.ibkr("ibkr_paper", positions_reader=lambda: rows, account_reader=lambda: {"equity_usd": 100000.0}))
+        _test_operator.m14_value(self.conn, at=datetime.now(timezone.utc).isoformat())       # the account's value, for the gate of m14_drawdown.patch.txt
         return run_risk_preflight(self.conn, broker_scope="ibkr_paper", request=TradeRequest(symbol=symbol, amount_usd=amount, side="long", sl=1.0, tp=9.0), current_authority=Authority.AUTO_ALLOWED,
                                   actor="t", market_open=True, quote_age_sec=1.0, quote_max_age_sec=30.0, spread_bps=1.0, spread_max_bps=50.0)
 
     def test_the_capital_limit_counts_a_short(self):
-        old, new = load(REPO), patched()
+        old, new = version(False), version(True)
         too_much = ("broker_capital_cap_exceeded",)
         for items, before, after in (([item("AAA", 30)], (), ()), ([item("AAA", 40)], too_much, too_much), ([item("AAA", -40)], (), too_much), ([item("AAA", 20), item("BBB", -20)], (), too_much), ([item("AAA", -30)], (), ())):
             self.assertEqual(self.ask(old, *items).reason_codes, before)
             self.assertEqual(self.ask(new, *items).reason_codes, after)
 
     def test_the_exposure_per_symbol_counts_a_short(self):
-        for a, want in ((load(REPO), -4000.0), (patched(), 4000.0)):
+        for a, want in ((version(False), -4000.0), (version(True), 4000.0)):
             self.ask(a, item("AAA", -40))
             v = assemble_snapshot(self.conn).scopes["ibkr_paper"]
             self.assertEqual((v.capital_deployed, v.positions[0]["exposure_usd"], v.positions[0]["side"]), (want, want, "short"))

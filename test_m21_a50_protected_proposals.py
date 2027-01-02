@@ -1,8 +1,8 @@
 """test_m21_a50_protected_proposals.py: findings A50-1 (in M14 itself) and A50-5 to A50-9 (dashboard), 31 December 2026.
 
-**The two production files are NOT changed.** Both are protected and need the operator's approval. This test applies the proposed patches
-to copies in a temporary folder and shows every case twice: ``Today`` on the file as it is, ``Proposed`` on the patched copy. When a
-patch is approved and applied, its ``Today`` test fails on purpose: then it is removed.
+**This test changes no production file.** Both are protected and need the operator's approval. Every case is shown twice: ``Today`` on the
+file before the change, ``Proposed`` on the file with all four proposed patches together. Both contents are recorded in
+``_protected_transition.py``, so the test says the same before and after the change is approved and made.
 
 EVIDENCE CLASS: OFFLINE. No broker, no network; every .env is one of the test's own.
 """
@@ -26,12 +26,12 @@ from unittest import mock
 import _test_isolation  # noqa: E402
 _test_isolation.install()
 
+import _protected_transition as T  # noqa: E402
 from bot.broker_allocation import DEFAULT_POLICY, load_policy, save_policy  # noqa: E402
 from bot.risk_authority import Authority  # noqa: E402
 from bot.risk_authority.snapshot import RiskSnapshot, ScopeView, _build_global_view  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
-DOCS = REPO / "docs/research/a50_protected_changes"
 FILES = {"engine": "bot/risk_authority/engine.py", "dashboard": "dashboard/app.py"}
 SCOPES = ("ibkr_live", "ibkr_paper", "etoro_real", "etoro_paper")
 HOSTILE = "<img src=x onerror=alert(1)>"
@@ -44,9 +44,7 @@ def load(case, which, patched):
     rel = FILES[which]
     (root / rel).parent.mkdir(parents=True)
     (root / "data").mkdir()
-    shutil.copy(REPO / rel, root / rel)
-    if patched:
-        subprocess.run(["git", "apply", "--unsafe-paths", str(DOCS / (which + ".patch.txt"))], cwd=root, check=True, capture_output=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent)))
+    (root / rel).write_bytes(T.content(rel, patched))                            # "proposed" is the file with all four patches together
     name = "_a50_%s_%s" % (which, "proposed" if patched else "today")
     spec = importlib.util.spec_from_file_location(name, root / rel)
     m = importlib.util.module_from_spec(spec)
@@ -86,13 +84,18 @@ class _Engine:
             d = dict(scope=s, realised_pnl_usd=0.0, realised_daily_loss=0.0, daily_pnl_available=True, daily_loss_block_active=False, pnl_status="fresh", pnl_fresh_reads_count=1, open_positions=0,
                      capital_deployed=0.0, peak_equity=None, drawdown_from_peak=0.0, exposure_status="exposure_fresh", exposure_fresh_reads_count=1, exposure_batch_id="b", last_ingested_at=t,
                      pnl_fetched_at_utc=t, exposure_fetched_at_utc=t)
-            return ScopeView(**dict(d, **(state if s == scope else {})))
+            known = {"drawdown_status": "known", "equity_as_of_utc": t}           # for the gates of m14_drawdown.patch.txt: the account's value is known
+            there = set(ScopeView.__dataclass_fields__)                           # as long as the repository has not got that patch, its view lacks the two fields
+            View = type("View", (ScopeView,), {k: v for k, v in known.items() if k not in there})
+            return View(**dict(d, **{k: v for k, v in known.items() if k in there}, **(state if s == scope else {})))
         scopes = {s: view(s) for s in SCOPES}
         E = self.E
-        r = E.decide(E.RiskContext(scope, "trade_open", Authority.AUTO_ALLOWED), RiskSnapshot(t, t[:10], scopes, _build_global_view(scopes)), E.TradeRequest("AAPL", amount, "long"),
+        r = E.decide(E.RiskContext(scope, "trade_open", Authority.AUTO_ALLOWED), RiskSnapshot(t, t[:10], scopes, _build_global_view(scopes), raw_evidence={"approved_limits": self.SIGNED}), E.TradeRequest("AAPL", amount, "long"),
                      policy=E.policy_view_from_allocation_policy(p))
         return r.result, tuple(r.reason_codes)
 
+    # What the operator has signed, for the gate of m14_drawdown.patch.txt: higher than everything asked here, so that each test still asks its own question
+    SIGNED = {"ibkr.max_auto_trading_capital": 1e9, "ibkr.max_single_trade_amount": 1e9, "ibkr.max_daily_loss": 1e9, "ibkr.max_open_positions": 1e9, "global.max_auto_trading_capital": 1e9}
     SET = {"ibkr.max_auto_trading_capital": 1500.0, "ibkr.max_single_trade_amount": 1500.0, "ibkr.max_daily_loss": 100.0, "ibkr.max_open_positions": 1, "global.max_auto_trading_capital": 5000.0}
 
 
@@ -142,7 +145,14 @@ class EngineProposed(_Engine, unittest.TestCase):
         for action, want in (("trade_close", None), ("query_authority", None), ("trade_open", "limit_not_set")):
             self.assertEqual(E._gate_limits_set(E.RiskContext("ibkr_paper", action, Authority.AUTO_ALLOWED), None, None, v), want)
         self.assertIn("limit_not_set", E.RECOVERY_PATHS)
-        self.assertEqual([n for n, _ in E._GATES].index("limits_set") + 1, [n for n, _ in E._GATES].index("amount_valid"))
+        names = [n for n, _ in E._GATES]
+        self.assertEqual(names[names.index("limits_set"):][:3], ["limits_set", "limits_approved", "amount_valid"])
+
+    def test_nothing_signed_is_no_new_trade(self):
+        with mock.patch.object(type(self), "SIGNED", {}):
+            self.assertEqual(self.ask(self.SET), ("block", ("limits_not_approved",)))
+        with mock.patch.object(type(self), "SIGNED", dict(self.SIGNED, **{"ibkr.max_daily_loss": 99.99})):
+            self.assertEqual(self.ask(self.SET), ("block", ("limits_not_approved",)))
 
     def test_limits_that_are_set_mean_what_they_meant(self):
         for state, want in ((dict(capital_deployed=1400.0), "allow"), (dict(capital_deployed=1400.5), "block"), (dict(realised_daily_loss=99.99), "allow"), (dict(realised_daily_loss=100.0), "block"), (dict(realised_daily_loss=100.5), "block"), (dict(open_positions=1), "block")):
@@ -645,8 +655,10 @@ def html_operands(js):
 
 
 class Unchanged(unittest.TestCase):
-    def test_the_production_files_are_those_of_50(self):
+    def test_the_production_files_are_the_recorded_ones(self):
+        """Before or after the change as a whole, never something else or a part of it."""
         import _protected_baselines as B
+        self.assertIn(T.state(), ("before", "after"))
         for f in FILES.values():
             self.assertEqual(B.worktree_blob(f), B.APPROVED_CHANGES[f].to_blob, f)
 

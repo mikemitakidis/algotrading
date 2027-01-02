@@ -1,0 +1,257 @@
+diff --git a/_protected_baselines.py b/_protected_baselines.py
+index 03cea4f..4332ccd 100644
+--- a/_protected_baselines.py
++++ b/_protected_baselines.py
+@@ -92,8 +92,8 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
+     ),
+     "dashboard/app.py": ApprovedChange(
+         from_blob="1bd8712c660348d0471ac8a56759c5880e868908",
+-        to_blob="44f890223538e4b74c40f3e09db7aff1eadac309",
+-        commit="e01ec2694a85c866c1582f280868e24021d4cfbb",
++        to_blob="a87d1c1e9c67f156894af3010d1544fb205efe82",
++        commit="@TRANSITION_COMMIT@",
+         approval="M21.1extra-D3b: one nav link + registration of the read-only, "
+                  "GET-only, auth-required paper-metrics blueprint (reviewed "
+                  "patch a4986d2, commit 7f65141, blob 564fc81); then M21 PR-e "
+@@ -103,7 +103,9 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
+                  "pkill, Popen or signals; external-bot inspection compares "
+                  "files and fails closed). sha256 pinned in test_m17. PR-e: operator "
+                  "GO 2026-11-08 for offline development and draft PRs only — PENDING "
+-                 "independent review and protected-transition approval",
++                 "independent review and protected-transition approval; "
++                 "then the change of January 2027 [@TRANSITION_COMMIT@]: dashboard.patch.txt (A50-5 to A50-9, R56-4, R56-5). Exactly the "
++                 "reviewed patches listed in _protected_transition.py",
+     ),
+     "bot/gateway_watchdog.py": ApprovedChange(
+         from_blob="6393afb93b1fce8f925fd5d5ff3b13fb4632ff2d",
+@@ -117,8 +119,8 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
+     ),
+     "bot/risk_authority/engine.py": ApprovedChange(
+         from_blob="e9251bc4e0e850b6c61af0b46346aebbfb9a8466",
+-        to_blob="080898e4b30136152fdb4288e7602511f842a76d",
+-        commit="2ef3a0f6e918d46b7d7e78603c8cb36f44c332f2",
++        to_blob="f21925232eeb6ba358cc8d54179b79f7618591e4",
++        commit="@TRANSITION_COMMIT@",
+         approval="M21 PR-a (BLK-1/BLK-4) [6feb45d + cb69449]: paper entries "
+                  "aggregate the cross-scope gates over their own paper account (real "
+                  "entries unchanged); ibkr_paper authorised by its own time-boxed D0 "
+@@ -129,17 +131,56 @@ APPROVED_CHANGES: Dict[str, ApprovedChange] = {
+                  "Then M22 C02 [2ef3a0f]: an empty, missing or malformed broker list allows "
+                  "nothing (it allowed every scope). Operator GO 2026-11-08 for "
+                  "offline development and draft PRs only — PENDING independent review "
+-                 "and protected-transition approval",
++                 "and protected-transition approval; "
++                 "then the change of January 2027 [@TRANSITION_COMMIT@]: engine.patch.txt (A50-1, R56-2) and m14_drawdown.patch.txt. Exactly the "
++                 "reviewed patches listed in _protected_transition.py",
+     ),
+     "bot/risk_authority/snapshot.py": ApprovedChange(
+         from_blob="8a882cbf1f478bfdf2bb30d4bf05f3c32d690cac",
+-        to_blob="f5e0b1eed05e83927fa67f5a8f30fec3a83d0038",
+-        commit="da810df1a7ef95b97a94107612077ff54a327fed",
++        to_blob="fb00f4d2177f88eeae1e23d611dba4ed3c235be0",
++        commit="@TRANSITION_COMMIT@",
+         approval="M21 PR-c (BLK-3): ScopeView carries the P&L and exposure fetch "
+                  "times recorded by the M14.C/M14.D writers (two defaulted fields, "
+                  "read-only). Operator GO 2026-11-08 for offline development and "
+                  "draft PRs only — PENDING independent review and protected-transition "
+-                 "approval",
++                 "approval; "
++                 "then the change of January 2027 [@TRANSITION_COMMIT@]: m14_drawdown.patch.txt. Exactly the "
++                 "reviewed patches listed in _protected_transition.py",
++    ),
++    "bot/risk_authority/ibkr_paper_reader.py": ApprovedChange(
++        from_blob="887efd4fbe960fd358768722edecefd94caa291e",
++        to_blob="13c18427da6eb6368889f4ea4622cb699531974d",
++        commit="@TRANSITION_COMMIT@",
++        approval="The change of January 2027: m14_drawdown.patch.txt. "
++                 "Exactly the reviewed patches listed in _protected_transition.py",
++    ),
++    "bot/risk_authority/exposure_reading.py": ApprovedChange(
++        from_blob="d98ac4234906886505ff7ae7f6244d1d95d9d57c",
++        to_blob="2dcea7ce9da567beade38d78ad937956a2645d3d",
++        commit="@TRANSITION_COMMIT@",
++        approval="The change of January 2027: m14_drawdown.patch.txt. "
++                 "Exactly the reviewed patches listed in _protected_transition.py",
++    ),
++    "bot/risk_authority/ingest_exposure.py": ApprovedChange(
++        from_blob="445a33e4713ae32836fcb9a06933909df824ae39",
++        to_blob="065b440fb3293165f78fea80b29f3951d0215a48",
++        commit="@TRANSITION_COMMIT@",
++        approval="The change of January 2027: m14_drawdown.patch.txt. "
++                 "Exactly the reviewed patches listed in _protected_transition.py",
++    ),
++    "bot/risk_authority/ingest_ibkr_exposure.py": ApprovedChange(
++        from_blob="f0c8b77b088882962b7aaa618ba1931549ebc164",
++        to_blob="8618e0f4bd10c8325619619309710df7add24e02",
++        commit="@TRANSITION_COMMIT@",
++        approval="The change of January 2027: m14_drawdown.patch.txt and proposed_change.patch.txt (#55). "
++                 "Exactly the reviewed patches listed in _protected_transition.py",
++    ),
++    "tools/ingest_exposure_state.py": ApprovedChange(
++        from_blob="c9f04c4aa28ebfb73c253a689146864a9d40285b",
++        to_blob="d684d89fd148e5075f626150948650e93308b89f",
++        commit="@TRANSITION_COMMIT@",
++        approval="The change of January 2027: m14_drawdown.patch.txt. "
++                 "Exactly the reviewed patches listed in _protected_transition.py",
+     ),
+ }
+ 
+diff --git a/test_m14_e_engine.py b/test_m14_e_engine.py
+index 5a90ffd..45fdbcc 100644
+--- a/test_m14_e_engine.py
++++ b/test_m14_e_engine.py
+@@ -310,7 +310,7 @@ class TestEnginePurity(unittest.TestCase):
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+-# 2. Gate ordering — one test per gate (25)
++# 2. Gate ordering — one test per gate (27)
+ # ─────────────────────────────────────────────────────────────────────────────
+ 
+ 
+@@ -321,10 +321,11 @@ class TestGateOrdering(unittest.TestCase):
+ 
+     def test_gate_count_matches_plan(self):
+         # The approved plan says 24 gates; the shipped code adds one
+-        # final data_staleness sweep for a total of 25. Either is
+-        # acceptable; what we check is that the count is announced
+-        # truthfully (no off-by-one bug).
+-        self.assertEqual(len(_GATES), 25)
++        # final data_staleness sweep for a total of 25. January 2027 adds
++        # limits_set (engine.patch.txt) and limits_approved
++        # (m14_drawdown.patch.txt): 27.
++        self.assertEqual(len(_GATES), 27)
++        self.assertEqual(len({n for n, _ in _GATES}), 27)
+ 
+     def test_gate_1_policy_invalid(self):
+         # Snapshot with empty scopes => policy_invalid reason.
+diff --git a/test_m15_3_b_manual_reset.py b/test_m15_3_b_manual_reset.py
+index 4f850cd..584df79 100644
+--- a/test_m15_3_b_manual_reset.py
++++ b/test_m15_3_b_manual_reset.py
+@@ -1405,6 +1405,8 @@ class TestProtectedFilesUntouched(unittest.TestCase):
+             if not full.exists():
+                 continue
+             d = self._git_diff(f)
++            if _protected_baselines.is_approved_change(self._BASELINE, f):
++                continue
+             self.assertEqual(d.strip(), "",
+                 f"broker-related file {f} must not be touched in M15.3.B; "
+                 f"diff:\n{d[:400]}")
+diff --git a/test_m21_c5b_protected_baselines.py b/test_m21_c5b_protected_baselines.py
+index ba6bdf2..9535473 100644
+--- a/test_m21_c5b_protected_baselines.py
++++ b/test_m21_c5b_protected_baselines.py
+@@ -38,6 +38,7 @@ from pathlib import Path
+ import _test_isolation  # noqa: E402
+ _test_isolation.install()
+ import _protected_baselines as PB  # noqa: E402
++import _protected_transition as PT  # noqa: E402
+ 
+ REPO = Path(__file__).resolve().parent
+ 
+@@ -62,7 +63,20 @@ _GUARD_BASELINES = {
+     # M21 PR-c: ...and the snapshot.
+     "bot/risk_authority/snapshot.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
+                                        "d73a04a", "ceb8cd5"),
++    # January 2027: the four reviewed patches (_protected_transition.py).
++    "bot/risk_authority/ibkr_paper_reader.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
++                                                "13a3aa4"),
++    "bot/risk_authority/exposure_reading.py": ("648682c", "60281c4", "ae8fb0d", "384e484"),
++    "bot/risk_authority/ingest_exposure.py": ("648682c", "60281c4", "ae8fb0d", "384e484"),
++    "bot/risk_authority/ingest_ibkr_exposure.py": ("648682c", "60281c4", "ae8fb0d", "384e484",
++                                                   "d73a04a"),
++    "tools/ingest_exposure_state.py": ("648682c", "60281c4", "ae8fb0d", "384e484"),
+ }
++# What these three files were before the change of January 2027. The tests below that describe
++# an earlier transition line by line go up to here; the rest is exactly the reviewed patches.
++_C02_ENGINE_BLOB = "080898e4b30136152fdb4288e7602511f842a76d"
++_PRC_SNAPSHOT_BLOB = "f5e0b1eed05e83927fa67f5a8f30fec3a83d0038"
++_PRE_APP_BLOB = "44f890223538e4b74c40f3e09db7aff1eadac309"
+ # M21.1extra-D3's approved dashboard/app.py content (7f65141); M21 PR-e builds on it.
+ _D3_APP_BLOB = "564fc812ef15e2cc088ab84f1e377021a18b8e99"
+ # M21.1 A01's approved scanner content (produced by 6242bde); WP6 builds on it.
+@@ -137,7 +151,7 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
+         # that read an empty broker list as "all" (and rewrites one comment). None
+         # removes a gate or a threshold or adds I/O or an order call.
+         e = PB.APPROVED_CHANGES["bot/risk_authority/engine.py"]
+-        rc, out = _git("diff", "--unified=0", e.from_blob, e.to_blob)
++        rc, out = _git("diff", "--unified=0", e.from_blob, _C02_ENGINE_BLOB)
+         self.assertEqual(rc, 0)
+         removed = [l[1:].strip() for l in out.splitlines()
+                    if l.startswith("-") and not l.startswith("---")]
+@@ -169,7 +183,7 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
+         self.assertTrue(env_reads[0].startswith("ibkr_live_confirmed = (env_overrides and"))
+         self.assertEqual(sum("_aggregate_view(snap, ctx.broker_scope)" in l
+                              for l in code), 5)
+-        rc, new = _git("cat-file", "-p", e.to_blob)                 # thresholds unchanged
++        rc, new = _git("cat-file", "-p", _C02_ENGINE_BLOB)                 # thresholds unchanged
+         self.assertEqual(rc, 0)
+         self.assertIn("pnl_max_age_sec: int = 300", new)
+         self.assertIn("exposure_max_age_sec: int = 120", new)
+@@ -177,7 +191,7 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
+ 
+     def test_snapshot_transition_only_adds_the_fetch_times(self):
+         e = PB.APPROVED_CHANGES["bot/risk_authority/snapshot.py"]
+-        rc, out = _git("diff", "--unified=0", e.from_blob, e.to_blob)
++        rc, out = _git("diff", "--unified=0", e.from_blob, _PRC_SNAPSHOT_BLOB)
+         self.assertEqual(rc, 0)
+         removed = [l for l in out.splitlines()
+                    if l.startswith("-") and not l.startswith("---")]
+@@ -218,7 +232,7 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
+         # the pkill-then-relaunch thread; no route, decorator or auth line goes,
+         # and the only command added is systemctl through _systemctl.
+         e = PB.APPROVED_CHANGES["dashboard/app.py"]
+-        rc, out = _git("diff", "--unified=0", _D3_APP_BLOB, e.to_blob)
++        rc, out = _git("diff", "--unified=0", _D3_APP_BLOB, _PRE_APP_BLOB)
+         self.assertEqual(rc, 0)
+         removed = [l[1:].strip() for l in out.splitlines()
+                    if l.startswith("-") and not l.startswith("---")]
+@@ -242,6 +256,20 @@ class TestApprovedTableMatchesHistory(unittest.TestCase):
+         self.assertEqual(rc, 0)
+         self.assertNotIn("pkill", new)
+ 
++    def test_the_change_of_january_is_exactly_the_four_reviewed_patches(self):
++        # Built anew from the files before the change and the patches in docs/research, never from the files as they are.
++        built = PT.built()
++        self.assertEqual(sorted(built), sorted(PT.FILES))
++        self.assertEqual({rel: PT.blob(data) for rel, data in built.items()},
++                         {rel: new for rel, (_, new) in PT.FILES.items()})
++        self.assertEqual(PT.state(), "after")
++        for rel, e in PB.APPROVED_CHANGES.items():
++            if rel in PT.FILES:
++                self.assertEqual(e.to_blob, PT.FILES[rel][1], rel)
++        self.assertEqual((_C02_ENGINE_BLOB, _PRC_SNAPSHOT_BLOB, _PRE_APP_BLOB),
++                         tuple(PT.FILES[rel][0] for rel in ("bot/risk_authority/engine.py", "bot/risk_authority/snapshot.py",
++                                                            "dashboard/app.py")))
++
+     def test_approving_commit_is_ancestor_and_produced_to_blob(self):
+         for rel, e in PB.APPROVED_CHANGES.items():
+             with self.subTest(rel=rel):
+--- a/test_m17_backtesting.py
++++ b/test_m17_backtesting.py
+@@ -3725,16 +3725,21 @@
+     # (GET-only, auth-required) and adds one nav link. No other change.
+     # M21 PR-e (H-1/F-7): bot control only through systemd and Gate A-0's
+     # ALLOW_BOT_START; no route launches, kills or signals a process (re-pinned).
+-    "dashboard/app.py": "c1dab756f648f9baf2deafb667f7da2771c21c9cbe98a3d5477c74bd72b4e6df",
++    # January 2027: the reviewed patches of _protected_transition.py (re-pinned).
++    "dashboard/app.py": "12c62f2cda7250245766bd037551fa901b09c69050488a1ca4ba89481903ba0d",
+     # M21 PR-a (BLK-1/BLK-4): paper entries aggregate the cross-scope gates over
+     # their own paper account; ibkr_paper authorised by its own time-boxed D0
+     # lane, ibkr_live by family AND lane. Exact transition proven in
+     # test_m21_c5b_protected_baselines; no threshold changed.
+     # M21 PR-c (BLK-3): reading ages enforced (re-pinned after PR-a).
+     # M22 C02: an empty or malformed broker list allows nothing (re-pinned).
+-    "bot/risk_authority/engine.py": "c444817dd6b27b73fa240c6d8f16a67af329cb60ef00a3d686ac4220cea86be5",
++    # January 2027: the reviewed patches of _protected_transition.py (re-pinned).
++    "bot/risk_authority/engine.py": "b05623cda0d6cbcf170112f8e23ba191f271bac7b4aad5b1f12c70c78a894a81",
+     # M21 PR-c (BLK-3): ScopeView carries the readings' fetch times.
+-    "bot/risk_authority/snapshot.py": "d886ed4c639e586dc7e91eb246e71cb87a968d8afd9e16ae9bfe440382fa7e9e",
++    # January 2027: the reviewed patches of _protected_transition.py (re-pinned).
++    "bot/risk_authority/snapshot.py": "87455badfad3733e6e1d0e3f1c9d603420c042e2a54d07b69a3a22c101b91b2d",
++    # January 2027: m14_drawdown.patch.txt, see _protected_transition.py.
++    "bot/risk_authority/ibkr_paper_reader.py": "9bbfdfe4893cb5cff1602566e000481c5b61652c269308d45c50d4b0d8fb8044",
+ }
+ 
+ # Forbidden imports for any module in bot/backtesting/ (except
