@@ -77,24 +77,26 @@ def apply(root, patches=PATCHES, repo=REPO):
 
 
 @functools.lru_cache(maxsize=None)
-def built(repo=REPO):
-    """{file: bytes} of all four patches on the files before the change. Nothing is taken from the files as they are now."""
+def built(repo=REPO, patches=PATCHES):
+    """{file: bytes} of the patches on the files before the change. Nothing is taken from the files as they are now."""
     root = Path(tempfile.mkdtemp(prefix="transition_"))
     try:
         for rel, (old, _) in FILES.items():
             if old is not None:
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_bytes(before(rel, repo))
-        apply(root, repo=repo)
+        apply(root, patches, repo)
         return {str(f.relative_to(root)): f.read_bytes() for f in sorted(root.rglob("*")) if f.is_file()}
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def content(rel, after, repo=REPO):
+def content(rel, after, repo=REPO, alone=None):
+    """``alone``: as long as the change is not made, only these patches. For a test that loads one file beside the repository's others, which do
+    not know the other patches yet. Once the change is made it gets the final file like everybody else."""
     if not after:
         return before(rel, repo)
-    return (repo / rel).read_bytes() if state(repo) == "after" else built(repo)[rel]
+    return (repo / rel).read_bytes() if state(repo) == "after" else built(repo, alone or PATCHES)[rel]
 
 
 if __name__ == "__main__":
