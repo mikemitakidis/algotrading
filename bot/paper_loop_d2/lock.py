@@ -12,11 +12,19 @@ Contract:
     lock -> remove and retry the atomic create.
   - Always released on normal completion AND on exception (context manager),
     and only a lock WE actually acquired is removed.
+  - A50-12: looking at an old lock, removing it and writing the new one happen
+    under a kernel lock on ``<path>.guard``, so two starters can never both win
+    and a lock that is just being written is never taken for a corrupt one. The
+    kernel frees the guard when its process ends, however it ends.
+  - A50-12: the file also says WHICH process had the number (boot id and start
+    time). If that number now belongs to another program, the lock is stale.
+    Without that entry (an older file) a living number is respected as before.
 
 No daemon, no cron, no systemd. D2.0 only defines/tests the lock contract.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from datetime import datetime, timezone
@@ -42,6 +50,15 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _process(pid: int) -> Optional[str]:
+    """Boot and start time of this process; None if the system does not say."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as b, open("/proc/%d/stat" % pid) as f:
+            return "%s:%s" % (b.read().strip(), f.read().rpartition(")")[2].split()[19])
+    except (OSError, IndexError):
+        return None
+
+
 class CycleLock:
     """Advisory single-holder lock backed by an atomically-created JSON file."""
 
@@ -64,7 +81,8 @@ class CycleLock:
     def _payload_bytes(self) -> bytes:
         payload = {"pid": self._pid,
                    "started_at_utc": self._clock().astimezone(
-                       timezone.utc).isoformat()}
+                       timezone.utc).isoformat(),
+                   "process": _process(self._pid)}
         return json.dumps(payload).encode("utf-8")
 
     def _read(self) -> Optional[dict]:
@@ -85,11 +103,28 @@ class CycleLock:
         except (TypeError, ValueError):
             return -1
 
+    def _holder_lives(self, data: dict) -> bool:
+        owner = self._owning_pid(data)
+        if not self._pid_alive(owner):
+            return False
+        was, now = data.get("process"), _process(owner)
+        return not (was and now and was != now)      # the number belongs to another program now
+
     def acquire(self) -> "CycleLock":
         parent = os.path.dirname(self._path)
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
+        guard = os.open(self._path + ".guard", os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise LockHeld("cycle lock at %s is being taken by another process" % self._path)
+            return self._acquire_guarded()
+        finally:
+            os.close(guard)
 
+    def _acquire_guarded(self) -> "CycleLock":
         for _ in range(self._MAX_RECLAIM_RETRIES):
             try:
                 fd = os.open(self._path,
@@ -100,12 +135,11 @@ class CycleLock:
                 if data is None:
                     # vanished between EXCL-fail and read -> retry create.
                     continue
-                owner = self._owning_pid(data)
                 # ANY live owning pid blocks -- including our own pid.
-                if self._pid_alive(owner):
+                if self._holder_lives(data):
                     raise LockHeld(
                         "cycle lock held by live pid %s at %s"
-                        % (owner, self._path))
+                        % (self._owning_pid(data), self._path))
                 # stale or corrupt -> reclaim: remove then retry atomic create.
                 try:
                     os.remove(self._path)

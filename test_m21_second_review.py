@@ -277,7 +277,10 @@ class TheWithdrawal(unittest.TestCase):
         h.kill = True
         r = stop(self, h)
         self.assertEqual((self.row(h)["state"], len(working(h, "entry")), r["errors"]), ("SUBMITTED", 1, ["withdrawal_pending:AAA:partly_filled"]))
-        h.tick(15), h.tick(15), h.tick(15)
+        with mock.patch.object(h.loop, "kill_switch_active", lambda: 1 / 0):          # unreadable counts as on
+            h.tick(15)
+        self.assertEqual(len(working(h, "entry")), 1)
+        h.tick(15), h.tick(15)
         self.assertEqual(self.row(h)["state"], "NEEDS_REVIEW")
         h.kill = False                                                              # the operator ends the kill switch: now it is brought to its end
         h.tick(15)
