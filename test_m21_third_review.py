@@ -520,6 +520,12 @@ class TheLossOfTheDay(unittest.TestCase):
             c.execute("UPDATE daily_state_per_broker SET broker_scope='ibkr_live' WHERE date='2027-01-20'")          # another account is no evidence
         self.assertEqual(self.verdict(t), ("UNKNOWN", "the loss of the day cannot be proven"))
 
+    def test_a_damaged_record_of_m14s_stops_alone_is_no_qualifying_day(self):
+        t = self.program()
+        with contextlib.closing(sqlite3.connect(t.data / "signals.db")) as c, c:
+            c.execute("CREATE TABLE m14_risk_events (n INTEGER)")                                            # everything else can be read
+        self.assertEqual(self.verdict(t), ("UNKNOWN", "the record of permanent stops cannot be read"))
+
     def test_the_lower_limit_of_the_page_counts(self):
         t = S2.H.TheProgram("test_three_days")
         t.setUp()
