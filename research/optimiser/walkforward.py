@@ -180,7 +180,8 @@ def _slice(bars, tl, w: Window, membership=None):
 def reprice(res: E.EngineResult, bars: Mapping[str, pd.DataFrame], genome: Genome, model: EconomicsModel, *,
             size_mult: float = 1.0, actions: Optional[Mapping[str, CorporateActions]] = None,
             basis: str = "split_adjusted") -> List:
-    """WP12 economics for every trade of a GROSS engine run (fees and slippage 0)."""
+    """WP12 economics for every trade of a GROSS engine run (fees and slippage 0).
+    ``actions`` None: an invented market without any (``run`` refuses that for real bars). Given, but without this symbol: not verified."""
     out = []
     sig_cache: Dict[str, pd.DataFrame] = {}
     for t in res.trades:
@@ -201,7 +202,7 @@ def reprice(res: E.EngineResult, bars: Mapping[str, pd.DataFrame], genome: Genom
                          entry_bar=fb(e_i), exit_bar=None if t.exit_reason in ("eod", "delisted") else fb(x_i))
         liq = liquidity_asof(b, t.decision_ts, symbol=t.symbol)
         out.append((t, price_trade(spec, model=model, entry_liq=liq,
-                                   actions=(actions or {}).get(t.symbol, CorporateActions(True)), basis=basis)))
+                                   actions=CorporateActions(True) if actions is None else actions.get(t.symbol, CorporateActions(False)), basis=basis)))
     return out
 
 
@@ -270,7 +271,11 @@ def require_close_stamped(bars: Mapping[str, pd.DataFrame]) -> None:
 def run_template(template: str, bars: Mapping[str, pd.DataFrame], cfg: WFConfig, *, ledger: Ledger,
                  data_seed: int, sealed: Optional[SealedHistory] = None,
                  membership: Optional[Mapping[str, np.ndarray]] = None,
-                 actions: Optional[Mapping[str, CorporateActions]] = None, origin: str = "synthetic") -> Dict:
+                 actions: Optional[Mapping[str, CorporateActions]] = None, origin: str = "synthetic",
+                 full_membership: Optional[Mapping[str, np.ndarray]] = None) -> Dict:
+    """``membership`` covers ``bars``; ``full_membership`` also the sealed part, for the one-shot test."""
+    if sealed is not None and membership is not None and full_membership is None:
+        raise ValueError("the sealed history needs its membership too")
     if origin not in ("synthetic", "real"):
         raise ValueError("origin must be 'synthetic' or 'real'")
     if origin == "real":
@@ -355,7 +360,7 @@ def run_template(template: str, bars: Mapping[str, pd.DataFrame], cfg: WFConfig,
            "verdict": verdict, "reasons": reasons, "holdout": {"status": HOLDOUT_NOT_RUN}}
     if verdict == PASS and sealed is not None:
         out["holdout"] = _holdout(template, cfg, ledger=ledger, family=family, sealed=sealed, research=bars,
-                                  data_seed=data_seed, membership=membership, actions=actions)
+                                  data_seed=data_seed, membership=membership, actions=actions, full_membership=full_membership)
     ledger.append("wf_run", {k: v for k, v in out.items() if k != "folds"} | {"n_folds": len(fold_rows)},
                   ref_id=family)
     return out
@@ -397,7 +402,7 @@ def _verdict(s: Dict, cfg: WFConfig) -> Tuple[str, List[str]]:
     return PASS, reasons
 
 
-def _holdout(template, cfg, *, ledger, family, sealed: SealedHistory, research, data_seed, membership, actions):
+def _holdout(template, cfg, *, ledger, family, sealed: SealedHistory, research, data_seed, membership, actions, full_membership=None):
     tl = timeline_of(research)
     axes = cfg.axes_for(template)
     genomes, _ = SR.grid(template, axes)
@@ -410,8 +415,8 @@ def _holdout(template, cfg, *, ledger, family, sealed: SealedHistory, research, 
     ftl = timeline_of(full)
     lo = int(np.searchsorted(ftl.asi8, sealed.seal_ts.value))
     w = Window(lo, len(ftl) - 1)
-    o = _oos(pick, full, ftl, w, cfg, None, actions)
-    st = _oos(pick, full, ftl, w, cfg, None, actions, model=cfg.economics.scale(cfg.stress))
+    o = _oos(pick, full, ftl, w, cfg, full_membership, actions)
+    st = _oos(pick, full, ftl, w, cfg, full_membership, actions, model=cfg.economics.scale(cfg.stress))
     ok = o["n_trades"] >= max(5, cfg.min_oos_trades // 4) and o["n_inconclusive"] == 0
     status = (INCONCLUSIVE if not ok else PASS if (_sharpe_ann(o["returns"]) > 0 and _sharpe_ann(st["returns"]) > 0)
               else FAIL)
@@ -433,15 +438,19 @@ def run(bars: Mapping[str, pd.DataFrame], cfg: WFConfig = WFConfig(), *, ledger:
         raise ValueError("origin must be 'synthetic' or 'real'")
     if origin == "real":
         require_close_stamped(bars)
+        if actions is None or set(bars) - set(actions):
+            raise ValueError("real bars need a list of corporate actions for every symbol, an empty one too")
+    if membership is not None and (set(bars) - set(membership) or any(len(membership[s]) != len(bars[s]) for s in bars)):
+        raise ValueError("membership must cover every bar of every symbol")
     tl = timeline_of(bars)
     seal_ts = tl[int(len(tl) * (1.0 - cfg.holdout_frac))]
     sealed = SealedHistory(ledger, holdout_name, bars, seal_ts)
     research = sealed.research_bars
     mem = None
     if membership is not None:
-        mem = {s: np.asarray(membership[s], dtype=bool)[:len(research[s])] for s in research if s in membership}
+        mem = {s: np.asarray(membership[s], dtype=bool)[:len(research[s])] for s in research}
     per = {t: run_template(t, research, cfg, ledger=ledger, data_seed=data_seed, sealed=sealed, membership=mem,
-                           actions=actions, origin=origin) for t in cfg.templates}
+                           actions=actions, origin=origin, full_membership=membership) for t in cfg.templates}
     return {"origin": origin, "seal_ts_utc": seal_ts.isoformat(), "config": _cfg_dict(cfg), "templates": per,
             "ledger_tip": ledger.tip_hash, "ledger_ok": ledger.verify().ok,
             "banner": "SYNTHETIC: describes the machinery, not a market" if origin == "synthetic" else ""}
