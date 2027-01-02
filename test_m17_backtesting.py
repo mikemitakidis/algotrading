@@ -4322,6 +4322,8 @@ class G10_Hygiene(unittest.TestCase):
             # hygiene guard + testing notes (operator-approved bump).
             "test_hygiene_suite.py",
             "docs/TESTING.md",
+            "docs/runbooks/paper/operator_approval.py",
+            "docs/runbooks/paper/paper_short_check.py",
             # pre-M19 Group B (ISSUE-020): static quarantine guard keeping the
             # script-style operator tests non-discoverable (operator-approved).
             "test_quarantine_guard.py",
@@ -4647,6 +4649,8 @@ class G10_Hygiene(unittest.TestCase):
             "test_m13_5_signal_only.py",
             "test_m14_e_engine.py",
             "test_m14_f_preflight.py",
+            "test_m14_short_exposure.py",
+            "test_m21_paper_short_check.py",
             "test_m13_4a_allocation.py",
         }
         # Per-sub-milestone closeout docs: docs/M17_A_closeout.md,

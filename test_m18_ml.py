@@ -10481,6 +10481,8 @@ class G10_Hygiene(unittest.TestCase):
             "test_m21_readonly_bundle_output.py",
             "test_m21_a2_dependency_and_gateway.py",
             "docs/NEXT_WORK_REGISTER.md",
+            "docs/runbooks/paper/operator_approval.py",
+            "docs/runbooks/paper/paper_short_check.py",
             # M18 recovery-scope artifacts (this branch reconstructs
             # M18 from transcripts; these document/support that effort).
             ".gitignore",
@@ -10804,6 +10806,8 @@ class G10_Hygiene(unittest.TestCase):
             "test_m13_5_signal_only.py",
             "test_m14_e_engine.py",
             "test_m14_f_preflight.py",
+            "test_m14_short_exposure.py",
+            "test_m21_paper_short_check.py",
             "test_m13_4a_allocation.py",
         }
         allowed_doc_regex = re.compile(
