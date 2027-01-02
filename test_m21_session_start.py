@@ -186,6 +186,20 @@ class TheLoop(_Session):
             with self.assertRaisesRegex(BrokerUnavailable, "did not arrive completely"):
                 b.positions()
 
+    def test_only_the_list_that_is_needed_counts(self):
+        b = self.broker()
+        self.silent = {"account": "none"}
+        self.assertEqual([p.qty for p in b.positions()], [100.0])
+
+    def test_before_a_sale_the_list_has_to_be_complete(self):
+        """Otherwise "0 shares" would be taken for a proof that the position is not ours."""
+        b = self.broker()
+        ib = b._ib_factory()
+        self.assertEqual((b._contract_qty(ib, "1"), b._contract_qty(ib, "2")), (100.0, 0))
+        self.silent = {"positions": "none"}
+        with self.assertRaises(BrokerUnavailable):
+            b._contract_qty(b._ib_factory(), "1")
+
     def test_what_needs_no_positions_goes_on(self):
         """A waiting purchase can still be withdrawn: that only needs the orders."""
         b = self.broker()
