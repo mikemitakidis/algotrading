@@ -645,6 +645,7 @@ class TheWitness(unittest.TestCase):
             self.assertTrue(s.tick(h).startswith("risk_halt"), how)
             with sqlite3.connect(h.db) as c:
                 self.assertIn("journal_not_the_latest:" + want, [r[0] for r in c.execute("SELECT why FROM loop_risk_events")])
+            self.assertIsNone(self.last(h)[1])                                       # it was stopped, or nobody knows: then no highest value is handed on
             n = len(s.kinds(h))
             s.tick(h)
             self.assertEqual(len(s.kinds(h)), n)                                    # written once
@@ -674,6 +675,20 @@ class TheWitness(unittest.TestCase):
             c.execute("DELETE FROM loop_orders")
         shutil.copy(h.db + ".copy", h.db)
         self.assertTrue(s.tick(h, 100_000.0).startswith("risk_halt:journal_not_the_latest:older"))
+
+    def test_a_changed_journal(self):
+        """Not an old copy, but the same file with something taken out of it: the stop, or an order from before."""
+        for sql in ("DROP TRIGGER loop_risk_events_no_delete; DELETE FROM loop_risk_events WHERE kind='HALT'; UPDATE paper_equity_snapshots SET net_liquidation=net_liquidation", "DELETE FROM loop_orders WHERE client_ref='a'"):
+            s, h = self.running()
+            with sqlite3.connect(h.db) as c:
+                for ref, at in (("a", "2026-01-01"), ("b", "2026-01-02")):
+                    c.execute("INSERT INTO loop_orders (client_ref, cycle_key, symbol, direction, qty, state, data_source, planned_at_utc, updated_at_utc) VALUES (?,'k',?,'long',1,'CLOSED','ibkr_paper',?,?)", (ref, ref, at, at))
+            if "HALT" in sql:
+                h.loop.journal.stop_now(account=h.broker.account, data_source="ibkr_paper", why="test", now=h.clock())
+            s.tick(h, 100_000.0)
+            with contextlib.closing(sqlite3.connect(h.db)) as c:
+                c.executescript(sql)
+            self.assertTrue(s.tick(h, 100_000.0).startswith("risk_halt:journal_not_the_latest:older"), sql)
 
     def test_a_restore_does_not_lower_the_highest_value(self):
         s, h = self.running()
@@ -792,6 +807,8 @@ class TheStatus(unittest.TestCase):
         now = h.clock()
         for market, minutes, want in ((True, 32, OK), (True, 33, "UNKNOWN"), (None, 33, "UNKNOWN"), (False, 6000, OK), (True, -6, "UNKNOWN"), (False, -6, "UNKNOWN")):
             self.assertEqual(self.status(h, market_open=market, now=now + timedelta(minutes=minutes)).status, want, (market, minutes))
+        with mock.patch("bot.operator_approval.OPERATOR_KEY", ""):
+            self.assertIn("starting_point_not_signed", self.status(h).detail)          # the monitor checks the signature as the loop does
         shutil.copy(h.db, h.db + ".copy")
         s.tick(h, 80_000.0)
         self.assertEqual(self.status(h).status, ALARM)
@@ -947,6 +964,7 @@ class TheLock(unittest.TestCase):
         CycleLock(self.path).acquire().release()
         mine = CycleLock(self.path)
         mine.acquire()
+        self.assertRegex(json.loads(Path(self.path).read_text())["process"], r"^[0-9a-f-]{36}:\d+$")
         with self.assertRaises(LockHeld):                                           # a living holder is still respected
             CycleLock(self.path).acquire()
         mine.release()
