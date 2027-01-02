@@ -383,8 +383,8 @@ class PaperLearningLoop:
         for o in rows:
             ref, review = o["client_ref"], o["state"] == "NEEDS_REVIEW"
             why = self._stopped() or (None if o["withdraw_requested_at_utc"] else self._no_longer(o, kill, now, res))
-            if not why and (review or not o["withdraw_requested_at_utc"]):
-                continue
+            if not why and not o["withdraw_requested_at_utc"]:
+                continue                                    # once asked for, it is asked for until the order is settled, also under review
             if not (review and o["withdraw_requested_at_utc"]):
                 self.journal.update_fields(ref, o["state"], now, withdraw_requested_at_utc=o["withdraw_requested_at_utc"] or _iso(now), withdraw_reason=(o["withdraw_reason"] or why or "")[:200],
                                            withdraw_attempts=int(o["withdraw_attempts"] or 0) + 1)

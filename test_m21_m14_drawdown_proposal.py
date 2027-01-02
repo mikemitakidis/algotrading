@@ -597,6 +597,9 @@ class InsideTheThirdReview(_Inside):
         with contextlib.closing(sqlite3.connect(self.db)) as c:
             ingest_once(c, scope="ibkr_paper", adapter=SimpleNamespace(name="ibkr_paper", read=lambda today: make_unknown("ibkr_paper", trading_day=today, error="x")))
         self.assertEqual(self.loss_record(), before)
+        from bot.risk_authority import get_scope_status
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            self.assertIsNone(get_scope_status(c)["scopes"]["ibkr_paper"]["worst_daily_loss"])   # the page does not call an old number the present one
         self.read(100_000.0)                                                                     # nor does the other reader, which writes the same row
         self.assertEqual(self.loss_record(), before)
 

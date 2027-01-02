@@ -84,6 +84,7 @@ class TheFindings(unittest.TestCase):
     def test_r56_9_m14s_stop_is_taken_over_in_the_same_run(self):
         s, _ = loop_for(self)
         h = waiting_entry(self)
+        h.candidates = []                                                           # nobody else asks M14 in this run
         h.risk = (False, "risk_authority_block:drawdown_throttle_hit", "d")
         h.tick(15)
         self.assertEqual((s.kinds(h), working(h, "entry")), (["BASELINE", "HALT"], []))
@@ -300,6 +301,27 @@ class TheExits(unittest.TestCase):
         self.assertEqual(check_unresolved_execution(h.orders(), h.clock()).status, ALARM)                                    # cannot be sold: called at once
         self.assertTrue(self.row(h)["exits_unproven_since_utc"])
 
+    def test_bought_completely_while_withdrawn_for_a_passing_reason(self):
+        s, _ = loop_for(self)
+        h = waiting_entry(self)
+        h.candidates = []
+        lost_exits(h)
+        h.d0 = (False, "expired")
+        h.tick(15)
+        self.assertEqual((position(h), h.outcomes()[0]["exit_reason"], s.kinds(h)), (0.0, "stopped_without_exits", ["BASELINE"]))
+
+    def test_bought_completely_while_a_person_was_to_look_at_it(self):
+        h = waiting_entry(self)
+        h.candidates = []
+        h.broker.ignore_withdrawal = True
+        for _ in range(6):
+            h.tick(15)
+        self.assertEqual(self.row(h)["state"], "NEEDS_REVIEW")
+        h.broker.ignore_withdrawal = False
+        lost_exits(h)
+        h.tick(15)
+        self.assertEqual((self.row(h)["state"], position(h)), ("CLOSED", 0.0))                                               # not left bare until he comes
+
     def test_an_exit_that_is_filled_during_the_look_is_a_normal_end(self):
         s, h = self.open_trade()
         real = h.broker.lookup_order_ref
@@ -356,6 +378,42 @@ class TheCentre(unittest.TestCase):
         h = D23.LoopHarness(self)
         h.loop.central = None
         self.assertTrue(h.tick()["entry"])
+
+    def test_every_answer_of_m14s_record(self):
+        import tempfile
+        from bot.paper_loop_d2 import central_risk as Z, risk_halt as R, stop_witness as W
+        O.install(self)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        db, now = d + "/signals.db", [datetime(2027, 1, 19, 15, tzinfo=UTC)]
+
+        def read(value=100_000.0, seconds=0):
+            at = (now[0] + timedelta(seconds=seconds)).isoformat()
+            with contextlib.closing(sqlite3.connect(db)) as c, c:
+                c.execute("INSERT OR IGNORE INTO m14_equity_readings VALUES (?,?,'DU1',?,'USD','ibkr_paper')", (at + str(value), at, value))
+                R.write_down(c, at_utc=at, account="DU1", data_source="ibkr_paper", limit=0.1, store=R.M14)
+                c.commit()
+                W.save(c, W.place(db), stopped=False, peak=1e5, store=R.M14, checked=True)
+            return True, "read"
+        answer = [read]
+        central = Z.make_central(db_path=db, refresher=lambda: answer[0](), clock=lambda: now[0])
+        self.assertEqual(central(False), ("unknown", "the record of permanent stops cannot be read: OperationalError"))        # no database
+        with contextlib.closing(sqlite3.connect(db)) as c:
+            O.m14_starting_point(c, "DU1", 100_000.0)
+        read()
+        self.assertEqual((central(False), central(True)), (("ready", "ready"), ("ready", "ready")))
+        for bad, why in ((lambda: (False, "rc_1"), "refresh:rc_1"), (lambda: None, "refresh:invalid_result"), (lambda: 1 / 0, "refresh:ZeroDivisionError")):
+            answer[0] = bad
+            self.assertEqual(central(True), ("unknown", why))
+        answer[0] = lambda: (True, "read")                                                                                    # says so, and wrote nothing
+        now[0] += timedelta(minutes=15)
+        self.assertEqual((central(True), central(False)), (("unknown", "no_account_value_of_now"), ("ready", "ready")))
+        answer[0] = lambda: read(seconds=60)                                                                                  # from the future
+        self.assertEqual(central(True)[1], "no_account_value_of_now")
+        now[0] += timedelta(minutes=15)
+        answer[0] = lambda: (read(80_000.0), (False, "x"))[1]
+        self.assertEqual(central(True)[0], "stopped")                                                                         # a stop is heard whatever else fails
+        self.assertEqual(central(False)[0], "stopped")
 
     def test_when_the_data_are_read_anew(self):
         s, h = loop_for(self)
@@ -499,6 +557,11 @@ class TheCheckpoint(unittest.TestCase):
         h.candidates = candidates
         s.restart(h)
         self.assertEqual(s.tool(h)[0], 0)                                                                     # the program itself sees nothing
+        newer = Path(str(h.loop.journal.witness) + ".keep")
+        shutil.copy(h.loop.journal.witness, newer)
+        shutil.copy(away, h.loop.journal.witness)                                                             # only the database is old: no checkpoint of that
+        self.assertEqual(s.tool(h, "--checkpoint", h.db + ".wrong")[0], 2)
+        shutil.copy(newer, h.loop.journal.witness)
         rc, out = s.tool(h, "--compare", away)
         self.assertEqual((rc, "NOT THE LATEST: older" in out, s.kinds(h)), (1, True, ["BASELINE"]))
         self.assertEqual(s.tool(h, "--compare", away, "--write")[0], 1)

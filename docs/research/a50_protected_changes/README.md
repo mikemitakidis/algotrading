@@ -4,9 +4,44 @@ Findings, proof on the old code and the independent confirmation: `docs/audit/RE
 [the review of 31 December](https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-8262339884).
 Base: #50 at `2b8b31a8b149c218b66dfc43532894518d70de72`. Nothing here has run on the server.
 
-**State of 2 January 2027, after the [second review at `20d83d8`](https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6587312652).** Section 0 is new; where it differs from a later section, section 0 holds.
+**State of 2 January 2027, after the [third review at `6b1880a`](https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6590252028).** Section 00 is new; where it differs from a later section, section 00 holds.
 
-## 0. Corrections after the second review
+## 00. Corrections after the third review
+Every line has a test that failed at `6b1880a`: `test_m21_third_review.py` (class `TheFindings`) and `InsideTheThirdReview` in `test_m21_m14_drawdown_proposal.py`.
+
+| Point | At `6b1880a` | Now |
+|---|---|---|
+| **R56-9** a purchase that waits | withdrawn only after a permanent stop. With an unknown account value it stayed and could be filled | **it may wait only while the same order would still be sent.** On every run: a value of the account of now, no kill switch, authorised (D0), and M14 agrees, asked with the same numbers and data read anew. Any no, and everything that cannot be asked, withdraws it. That is not a permanent stop: trading goes on when the reason is over |
+| **R56-9** M14's stop | heard only when a candidate came | M14's own record is read **first on every run** (`central_risk.py`), without a broker. Its stop becomes the loop's at once. Before a trade is looked for, also with an open trade, and after a closed one, M14's data are read anew. Not readable: no new trade |
+| **Exits of an open trade** | assumed | **checked on every run** in the broker's own list: take-profit and stop-loss must be working for the whole quantity. Otherwise a critical alarm at once and no new trade. **Sold at once** if the view is complete and the purchase was being withdrawn or trading has stopped. In normal operation a person decides, until the real gateway's list has been seen |
+| **A part bought, kill switch on** | operator called after 30 minutes | **at once** |
+| **Not filled within 30 minutes** | stayed at the broker, `NEEDS_REVIEW` | withdrawn by the loop. A review only if that cannot be settled |
+| **R56-10** loss of the day | the sum at the end of the day | **every moment of the day**, in the order of the closings, commissions included, with the limit in force then (the lower of signed and stored). And M14's own record of the whole account, manual trades included. **No such record from the last hour: the day does not count** |
+| **R56-10** in M14 | a later gain gave the day back | proposal: the worst loss of the day counts until the day is over |
+| **R56-11** account worth 0 or less | "unknown", gone with the next reading | **known, and a permanent stop.** Unknown is only: no value, no number, two values, another account, another currency. The loop's own reader took the first of two values; now it refuses, like M14's |
+| **Signed limits** | checked by the loop only | proposal: **M14 itself** compares the limits it decides with, for every new IBKR trade, paper and live (`limits_not_approved`). Nobody has to rely on the caller |
+| **Drawdown beside a stop** | 0.00% | the real number |
+| **Whole server put back** | not visible | `permanent_stop.py --checkpoint` writes the last state into a file for another computer; `--compare` finds an older server with it, and `--write` makes that a permanent stop |
+| **Damaged witness** | two fields were not checked | every field is checked; damaged is a stop |
+| **A50-13** | a comment's address could bring a live route back | `restore-routing` is switched off |
+
+**Agreed by both reviews, the operator's decision is still to be recorded:** a day at the daily loss limit does not count and ends the row, but keeps the 20. Only a permanent stop sets both to zero.
+
+**Who stops what.** *Permanent stop:* limit broken or record doubtful; waiting purchases are withdrawn, a part is sold, exits stay, only the signature ends it. *Kill switch:* nothing is sent and **nothing is sold**; a purchase without any fill is withdrawn because that only reduces risk; exits at the broker stay; whatever is left open calls the operator at once. *Temporary doubt:* as the permanent stop for waiting purchases, but it ends by itself.
+
+**Database and witness are two files, so they cannot be written in one step.** The database is written first. A crash in between leaves the witness one step behind, which is normal and repaired by the next run. The one gap: a stop is written, the process dies before the witness, **and** at that moment an older copy is put back. Then only the checkpoint shows it. A new stop is calculated again from every reading, so a copy that still holds the reading still stops.
+
+**The five faults that survived at `6b1880a`.** All five were found again by repeating the runs on that commit. **My sentence that none of them changes a decision was wrong for the first one.**
+
+| Fault | Change | Judgement | Now |
+|---|---|---|---|
+| two accounts accepted | `paper_drawdown.py`: `if len(who) != 1:` to `if not who:` | **a real gap in the tests.** The old test used a second account that comes first in the alphabet and has no starting point, so the answer stayed "unknown" by luck. One that comes later would have been ignored | found by `test_readings_of_two_accounts_are_unknown` |
+| two values accepted | `ibkr_paper_reader.py`: `if len(rows) != 1:` to `if not rows:` | same decision: the next line cannot unpack two values and the reading is unknown all the same. Only the reason differs | found by `test_what_the_reader_hands_on` |
+| old value kept | `ibkr_paper_reader.py`: `last.clear()` left out | not reachable through the program, which takes each value out as it uses it | found by the same test, on the function itself |
+| reading after the capture | `scheduler.py`, `_entry_not_filled`: `self._stopped() or` left out | the order was withdrawn all the same; only the recorded reason differs | found by `test_a_stop_in_the_same_run_as_the_timeout` |
+| simulated witnessed | `journal.py`: `real = ...` to `real = True` | no effect: nothing is ever written for a simulated account; one more look | found by `test_a_simulated_reading_beside_a_real_account` |
+
+## 0. Corrections after the second review (state of `6b1880a`)
 Every line has a test that failed at `20d83d8`: `test_m21_second_review.py` (class `TheFindings`) and `test_m21_m14_drawdown_proposal.py`.
 
 | Point | At `20d83d8` | Now |
@@ -27,7 +62,7 @@ Every line has a test that failed at `20d83d8`: `test_m21_second_review.py` (cla
 
 **A50-12, found while reading `lock.py`, older than #56:** two starters that both find a leftover lock could both hold it, and a leftover lock whose process number meanwhile belongs to another program blocked the loop for good. Corrected.
 
-**Who checks what.** A limit of 0 is refused by M14 itself, for everybody who asks. Whether the limits carry the operator's **signature** is checked by the paper loop only, before it asks M14. Nothing else trades unattended; if that ever changes, this check has to move into M14 first. The whole way (signature, page, M14, loop, closing) is tested with all proposals together: `InsideTheWholeWay`.
+**Who checks what.** A limit of 0 is refused by M14 itself, for everybody who asks. Whether the limits carry the operator's **signature** is checked by the paper loop, and since the third review also by M14 itself (proposal, gate `limits_approved`). The whole way (signature, page, M14, loop, closing) is tested with all proposals together: `InsideTheWholeWay`.
 
 **An unexplained rise of more than 5 percent is not proof of a deposit.** It stops trading because it needs reconciliation: money from outside would hide a later loss.
 
@@ -51,13 +86,14 @@ Version 2, after the [review of `024f8af`](https://github.com/mikemitakidis/algo
 Unchanged from version 1: every limit must be set (A50-1); market, kill switch, D0, D1 and quote are asked again after the slow reading and once more right before the order (A50-3); no look is complete across midnight in UTC, New York or the gateway's zone (A50-4).
 
 ### New steps for the operator, in this order
-1. His key, whose public half enters `bot/operator_approval.py` by a reviewed change. **Until then everything refuses.**
+1. His key: handed over on 2 January 2027, entered in `bot/operator_approval.py` of #56 (fingerprint there). **It counts only after review, merge and deployment. Until then everything refuses.**
 2. The five limits: `set_limits.py ... --text`, sign on his own computer, `--approval ... --write`. Then `check_limits.py`.
 3. `IBKR_GATEWAY_TZ` in `.env`, after it has been measured (B6a).
-4. The loop runs once without trading, so that a reading exists. Then the starting point: `permanent_stop.py --text`, sign, `--approval ... --write`.
+4. The loop runs once without trading, so that a reading exists. Then the starting point: `permanent_stop.py --text`, sign, `--approval ... --write`; the same with `--m14`, M14's first.
+5. A `--checkpoint` of both records, kept on his own computer; a new one every week and after every signature.
 
 ### What this costs
-- A limit order that the market runs away from stays open until the close. After 30 minutes the loop asks for a review (`NEEDS_REVIEW`). It cancels it itself only after a permanent stop.
+- A limit order that the market runs away from is withdrawn by the loop after 30 minutes, earlier if it would no longer be allowed.
 - A deposit, a withdrawal or a reset of the paper account needs a signature.
 - Four signatures at most before the first trade, one after every stop.
 
@@ -96,7 +132,7 @@ Unchanged from version 1: every limit must be set (A50-1); market, kill switch, 
 **Until these are approved and merged:** do not use the password button, the Telegram settings or the sentiment test. Do not rely on the page "Broker Allocation" or on the word "Done." after Stop: check the status.
 
 ### M14's drawdown protection: `m14_drawdown.patch.txt`, paper account only
-To be applied **after** `engine.patch.txt`. Required before paper trading starts. Tests: `test_m21_m14_drawdown_proposal.py`, through the real ingestion command, the real database code and the real engine, on a copy.
+**Eleven files, one of them new.** To be applied **after** `engine.patch.txt`. Together they make 27 gates instead of 25. Required before paper trading starts. Tests: `test_m21_m14_drawdown_proposal.py`, through the real ingestion command, the real database code and the real engine, on a copy.
 
 | File | Change |
 |---|---|
@@ -105,9 +141,10 @@ To be applied **after** `engine.patch.txt`. Required before paper trading starts
 | `bot/risk_authority/exposure_reading.py`, `ingest_ibkr_exposure.py` | carry that value with account, currency and time; never converted |
 | `bot/risk_authority/paper_drawdown.py` (**new**) | M14's own record in `signals.db`: starting point, highest value and stop, **lasting across days**. The same code as the loop's stop, other tables, other number, other steps to sign, its own witness |
 | `bot/risk_authority/ingest_exposure.py` | writes reading and stop in the transaction of the day's row |
-| `bot/risk_authority/snapshot.py` | asks that record anew for every decision. Unknown is `None`, no longer 0 |
-| `bot/risk_authority/engine.py` | `ibkr_paper`: stopped is `drawdown_throttle_hit`; not known or older than 120 seconds is the new `drawdown_unknown`. Both block. **Closing is never blocked by it** |
-| `bot/risk_authority/dashboard_read.py` | says `known`, `stopped` or `unknown` with the reason |
+| `bot/risk_authority/snapshot.py` | hands on the signed limits, which are stored with the decision, and the worst loss of the day. Asks that record anew for every decision. Unknown is `None`, no longer 0 |
+| `bot/risk_authority/engine.py` | new gate `limits_approved` for both IBKR scopes: the limits of this decision against the signed ones, never above the ceilings. `ibkr_paper`: stopped is `drawdown_throttle_hit`; not known or older than 120 seconds is the new `drawdown_unknown`. Both block. **Closing is never blocked by it** |
+| `bot/risk_authority/dashboard_read.py` | says `known`, `stopped` or `unknown` with the reason, and the worst loss of the day |
+| `bot/risk_authority/ingest.py`, `ingest_ibkr.py` (since the third review) | keep the worst loss of the day, also of a moment between two readings. No new column: it is in the day's own row (`lifecycle_json`) |
 
 - **No migration of old data is needed:** three new tables, made by the first reading; no column changes. The old column `drawdown_from_peak` must hold a number (`NOT NULL`); the engine no longer reads it for the paper account.
 - **Two signatures, not one.** Loop and M14 each stop and are ended for themselves. One text names one database, its number and the event before, so a signature can never end the other stop: `permanent_stop.py --m14`.
