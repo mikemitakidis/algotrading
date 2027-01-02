@@ -61,7 +61,7 @@ from bot.paper_loop_d2.broker_port import (
     DATA_SOURCE_IBKR_PAPER, DEAD_STATUSES, LEG_ENTRY, LEG_SL, LEG_TP, WORKING_STATUSES,
     AccountSnapshot, BracketRequest, BrokerUnavailable, FillView, FlattenResult, LegId,
     OrderLookup, OrderView, OwnedTrade, PaperModeRefused, PositionView, Quote, SubmitAck,
-    WithdrawResult, _finite_or_none, _finite_pos, entry_side, exit_side, flatten_ref,
+    WithdrawResult, _finite_or_none, entry_side, exit_side, flatten_ref,
 )
 
 EXPECTED_PAPER_ACCOUNT = "DUP623346"
@@ -334,14 +334,18 @@ class IbkrLoopBroker:
     def account_snapshot(self) -> AccountSnapshot:
         def fn(ib):
             by_tag: Dict[str, Any] = {}
+            worth = set()
             for v in ib.accountValues(self.account) or []:
                 if getattr(v, "account", self.account) != self.account:
                     continue
                 if getattr(v, "currency", "") in ("", "BASE"):
                     continue
                 by_tag.setdefault(v.tag, v)
+                if v.tag == "NetLiquidation":
+                    worth.add((str(v.value), str(v.currency)))
             nl = by_tag.get("NetLiquidation")
-            if nl is None or not _finite_pos(nl.value):
+            # Zero or less is a known value: a loss (R56-11). No value, no number, or two different ones are unknown, as in M14's reader.
+            if len(worth) != 1 or _finite_or_none(nl.value) is None:
                 raise BrokerUnavailable("NetLiquidation unavailable for paper account")
             cash = by_tag.get("TotalCashValue")
             return AccountSnapshot(

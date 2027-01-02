@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -64,7 +66,10 @@ def read(path: Path) -> Optional[Dict[str, Any]]:
         return None
     except (OSError, ValueError) as exc:
         raise ValueError(type(exc).__name__) from None
-    if not isinstance(w, dict) or set(w) != KEYS or not all(isinstance(w[k], int) and not isinstance(w[k], bool) for k in ("events", "reading", "orders")):
+    whole = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0                                            # noqa: E731
+    if not isinstance(w, dict) or set(w) != KEYS or not all(whole(w[k]) for k in ("events", "reading", "orders")) or not isinstance(w["stopped"], bool) \
+            or not all(isinstance(w[k], str) for k in ("id", "events_sha256", "reading_sha256", "orders_until")) \
+            or not (w["peak"] is None or isinstance(w["peak"], (int, float)) and not isinstance(w["peak"], bool) and math.isfinite(w["peak"])):
         raise ValueError("form")
     return w
 
@@ -124,3 +129,27 @@ def save(c: Any, path: Path, *, stopped: bool, peak: Optional[float], store: R.S
     orders, until = _orders(c, store)
     _write(path, json.dumps({"id": R.own_id(c, store), "events": n, "events_sha256": _events(c, store, n), "reading": last, "reading_sha256": _reading(c, store, last),
                              "orders": orders, "orders_until": until, "stopped": bool(stopped), "peak": peak}, sort_keys=True))
+
+
+def read_record(db: Any, store: R.Store = R.LOOP) -> Dict[str, Any]:
+    """The record of ``db`` exactly as the loop obeys it, read-only, signatures checked.
+    {"blocked": why no new trade is opened or None, "stopped", "as_of": time of the latest reading of the account, "error": why nothing is known or None}."""
+    path = str(db).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    nothing = dict(blocked=None, as_of=None, stopped=False)
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
+        try:
+            who = R.real_accounts(c, store)
+            if len(who) != 1:
+                return dict(nothing, error="no reading of the account yet" if not who else "readings of %d accounts" % len(who))
+            me = R.own_id(c, store)
+            s = R.look(c, account=who[0][0], data_source=who[0][1], limit=R.MAX_DRAWDOWN, is_signed=lambda e, before: R.signed(e, before, me, store), store=store)
+            lost = why_not_latest(c, place(db), store)
+        finally:
+            c.close()
+    except (sqlite3.Error, TypeError) as e:
+        return dict(nothing, error="the record of permanent stops cannot be read: %s" % type(e).__name__)
+    blocked = s["blocked"]
+    if lost and not str(blocked).startswith("risk_halt:"):
+        blocked = "risk_halt_unknown:%s:%s" % (NOT_LATEST, lost)
+    return dict(blocked=blocked, as_of=s["as_of"], stopped=s["stopped"], error=None)

@@ -8,14 +8,17 @@ Each ``tick()`` handles one scheduler slot (``interval_minutes`` wide):
      a re-trigger of the same slot does maintenance only, never a new entry.
      RUNNING cycles of a dead process are marked INTERRUPTED.
   3. Maintenance (every tick, idempotent):
+       * broker equity snapshot (net liquidation) for drawdown tracking;
+       * M14's own record: its permanent stop becomes the loop's, whether or not there is a candidate (``_central``);
        * crash recovery of PENDING_SUBMIT entries (see ``_recover``);
-       * outcome capture (see ``_capture``);
-       * broker equity snapshot (net liquidation) for drawdown tracking.
+       * outcome capture (see ``_capture``), with a check that an open trade's
+         take-profit and stop-loss really work (``_check_exits``);
+       * withdrawal of a waiting purchase that would not be allowed now (``_withdraw``).
   4. Entry (new slots only), fail-closed in this order: no permanent stop and a
-     signed starting point (R56-1, see risk_halt; M14 gets no equity of the
-     paper account, so its own drawdown gate never acts there), maintenance
-     complete, no NEEDS_REVIEW, no unresolved PENDING_SUBMIT, kill switch, D0, D1, max
-     open trades, daily entry cap, equity, broker state readable and fully
+     signed starting point (R56-1, see risk_halt), maintenance
+     complete, no NEEDS_REVIEW, no unresolved PENDING_SUBMIT, no purchase being
+     withdrawn, no open trade without proven exits, kill switch, D0, D1, M14's
+     data read anew and its record in order, max open trades, daily entry cap, equity, broker state readable and fully
      attributable, a valid candidate on a symbol with no exposure, a FRESH
      LIVE QUOTE within the drift limit and inside the bracket, notional cap,
      Risk Authority allow; then, because reading the risk data can take minutes
@@ -55,7 +58,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from bot.paper_loop_d2.broker_port import (
-    DEAD_STATUSES, LEG_ENTRY, LEG_FLATTEN, LEG_SL, LEG_TP, WORKING_STATUSES, BracketRequest,
+    DATA_SOURCE_SIMULATED, DEAD_STATUSES, LEG_ENTRY, LEG_FLATTEN, LEG_SL, LEG_TP, WORKING_STATUSES, BracketRequest,
     BrokerUnavailable, OwnedTrade, attribute_fills, classify_owned_orders, flatten_ref,
     foreign_orders, leg_perm_ids, make_order_ref, symbols_with_exposure, unattributed_orders,
 )
@@ -66,7 +69,10 @@ from bot.paper_loop_d2.risk_halt import MAX_DRAWDOWN
 
 Gate = Callable[[], Tuple[bool, str]]
 M14_STOP = "drawdown_throttle_hit"
-PART_FILL = "stopped_part_fill"                     # exit reason: only a part was bought before the permanent stop
+PART_FILL = "stopped_part_fill"                     # exit reason: only a part was bought before the purchase was withdrawn
+UNPROTECTED = "stopped_without_exits"               # exit reason: bought while it was being withdrawn, or stopped, and its exits are gone
+NOT_FILLED = "not_filled_in_time"
+PROTECTS = frozenset({"PreSubmitted", "Submitted"}) # an exit in any other state is not proven to work
 
 
 @dataclass(frozen=True)
@@ -148,8 +154,10 @@ class PaperLearningLoop:
                  config: Optional[LoopConfig] = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  pid: Optional[int] = None, pid_alive: Callable[[int], bool] = _pid_alive,
-                 ledger: Any = None):
+                 ledger: Any = None, central: Optional[Callable[[bool], Tuple[str, str]]] = None):
         self.journal = journal
+        # R56-9: M14's state of the whole account (bot.paper_loop_d2.central_risk). Without it a real account never trades.
+        self.central = central
         # M21 WP7: optional ledger sink, injected by the caller (the loop never
         # imports it). None, or a sink whose writer is disabled, changes nothing.
         self.ledger = ledger
@@ -278,6 +286,7 @@ class PaperLearningLoop:
             res["errors"].append("equity_unavailable:%s" % exc)
         except Exception as exc:
             res["errors"].append("equity_internal:%s" % type(exc).__name__)
+        self._central(now, res, refresh=False)
         for name, step in (("recovery", lambda: self._recover(now, res)),
                            ("capture", lambda: self._capture(now, res)),
                            ("fees", lambda: self._finalize_fees(now, res)),
@@ -290,6 +299,31 @@ class PaperLearningLoop:
             except Exception as exc:
                 res["errors"].append("%s_internal:%s" % (name, type(exc).__name__))
                 res["_maintenance_incomplete"] = True
+        if res["closed"] and self.central is not None:
+            self._central(now, res, refresh=True)             # M14 learns the result now, not with the next candidate
+
+    def _central(self, now: datetime, res: Dict[str, Any], *, refresh: bool) -> Tuple[str, str]:
+        """R56-9: M14's state, and its permanent stop taken over at once."""
+        if self.central is None:
+            return ("ready", "simulated") if self.broker.data_source == DATA_SOURCE_SIMULATED else ("unknown", "not_wired")
+        try:
+            state, why = self.central(refresh)
+            if state not in ("ready", "stopped", "unknown"):
+                state, why = "unknown", "invalid_result"
+        except Exception as exc:
+            state, why = "unknown", type(exc).__name__
+        if state == "stopped":
+            self._take_over(now, res)
+        return state, str(why)
+
+    def _take_over(self, now: datetime, res: Dict[str, Any]) -> None:
+        """One stop for both, with everything that follows from it. M14's own has to be ended first, otherwise it is taken over again."""
+        try:
+            if not str(self._stopped()).startswith("risk_halt:"):
+                self.journal.stop_now(account=str(self._account), data_source=self.broker.data_source, why="m14:" + M14_STOP, now=now)
+        except Exception as exc:
+            res["errors"].append("stop_not_written:%s" % type(exc).__name__)
+            res["_maintenance_incomplete"] = True
 
     def _unusable(self, snap: Any, now: datetime) -> Optional[str]:
         """R56-1: a reading of another account, or one that is not of now, is no reading. None = usable."""
@@ -304,31 +338,55 @@ class PaperLearningLoop:
     def _stopped(self) -> Optional[str]:
         return self.journal.risk_block(account=str(self._account), data_source=self.broker.data_source, max_drawdown=self.config.max_drawdown_from_peak)
 
-    # ── after the permanent stop: a purchase that still waits is withdrawn ──
+    # ── a purchase that still waits and would not be allowed now is withdrawn ──
+    def _no_longer(self, o: Dict[str, Any], kill: bool, now: datetime, res: Dict[str, Any]) -> Optional[str]:
+        """R56-9: why this waiting purchase would not be sent now, or None. What cannot be known counts as no."""
+        if res.get("_equity_snapshot") is None:
+            return "no_account_value_of_now"
+        if kill:
+            return "kill_switch"
+        try:
+            if self.d0_gate()[0] is not True:
+                return "not_authorised"
+            # The same question as before the order was sent, with data read anew. M14 also asks whether the market is open.
+            ok, why, _ = self.risk_gate(symbol=o["symbol"], side=o["direction"], notional_usd=float(o["max_entry_price"] or o["entry_ref_price"]) * float(o["qty"]),
+                                        stop_loss=o["stop_loss"], take_profit=o["take_profit"])
+        except Exception as exc:
+            return "risk_gate_error:%s" % type(exc).__name__
+        if ok is True:
+            return None
+        if M14_STOP in str(why):
+            self._take_over(now, res)
+        return "risk:%s" % why
+
     def _withdraw(self, now: datetime, res: Dict[str, Any]) -> None:
-        """A stop allows no new risk, and an order that waits at the broker is new risk as soon as it is filled.
+        """An order that waits at the broker is new risk as soon as it is filled. It may wait only while the same order would still be sent:
+        no permanent stop, a value of the account of now, no kill switch, authorised, and M14 agrees (``_no_longer``). Nor longer than
+        ``entry_fill_timeout_minutes``.
 
         The wish is written down before the broker is asked, so a crash in between changes nothing: the next run asks again. Sending a
         cancellation twice does no harm. What became of the order is never guessed, only read (``_settle``):
-          * bought completely before the cancellation arrived: a normal open trade with its take-profit and stop-loss;
+          * bought completely before the cancellation arrived: a normal open trade, if its take-profit and stop-loss are proven to work.
+            If they are gone it is sold at once (``_check_exits``);
           * nothing bought, order dead, no exit left: ended;
-          * a part bought: IBKR cancels the exits together with the entry, so that part may be without protection: it is sold at once;
+          * a part bought: IBKR cancels the exits together with the entry, so that part may be without protection: it is sold at once.
+            With the kill switch on nothing may be sold: then it is not withdrawn, keeps its exits, and the operator is called at once;
           * anything else: asked again on every run, NEEDS_REVIEW (critical alarm) after ``close_resolution_minutes``.
         """
         rows = [o for o in self.journal.orders(["SUBMITTED", "NEEDS_REVIEW"]) if not o["entry_filled_at_utc"] and o["order_ref"]]
         if not rows:
             return
-        why = self._stopped()
         try:
             kill = self.kill_switch_active() is not False
         except Exception:
             kill = True
         for o in rows:
             ref, review = o["client_ref"], o["state"] == "NEEDS_REVIEW"
+            why = self._stopped() or (None if o["withdraw_requested_at_utc"] else self._no_longer(o, kill, now, res))
             if not why and (review or not o["withdraw_requested_at_utc"]):
                 continue
             if not (review and o["withdraw_requested_at_utc"]):
-                self.journal.update_fields(ref, o["state"], now, withdraw_requested_at_utc=o["withdraw_requested_at_utc"] or _iso(now),
+                self.journal.update_fields(ref, o["state"], now, withdraw_requested_at_utc=o["withdraw_requested_at_utc"] or _iso(now), withdraw_reason=(o["withdraw_reason"] or why or "")[:200],
                                            withdraw_attempts=int(o["withdraw_attempts"] or 0) + 1)
             trade = OwnedTrade(client_ref=ref, order_ref=o["order_ref"], symbol=o["symbol"], con_id=o.get("con_id"), account=o.get("account") or self._account,
                                direction=o["direction"], open_qty=float(o["qty"]), leg_perm_ids=tuple(sorted(leg_perm_ids(o))),
@@ -339,9 +397,10 @@ class PaperLearningLoop:
                 note = got.reason
             except Exception as exc:
                 note = "outcome_unknown:%s" % type(exc).__name__
-            self._settle(self.journal.get_order(ref), note, now, res)
+            self._settle(self.journal.get_order(ref), note, now, res, kill)
 
-    def _settle(self, o: Dict[str, Any], note: str, now: datetime, res: Dict[str, Any]) -> None:
+    def _settle(self, o: Dict[str, Any], note: str, now: datetime, res: Dict[str, Any], kill: bool) -> None:
+        because = "after the permanent stop" if str(o["withdraw_reason"]).startswith("risk_halt") else "(%s)" % o["withdraw_reason"]
         ref, state, qty = o["client_ref"], o["state"], float(o["qty"])
         review = state == "NEEDS_REVIEW"
         lk = self.broker.lookup_order_ref(o["order_ref"], o["planned_at_utc"])
@@ -353,9 +412,9 @@ class PaperLearningLoop:
             if not review:
                 self._review(o, state, now, "withdrawal: identity conflict: " + "; ".join(conflicts), res)
             return
-        if got >= qty - 1e-9:
-            if not review:
-                self._opened(o, att, now, res)
+        if got >= qty - 1e-9:                                # also under review: a complete purchase must not stay without exits
+            if not review or self._missing_exits(legs, qty - att.exit_qty) and lk.complete:
+                self._capture_open(self._opened(o, att, now, res), att, now, res)
             return
         dead = lk.complete and ent is not None and ent.status in DEAD_STATUSES and (ent.filled or 0.0) <= got + 1e-9
         if dead and got > 0:
@@ -363,13 +422,16 @@ class PaperLearningLoop:
             return self._capture_open(o, att, now, res)
         if dead and not any(x.status in WORKING_STATUSES for x in owned):
             if not review:                                  # what a person was asked to look at, only a person ends
-                self.journal.transition(ref, state, "REJECTED", now, note="withdrawn after the permanent stop: order %s, nothing bought" % ent.status)
+                self.journal.transition(ref, state, "REJECTED", now, note="withdrawn %s: order %s, nothing bought" % (because, ent.status))
             res.setdefault("withdrawn", []).append(ref)
             return
         res["errors"].append("withdrawal_pending:%s:%s" % (o["symbol"], note[:80]))
+        if not review and kill and (got > 0 or note == "partly_filled"):
+            return self._review(o, state, now, "a part of a purchase is bought and the kill switch forbids to sell it: it keeps its exits at the broker, "
+                                               "which are not proven. Decide now", res)
         if not review and now - _parse(o["withdraw_requested_at_utc"]) > timedelta(minutes=self.config.close_resolution_minutes):
-            self._review(o, state, now, "a purchase could not be withdrawn after the permanent stop (%s; %s)"
-                         % (note, "bought so far %g" % got if lk.complete else "incomplete broker view"), res)
+            self._review(o, state, now, "a purchase could not be withdrawn %s (%s; %s)"
+                         % (because, note, "bought so far %g" % got if lk.complete else "incomplete broker view"), res)
 
     def _review(self, o: Dict[str, Any], expected: str, now: datetime, why: str,
                 res: Dict[str, Any]) -> None:
@@ -501,8 +563,6 @@ class PaperLearningLoop:
         started = _parse(o["submitted_at_utc"] or o["planned_at_utc"])
         if now - started <= timedelta(minutes=self.config.entry_fill_timeout_minutes):
             return
-        if att.entry:
-            return self._review(o, "SUBMITTED", now, "entry partially filled beyond timeout", res)
         lk = self.broker.lookup_order_ref(o["order_ref"], o["planned_at_utc"])
         legs, owned, conflicts = classify_owned_orders(o, lk.orders, account=self._account)
         if conflicts:
@@ -513,8 +573,11 @@ class PaperLearningLoop:
             self.journal.transition(o["client_ref"], "SUBMITTED", "REJECTED", now,
                                     note="entry order %s at broker with no execution" % ent.status)
             return
-        why = ("entry still working beyond timeout" if ent is not None and ent.status in WORKING_STATUSES
-               else "entry fate cannot be proven (%s)" % ("complete lookup: no trace" if lk.complete
+        if ent is not None and ent.status in WORKING_STATUSES or att.entry:
+            # It is not left at the broker until somebody looks: _withdraw takes it back in this run and reports only what it cannot settle.
+            self.journal.update_fields(o["client_ref"], "SUBMITTED", now, withdraw_requested_at_utc=_iso(now), withdraw_reason=NOT_FILLED)
+            return
+        why = ("entry fate cannot be proven (%s)" % ("complete lookup: no trace" if lk.complete
                                                            else "incomplete broker view"))
         self._review(o, "SUBMITTED", now, why, res)
 
@@ -533,7 +596,36 @@ class PaperLearningLoop:
         if exit_qty == 0:
             pos = self._contract_position(o)
             if pos is not None and pos == 0:
-                self._review(o, "OPEN", now, "contract position is flat without an exit execution", res)
+                return self._review(o, "OPEN", now, "contract position is flat without an exit execution", res)
+        self._check_exits(o, qty - exit_qty, now, res)
+
+    @staticmethod
+    def _missing_exits(legs: Dict[str, Any], open_qty: float) -> List[str]:
+        """Which of the two exits is not proven to be working for the whole open quantity."""
+        return [leg for leg in (LEG_TP, LEG_SL) if leg not in legs or legs[leg].status not in PROTECTS or (legs[leg].qty or 0.0) - (legs[leg].filled or 0.0) < open_qty - 1e-9]
+
+    def _check_exits(self, o: Dict[str, Any], open_qty: float, now: datetime, res: Dict[str, Any]) -> None:
+        """An open trade is protected only by exits that the broker shows as working. If one is not proven: written down, critical alarm at once
+        (bot.monitoring.checks), no new trade. It is sold at once if the broker's view is complete AND the purchase was being withdrawn or trading
+        has stopped for good. Otherwise a person decides: how the real gateway lists these orders has not been measured yet."""
+        ref = o["client_ref"]
+        lk = self.broker.lookup_order_ref(o["order_ref"], o["planned_at_utc"])
+        legs, _owned, conflicts = classify_owned_orders(o, lk.orders, account=self._account)
+        att = attribute_fills(o, lk.fills, account=self._account, claims=self.journal.exec_claims())
+        if conflicts or att.conflicts:
+            return self._review(o, "OPEN", now, "identity conflict while checking the exits: " + "; ".join(conflicts + att.conflicts), res)
+        if att.exit_qty > float(o["qty"]) - open_qty + 1e-9:
+            return self._capture_open(o, att, now, res)     # an exit was filled since the executions were read
+        missing = self._missing_exits(legs, open_qty)
+        if not missing:
+            if o["exits_unproven_since_utc"]:
+                self.journal.update_fields(ref, "OPEN", now, exits_unproven_since_utc=None)
+            return
+        res["errors"].append("exits_not_proven:%s:%s%s" % (o["symbol"], ",".join(missing), "" if lk.complete else ":incomplete_view"))
+        sell = lk.complete and bool(o["withdraw_requested_at_utc"] or self._stopped())
+        self.journal.update_fields(ref, "OPEN", now, exits_unproven_since_utc=o["exits_unproven_since_utc"] or _iso(now), **({"close_reason": UNPROTECTED} if sell else {}))
+        if sell:
+            self._time_stop(self.journal.get_order(ref), open_qty, now, res)
 
     def _contract_position(self, o: Dict[str, Any]) -> Optional[float]:
         """Signed broker position on this trade's contract, or None if the
@@ -771,6 +863,11 @@ class PaperLearningLoop:
             return block("journal_needs_review")
         if self.journal.orders(["PENDING_SUBMIT"]):
             return block("unresolved_pending_submit")
+        active = self.journal.orders(list(ACTIVE_STATES))
+        if any(o["state"] == "SUBMITTED" and o["withdraw_requested_at_utc"] for o in active):
+            return block("withdrawal_pending")
+        if any(o["state"] == "OPEN" and o["exits_unproven_since_utc"] for o in active):
+            return block("exits_not_proven")
         try:
             if self.kill_switch_active() is not False:
                 return block("kill_switch_active")
@@ -783,7 +880,12 @@ class PaperLearningLoop:
                 return block("%s_error:%s" % (name, type(exc).__name__))
             if ok is not True:
                 return block("%s_blocked:%s" % (name, why))
-        active = self.journal.orders(list(ACTIVE_STATES))
+        state, why = self._central(now, res, refresh=True)
+        halt = self._stopped() if state == "stopped" else None
+        if halt:
+            return block(halt)
+        if state != "ready":
+            return block("central_unknown:%s" % why)
         if len(active) >= cfg.max_open_trades:
             return block("max_open_trades")
         if self.journal.count_cycles_with_entries_on(now.strftime("%Y-%m-%d")) >= cfg.max_entries_per_day:
@@ -840,7 +942,7 @@ class PaperLearningLoop:
             return reject("risk_gate_error:%s" % type(exc).__name__)
         if allowed is not True:
             if M14_STOP in str(why):                        # M14 saw it first: one stop for both, with everything that follows from it
-                self.journal.stop_now(account=str(self._account), data_source=self.broker.data_source, why="m14:" + M14_STOP, now=now)
+                self._take_over(now, res)
             return reject("risk:%s" % why, decision_id, notional)
         why = self._changed_meanwhile()
         if why:

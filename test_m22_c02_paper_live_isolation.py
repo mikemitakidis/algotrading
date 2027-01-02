@@ -365,8 +365,8 @@ class IsolationTool(unittest.TestCase):
         saved = list((self.app / "data").glob("broker_policy_before_*.json"))
         self.assertEqual((len(saved), stat.S_IMODE(saved[0].stat().st_mode), json.loads(saved[0].read_text())), (1, 0o600, before))
         rc, out = self.go("restore-routing", str(saved[0]))
-        self.assertEqual((rc, record[0] in out), (0, True), out)
-        self.assertEqual(ISO.stored_policy(str(self.db)), before)
+        self.assertEqual((rc, "switched off (A50-13)" in out), (2, True), out)                     # it could bring a live route back
+        self.assertEqual(ISO.stored_policy(str(self.db))["routing"]["allowed_brokers"], ["paper", "ibkr_paper"])
 
     def test_the_restriction_survives_the_daily_authorisation(self):
         self.restrict()

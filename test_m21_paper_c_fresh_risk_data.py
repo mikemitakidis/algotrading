@@ -435,7 +435,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         kws = {k.arg: k.value for k in calls[0].keywords}
         self.assertIn("refresher", kws)
-        self.assertEqual(getattr(kws["refresher"].func, "id", ""), "make_paper_risk_refresher")
+        self.assertEqual(getattr(kws["refresher"], "id", ""), "refresher")
+        made = next(n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "refresher")
+        self.assertEqual((made.func.id, made.args[0].func.id), ("Reread", "make_paper_risk_refresher"))
 
     def test_refresher_module_has_no_broker_or_order_surface(self):
         tree = ast.parse((REPO / "bot/paper_loop_d2/risk_refresh.py").read_text())

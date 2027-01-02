@@ -234,6 +234,7 @@ def _ibkr_parts(args, journal=None):
     from bot.paper_loop_d2 import make_d0_gate, make_d1_gate
     from bot.paper_loop_d2.risk_gate import (make_market_state_provider,
                                              make_risk_authority_gate)
+    from bot.paper_loop_d2.central_risk import Reread, make_central
     from bot.paper_loop_d2.risk_refresh import make_paper_risk_refresher
     from bot.kill_switch import is_kill_switch_active
 
@@ -249,6 +250,7 @@ def _ibkr_parts(args, journal=None):
 
     broker = IbkrLoopBroker(ib_factory=ib_factory)
     signals_db = str(REPO / "data" / "signals.db")
+    refresher = Reread(make_paper_risk_refresher(repo=REPO, db_path=signals_db, lock_path=str(REPO / "data" / "risk_refresh.lock")))
     # M21 WP7: candidate ledger — ON only with CANDIDATE_LEDGER_ENABLED=1 AND
     # a schema the operator has migrated (OP3); otherwise a no-op.
     from bot.candidate_ledger import CandidateLedgerWriter, ledger_enabled_from_env
@@ -262,9 +264,9 @@ def _ibkr_parts(args, journal=None):
                 risk_gate=make_risk_authority_gate(
                     conn_factory=lambda: sqlite3.connect(signals_db),
                     market_state=make_market_state_provider(),
-                    refresher=make_paper_risk_refresher(
-                        repo=REPO, db_path=signals_db,
-                        lock_path=str(REPO / "data" / "risk_refresh.lock"))),
+                    refresher=refresher),
+                # R56-9: M14's state of the whole account, asked on every run and not only for a candidate
+                central=make_central(db_path=signals_db, refresher=refresher.now),
                 candidate_provider=_scanner_provider(args.focus_size, ledger_writer=writer,
                                                      shadow_store=_template_shadow_store(),
                                                      context_audit=_context_audit(),

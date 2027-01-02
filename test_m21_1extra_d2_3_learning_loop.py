@@ -105,6 +105,7 @@ class LoopHarness:
         self.d0 = (True, "authorized")
         self.d1 = (True, "market_open")
         self.risk = (True, "allow", "dec-1")
+        self.central, self.central_asked = ("ready", "ready"), []
         self.config = config or LoopConfig(interval_minutes=15, max_hold_minutes=600)
         self.once = once
         self.provided = 0
@@ -150,7 +151,8 @@ class LoopHarness:
         kw = dict(journal=LoopJournal(self.db), broker=self.broker, d0_gate=self._d0,
                   d1_gate=self._d1, kill_switch_active=self._kill, risk_gate=self._risk,
                   candidate_provider=self._provide, lock_path=self.lock,
-                  config=self.config, clock=self.clock, pid=os.getpid())
+                  config=self.config, clock=self.clock, pid=os.getpid(),
+                  central=lambda refresh: (self.central_asked.append(refresh), self.central)[1])
         kw.update(overrides)
         return kw
 
@@ -1733,7 +1735,7 @@ class D23IbkrAdapter(unittest.TestCase):
             risk_gate=lambda **kw: (True, "allow", "d1"),
             candidate_provider=lambda now: [dataclasses.replace(cand(), signal_ts_utc=now.isoformat())],
             lock_path=os.path.join(d, "l.lock"), config=LoopConfig(max_hold_minutes=600),
-            clock=clock, pid=os.getpid())
+            clock=clock, pid=os.getpid(), central=lambda refresh: ("ready", ""))
         r = loop.tick()
         self.assertEqual(r["entry"]["state"], "SUBMITTED")
         o = loop.journal.orders()[0]

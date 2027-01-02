@@ -174,10 +174,10 @@ class OneDay(unittest.TestCase):
                 if isinstance(a, ast.Constant):
                     found.add(a.value.split(":")[0])
         self.assertEqual({x for x in found if x in R.NORMAL}, {"no_candidate", "max_open_trades", "daily_entry_cap", "notional_cap", "entry_drift"})
-        self.assertEqual(sorted(x for x in found if x not in R.NORMAL), ["%s_blocked", "%s_error", "ack_order_ref_mismatch", "broker_rejected", "broker_state_unavailable", "candidate_provider_error",
-            "duplicate_or_symbol_busy", "equity_below_minimum", "equity_unavailable", "journal_needs_review", "kill_switch_active",
+        self.assertEqual(sorted(x for x in found if x not in R.NORMAL), ["%s_blocked", "%s_error", "ack_order_ref_mismatch", "broker_rejected", "broker_state_unavailable", "candidate_provider_error", "central_unknown",
+            "duplicate_or_symbol_busy", "equity_below_minimum", "equity_unavailable", "exits_not_proven", "journal_needs_review", "kill_switch_active",
             "kill_switch_error", "ledger_audit_unavailable", "maintenance_incomplete", "risk", "risk_gate_error", "short_entry_not_bounded", "submit_outcome_unknown",
-            "unattributed_open_orders", "unresolved_pending_submit"])
+            "unattributed_open_orders", "unresolved_pending_submit", "withdrawal_pending"])
         returned = {}                                                             # A50: reasons that two helpers hand to block() or reject()
         for f in ast.walk(ast.parse((REPO / "bot/paper_loop_d2/scheduler.py").read_text())):
             if isinstance(f, ast.FunctionDef) and f.name == "_changed_meanwhile":
@@ -424,7 +424,7 @@ class Machine:
         with contextlib.closing(sqlite3.connect(self.data / "signals.db")) as c, c:
             c.execute("CREATE TABLE portfolio_risk_state (key TEXT PRIMARY KEY, value TEXT)")
         self.policy = {"version": 1, "global": dict(auto_trading_enabled=True, auto_trading_enabled_until_utc="t1", max_auto_trading_capital=5.0, kill_switch=False),
-                       "ibkr_paper": dict(auto_trading_enabled=True, auto_trading_enabled_until_utc="t1", kill_switch=False), "ibkr": dict(max_daily_loss=1.0, kill_switch=False)}
+                       "ibkr_paper": dict(auto_trading_enabled=True, auto_trading_enabled_until_utc="t1", kill_switch=False), "ibkr": dict(max_daily_loss=2000.0, kill_switch=False)}
         self.save()
         (self.data / "kill_switch.json").write_text('{"active": false}')
 
@@ -715,7 +715,16 @@ class TheProgram(unittest.TestCase):
             c.execute("INSERT INTO risk_limit_changes (changed_at_utc, database, policy_before_sha256, before_json, after_json, approval_number, approval_text, approval_signature) VALUES (?,'d','none','{}',?,?,'','')",
                       (at, json.dumps({"ibkr.max_daily_loss": dollars}), "n" + at))
 
+    def account_loss(self, day, worst=0.0, at="20:45", scope="ibkr_paper"):
+        """What M14 has on record for the whole account (bot.risk_authority.ingest, with m14_drawdown.patch.txt)."""
+        with contextlib.closing(sqlite3.connect(self.data / "signals.db")) as c, c:
+            c.execute("CREATE TABLE IF NOT EXISTS daily_state_per_broker (date TEXT, broker_scope TEXT, lifecycle_json TEXT, PRIMARY KEY (date, broker_scope))")
+            c.execute("INSERT OR REPLACE INTO daily_state_per_broker VALUES (?,?,?)", (day, scope, json.dumps({"worst_daily_loss_usd": worst, "worst_daily_loss_as_of_utc": "%sT%s:10+00:00" % (day, at)})))
+
     def live(self, change=lambda t: None):
+        self.signed_limit(1000.0, at="2027-01-18T12:00:00+00:00")
+        for day in (19, 20, 21):
+            self.account_loss("2027-01-%d" % day)
         for r in C.sessions(CAL, date(2027, 1, 19), date(2027, 1, 21)):
             for c in cycles(r):
                 at = datetime.fromisoformat(c["cycle_key"][5:-1] + ":07+00:00")

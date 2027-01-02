@@ -14,7 +14,7 @@ The events table is only ever added to (triggers refuse every change). Three kin
 
 It does not trust the HALT rows alone. It reads every reading since the starting point again, so a stop that was never written
 down (a crash, a journal from before this file) is still a stop. Two things break the limit: the account is ``limit`` below its highest value
-since the starting point; or it rose by more than JUMP from one reading to the next. The loop holds one share of at most 5 percent of the
+since the starting point (a value of zero or less is known and is the worst loss, not an unknown value: R56-11); or it rose by more than JUMP from one reading to the next. The loop holds one share of at most 5 percent of the
 account, so its own trade cannot explain that. The rise is NOT proof of a deposit: it needs reconciliation by the operator, because
 money from outside would hide a later loss.
 
@@ -81,8 +81,13 @@ INSERT OR IGNORE INTO m14_meta (key, value) VALUES ('journal_id', lower(hex(rand
 """
 
 
+def _number(v: Any) -> bool:
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+
+
 def _money(v: Any) -> bool:
-    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+    """For a starting point. A reading may be zero or less: then everything is lost."""
+    return _number(v) and v > 0
 
 
 def events(c: Any, account: str, data_source: str, store: Store = LOOP) -> List[Dict[str, Any]]:
@@ -122,7 +127,8 @@ def signed(e: Dict[str, Any], before: int, journal_id: str, store: Store = LOOP)
 
 def look(c: Any, *, account: str, data_source: str, limit: float, is_signed: Optional[Callable[[Dict[str, Any], int], bool]] = None, store: Store = LOOP) -> Dict[str, Any]:
     """{"blocked": text or None, "new": what a HALT row should say or None, "peak", "value", "currency", "event": number of the last event,
-    "halts": the HALT rows that nobody has ended, "as_of": time of the latest reading, "stopped": a HALT, written down or not}."""
+    "halts": the HALT rows that nobody has ended, "as_of", "last": time and value of the latest reading, "top": the highest value known since the
+    starting point, also during a stop, "stopped": a HALT, written down or not}."""
     ev = events(c, account, data_source, store)
     base = halt = None
     halts: List[Dict[str, Any]] = []
@@ -135,11 +141,15 @@ def look(c: Any, *, account: str, data_source: str, limit: float, is_signed: Opt
             base, halt, before, halts = e, None, last, []
         last = e["n"]
     out: Dict[str, Any] = {"blocked": None, "new": None, "peak": base and base["peak"], "value": base and base["peak"], "currency": base and base["currency"], "event": last, "halts": halts, "stopped": halt is not None}
-    r = c.execute("SELECT as_of_utc FROM %s WHERE account=? AND data_source=? ORDER BY rowid DESC LIMIT 1" % store.readings, (account, data_source)).fetchone()
-    out["as_of"] = r[0] if r else None
+    out["top"] = max([e["peak"] for e in [base, *halts] if e and _number(e["peak"])], default=None)
+    r = c.execute("SELECT as_of_utc, net_liquidation FROM %s WHERE account=? AND data_source=? ORDER BY rowid DESC LIMIT 1" % store.readings, (account, data_source)).fetchone()
+    out["as_of"], out["last"] = (r[0], r[1]) if r else (None, None)
     if halt is not None:
         return dict(out, blocked="risk_halt:%s:since_event_%d" % (halt["why"], halt["n"]))
     if base is None and data_source != DATA_SOURCE_SIMULATED:
+        gone = c.execute("SELECT MIN(net_liquidation) FROM %s WHERE account=? AND data_source=?" % store.readings, (account, data_source)).fetchone()[0]
+        if _number(gone) and gone <= 0:
+            return dict(out, new="nothing_left", stopped=True, blocked="risk_halt:nothing_left:since_event_new")
         return dict(out, blocked="risk_halt_unknown:no_signed_starting_point")
     if base is not None and not _money(base["peak"]):
         return dict(out, blocked="risk_halt_unknown:starting_point")
@@ -148,14 +158,15 @@ def look(c: Any, *, account: str, data_source: str, limit: float, is_signed: Opt
     rows = c.execute("SELECT net_liquidation, currency FROM %s WHERE account=? AND data_source=? AND rowid>? ORDER BY rowid" % store.readings,
                      (account, data_source, base["after_snapshot"] if base else 0)).fetchall()
     for value, currency in rows:
-        if not _money(value):
+        if not _number(value):
             return dict(out, blocked="risk_halt_unknown:value")
         if out["currency"] not in (None, currency) or not currency:
             return dict(out, blocked="risk_halt_unknown:currency")
-        lost = 1.0 - value / max(out["peak"] or value, value)
-        rise = value / (out["value"] or value) - 1.0
+        top = max(out["peak"] or value, value)
+        lost = 1.0 - value / top if top > 0 else 1.0
+        rise = value / (out["value"] or value) - 1.0 if value > 0 else -1.0
         why = "drawdown_%.4f" % lost if not lost < limit - 1e-9 else "rise_%.4f" % rise if rise > JUMP + 1e-9 else None
-        out.update(peak=max(out["peak"] or value, value), value=value, currency=currency)
+        out.update(peak=top, top=top, value=value, currency=currency)
         if why:
             return dict(out, new=why, stopped=True, blocked="risk_halt:%s:since_event_new" % why)
     return out

@@ -80,6 +80,19 @@ def why_not_signed(conn: sqlite3.Connection, policy: Any) -> Optional[str]:
     return "above_the_signed:" + ",".join(higher) if higher else None
 
 
+def approved(conn: sqlite3.Connection) -> Dict[str, float]:
+    """For M14 itself (m14_drawdown.patch.txt): the most that each of the five limits may be, signed by the operator and never above CEILINGS. {} if
+    there is no valid signature; the reason is not needed there, because then nothing trades."""
+    from bot import operator_approval as A
+    try:
+        r = conn.execute("SELECT database, policy_before_sha256, after_json, approval_text, approval_signature FROM risk_limit_changes ORDER BY n DESC LIMIT 1").fetchone()
+        signed = json.loads(r[2])
+        A.verify(bytes(r[3]), bytes(r[4]), step=STEP, subject=subject(database=r[0], before=r[1], wanted=signed), later=True)
+        return {k: min(float(signed[k]), float(CEILINGS[k])) for k in CEILINGS}
+    except Exception:                                               # no table, no row, no signature, damaged: nothing is approved
+        return {}
+
+
 def why_not(conn: sqlite3.Connection, policy: Any) -> Optional[str]:
     """Why the paper loop may not trade with this policy, or None."""
     for name, found in (("risk_limits_not_set", limits_not_set(policy)), ("risk_limits_too_high", limits_too_high(policy))):

@@ -15,7 +15,6 @@ later. What cannot be read, was never there or is old is UNKNOWN, never OK.
 """
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Dict, Mapping, Optional, Sequence
 
@@ -38,7 +37,7 @@ def is_data_block(reason: Any) -> bool:
         return False
     if reason.startswith("risk:"):
         reason = reason[len("risk:"):]
-    if reason.startswith(("risk_refresh_block:", "risk_refresh_error:")):
+    if reason.startswith(("risk_refresh_block:", "risk_refresh_error:", "central_unknown:")):
         return True
     if reason.startswith("risk_authority_block:"):
         codes = reason.split(":", 1)[1].split(",")
@@ -65,25 +64,7 @@ def read_stop(journal_db: str, *, m14: bool = False) -> Dict[str, Any]:
     """The loop's record in its journal, or M14's own in signals.db (``m14``).
     {"blocked": why the loop opens no new trade or None, "as_of": time of its latest reading of the account, "error": why nothing is known or None}."""
     from bot.paper_loop_d2 import risk_halt, stop_witness
-    store = risk_halt.M14 if m14 else risk_halt.LOOP
-    path = str(journal_db).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
-    try:
-        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
-        try:
-            who = risk_halt.real_accounts(c, store)
-            if len(who) != 1:
-                return dict(blocked=None, as_of=None, error="no reading of the account yet" if not who else "readings of %d accounts" % len(who))
-            me = risk_halt.own_id(c, store)
-            s = risk_halt.look(c, account=who[0][0], data_source=who[0][1], limit=risk_halt.MAX_DRAWDOWN, is_signed=lambda e, before: risk_halt.signed(e, before, me, store), store=store)
-            lost = stop_witness.why_not_latest(c, stop_witness.place(journal_db), store)
-        finally:
-            c.close()
-    except (sqlite3.Error, TypeError) as e:
-        return dict(blocked=None, as_of=None, error="the record of permanent stops cannot be read: %s" % type(e).__name__)
-    blocked = s["blocked"]
-    if lost and not str(blocked).startswith("risk_halt:"):
-        blocked = "risk_halt_unknown:%s:%s" % (stop_witness.NOT_LATEST, lost)
-    return dict(blocked=blocked, as_of=s["as_of"], error=None)
+    return stop_witness.read_record(journal_db, risk_halt.M14 if m14 else risk_halt.LOOP)
 
 
 def check_permanent_stop(stop: Mapping[str, Any], *, now: datetime, market_open: Optional[bool], max_age: Optional[timedelta], name: str = STOP_CHECK) -> CheckResult:

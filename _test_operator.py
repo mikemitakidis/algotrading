@@ -84,6 +84,24 @@ def m14_value(conn, value=None, *, at=None, account="DU0000001"):
         W.save(conn, W.place(f), stopped=False, peak=value, store=R.M14, checked=True)
 
 
+def highest_limits(conn):
+    """For tests about something else: the operator has signed the highest limits this program accepts. Only if M14 itself asks for it
+    (m14_drawdown.patch.txt) and nothing is signed yet. The test has to ``install`` the operator's key."""
+    from bot.paper_loop_d2 import limits as L
+    from bot.risk_authority import engine as E
+    conn.executescript(L.SCHEMA)
+    if hasattr(E, "LIMITS_SIGNED_SCOPES") and not conn.execute("SELECT 1 FROM risk_limit_changes").fetchone():
+        _limits_row(conn, dict(L.CEILINGS))
+
+
+def _limits_row(conn, want):
+    from bot.paper_loop_d2 import limits as L
+    number, text, sig = sign(L.STEP, L.subject(database="/test/signals.db", before="none", wanted=want))
+    conn.execute("INSERT INTO risk_limit_changes (changed_at_utc, database, policy_before_sha256, before_json, after_json, approval_number, approval_text, approval_signature) VALUES ('t', '/test/signals.db', 'none', '{}', ?, ?, ?, ?)",
+                 (json.dumps(want), number, text, sig))
+    conn.commit()
+
+
 def signed_limits(test, conn, policy=None):
     """The operator has signed the limits that ``policy`` (default: the stored one) has."""
     from bot.broker_allocation import load_policy
@@ -93,10 +111,7 @@ def signed_limits(test, conn, policy=None):
     if L.limits_not_set(policy or load_policy(conn)):
         return                                            # nobody signs that
     conn.executescript(L.SCHEMA)
-    number, text, sig = sign(L.STEP, L.subject(database="/test/signals.db", before="none", wanted=want))
-    conn.execute("INSERT INTO risk_limit_changes (changed_at_utc, database, policy_before_sha256, before_json, after_json, approval_number, approval_text, approval_signature) VALUES ('t', '/test/signals.db', 'none', '{}', ?, ?, ?, ?)",
-                 (json.dumps(want), number, text, sig))
-    conn.commit()
+    _limits_row(conn, want)
 
 
 def approval_file(test, printed, *, who="operator", start=-5, end=60, change=None):

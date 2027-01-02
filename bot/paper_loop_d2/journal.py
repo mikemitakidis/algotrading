@@ -163,8 +163,10 @@ _ADDED_COLUMNS = (
     ("candidate_id", "TEXT"),
     # R56-6: the limit price of the entry order = the most this entry may cost per share
     ("max_entry_price", "REAL"),
-    # withdrawal of a purchase that still waits after the permanent stop: written BEFORE the broker is asked
-    ("withdraw_requested_at_utc", "TEXT"), ("withdraw_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    # withdrawal of a purchase that still waits and is no longer allowed: written BEFORE the broker is asked
+    ("withdraw_requested_at_utc", "TEXT"), ("withdraw_attempts", "INTEGER NOT NULL DEFAULT 0"), ("withdraw_reason", "TEXT"),
+    # since when the take-profit and the stop-loss of an open trade are NOT proven to be working (NULL = proven)
+    ("exits_unproven_since_utc", "TEXT"),
     # only a part was bought: ``qty`` is then that part, this is what was ordered
     ("planned_qty", "REAL"),
     # why the loop itself closed the trade, if not because of its time (NULL = time stop)

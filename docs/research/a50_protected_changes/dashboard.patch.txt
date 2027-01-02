@@ -777,12 +777,13 @@
        ' &middot; taken_at=' + _raEscape(s.taken_at) +
        ' &middot; policy_version=' + _raEscape(s.policy_version) +
        ' &middot; source=' + _raEscape(s.source);
-@@ -3975,11 +3992,11 @@
+@@ -3975,11 +3992,12 @@
        html += '<div style="font-weight:700;color:#e6edf3;margin-bottom:6px">'+_raEscape(scope)+'</div>';
        html += '<div style="font-size:11px;line-height:1.6">';
        html += '<div><span style="color:#8b949e">PnL:</span> ' + _raStatusBadge(sv.pnl_status, sv.pnl_known, sv.pnl_known_zero) + '</div>';
 -      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.realised_daily_loss) + '</div>';
-+      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.pnl_known === true ? sv.realised_daily_loss : null) + '</div>';
++      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.pnl_known === true ? sv.realised_daily_loss : null)
++        + (typeof sv.worst_daily_loss === 'number' ? ' (worst today: ' + _raFmtUsd(sv.worst_daily_loss) + ')' : '') + '</div>';
        html += '<div><span style="color:#8b949e">Exposure:</span> ' + _raStatusBadge(sv.exposure_status, sv.exposure_known, sv.exposure_known_zero) + '</div>';
 -      html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.open_positions) + '</div>';
 -      html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.capital_deployed) + '</div>';
@@ -793,7 +794,7 @@
        html += '<div><span style="color:#8b949e">Fresh reads:</span> ' + _raFmtInt(sv.exposure_fresh_reads_count) + '</div>';
        html += '<div style="margin-top:5px"><span style="color:#8b949e">Warnings:</span> ' + _raWarningBadges(sv.warnings) + '</div>';
        html += '</div></div>';
-@@ -4039,7 +4056,7 @@
+@@ -4039,7 +4057,7 @@
        html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.taken_at)+'</td>';
        html += '<td style="padding:4px 6px;color:#e6edf3">'+_raEscape(d.broker_scope)+'</td>';
        html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.requested_action)+'</td>';
@@ -802,7 +803,7 @@
        html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.authority_before)+' &rarr; '+_raEscape(d.authority_after)+'</td>';
        var rc = Array.isArray(d.reason_codes) ? d.reason_codes.join(', ') : '';
        html += '<td style="padding:4px 6px;color:#f0883e">'+_raEscape(rc)+'</td>';
-@@ -4623,14 +4640,17 @@
+@@ -4623,14 +4641,17 @@
      data = request.get_json(silent=True) or {}
      try:
          updates = {
@@ -827,7 +828,7 @@
          load_dotenv(BASE_DIR / '.env', override=True)
          code, res = _bot_after_settings_change()
          return jsonify(res), code
-@@ -4691,16 +4711,10 @@
+@@ -4691,16 +4712,10 @@
  @require_auth
  @csrf_required
  def save_password():
@@ -848,7 +849,7 @@
  
  
  
-@@ -5127,16 +5141,23 @@
+@@ -5127,16 +5142,23 @@
  
  # ── M13.4A Broker Allocation + Budget Controls ──────────────────────────────
  
@@ -874,7 +875,7 @@
      except Exception as e:
          return jsonify({'error': str(e)}), 500
  
-@@ -5146,7 +5167,7 @@
+@@ -5146,7 +5168,7 @@
  @csrf_required
  def broker_allocation_set():
      import sqlite3 as _sql
@@ -883,7 +884,7 @@
      payload = request.get_json(silent=True)
      if not isinstance(payload, dict):
          return jsonify({
-@@ -5154,22 +5175,59 @@
+@@ -5154,22 +5176,59 @@
              'errors': [{'path': '$', 'code': 'type_error',
                          'msg': 'request body must be a JSON object'}]
          }), 400
@@ -955,7 +956,7 @@
  
  
  # ── M14.G Risk Authority — READ-ONLY dashboard surface ───────────────────────
-@@ -6166,7 +6224,23 @@
+@@ -6166,7 +6225,23 @@
      return result
  
  

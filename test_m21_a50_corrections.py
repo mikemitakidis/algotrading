@@ -373,7 +373,7 @@ class CheckLimits(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("ibkr.max_daily_loss", out)
         self.assertIn("NOT SET", out)
-        self.assertIn("risk_limits_too_high:global.max_auto_trading_capital", self.run_it(F._valid_policy())[1])
+        self.assertIn("risk_limits_too_high:global.max_auto_trading_capital", self.run_it(F._valid_policy(**{"global.max_auto_trading_capital": 100_000.0}))[1])
 
     def test_nothing_stored_or_no_database_is_not_ok(self):
         self.assertEqual(self.run_it()[0], 1)

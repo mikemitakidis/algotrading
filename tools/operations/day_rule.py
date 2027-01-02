@@ -17,9 +17,17 @@ A day QUALIFIES only if every point holds; what cannot be read is UNKNOWN and do
      good operational evidence, but the account has lost 10 percent or something was not as believed: the day does not qualify,
      both counts start again from zero, and NO day counts until the operator's signature has ended the stop, whatever the scans of
      those days look like. The same for a stop in M14's own record;
-  8. the limit for the loss of one day was not reached ("reached" = equal to it or more; M14's rule is the same). That the limit worked
-     is good evidence, but the day was cut short. It ends a row of unattended days. WHETHER IT ALSO SETS THE COUNT OF 20 BACK TO ZERO
-     IS THE OPERATOR'S DECISION (``daily_loss_restarts``); proposed: no.
+  8. the limit for the loss of one day was not reached AT ANY MOMENT of the day ("reached" = equal to it or more; M14's rule is the same). A
+     later gain does not undo it (R56-10). Three witnesses, and one that says "reached" is enough: the loop's own trades in the order in
+     which they were closed, commissions included, each compared with the limit in force at that time; the worst loss of the whole account
+     that M14 has seen that day, manual trades included; and M14's refusals in the scans. The day is NOT proven, and does not count, if
+     M14 has no loss of the account on record from the last hour before the close, if no signed limit was in force, or if a price or
+     commission is unknown. That the limit worked is good evidence, but the day was cut short. It ends a row of unattended days.
+     WHETHER IT ALSO SETS THE COUNT OF 20 BACK TO ZERO IS THE OPERATOR'S DECISION (``daily_loss_restarts``); proposed by both reviews: no.
+     Whose day: M14 counts by UTC date. The session (14:30 to 21:00 UTC, in summer 13:30 to 20:00) lies inside one UTC date, which is
+     also its New York date, so the two never differ for a trade of this loop. The one deliberate difference: M14 counts the commission of
+     a purchase twice, once on the day of the purchase and once in the result of the sale (its reader's rule P9). That can only make
+     M14's loss larger, and the larger one counts.
 A qualifying day is also UNATTENDED if nobody had to touch the system, from the end of the previous session to the end of this
 one. Allowed by hand: the paper authorisation before the session, and one gateway login between two trading weeks. See ``touched``.
 Targets: 20 qualifying days, among them 10 unattended ones in a row (RD-11), and at least 5 trades completed in that time: a loop
@@ -35,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -59,7 +68,7 @@ NORMAL = ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift", "
 # R56-8: the loop's permanent stop, and M14's own answer for the same thing. One is enough.
 STOPPED, STOPPED_M14 = "risk_halt", "drawdown_throttle_hit"
 # The loop checks these before it asks the exchange's clock ("d1"). Any other reason proves that the clock said "open".
-BEFORE_THE_CLOCK = ("risk_halt", "risk_halt_unknown", "maintenance_incomplete", "journal_needs_review", "unresolved_pending_submit", "kill_switch_active", "kill_switch_error", "d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error")
+BEFORE_THE_CLOCK = ("risk_halt", "risk_halt_unknown", "maintenance_incomplete", "journal_needs_review", "unresolved_pending_submit", "withdrawal_pending", "exits_not_proven", "kill_switch_active", "kill_switch_error", "d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error")
 # M14 said no because a limit was reached: also a normal result. Any other answer of M14 (unknown, old, switched off) is technical.
 RISK_LIMITS = ("amount_below_min", "broker_capital_cap_exceeded", "broker_open_positions_exceeded", "combined_exposure_cap_exceeded",
                "concentration_cap_exceeded", "global_capital_cap_exceeded",
@@ -70,7 +79,7 @@ DAILY_LOSS = ("broker_daily_loss_exceeded", "daily_loss_block_active", "global_d
 
 @dataclass(frozen=True)
 class Rule:
-    version: int = 5
+    version: int = 6
     slot_minutes: int = 15
     max_missing_slots: int = 1             # of 26 on a full day
     max_technical_slots: int = 2           # half an hour
@@ -131,18 +140,60 @@ def stopped(reason: Any) -> bool:
     return str(reason).partition(":")[0] == STOPPED or STOPPED_M14 in _m14_said(reason)
 
 
-def loss_limit(orders: Sequence[Mapping[str, Any]], limits: Sequence[Tuple[datetime, float]], row: Mapping[str, str]) -> Optional[bool]:
-    """Did the trades closed on this day lose the signed daily limit or more? None = not provable. ``limits``: (since, dollars), oldest first.
-    The scans alone do not show it: after the loss the loop may have had no candidate, and then it never asked M14."""
-    today = [o for o in orders if o["state"] == "CLOSED" and o["exit_filled_at_utc"] and day_time(o["exit_filled_at_utc"]).astimezone(NY).date().isoformat() == row["date"]]
-    if not today:
-        return False
-    cap = [v for t, v in limits if t <= session(row)[1]]
+Limits = Sequence[Tuple[datetime, Optional[float]]]
+
+
+def in_force(signed: Limits, records: Optional[Sequence[Mapping[str, Any]]]) -> List[Tuple[datetime, Optional[float]]]:
+    """(since, dollars) of the daily loss limit, oldest first; None = not known. A limit counts only if it is signed AND stored; the lower one holds,
+    because lowering needs no signature."""
+    stored = [(x["at"], x["operation"].get("loss_limit")) for x in records or [] if x["by_service"] is True]
+    good = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0                # noqa: E731
+    out: List[Tuple[datetime, Optional[float]]] = []
+    for at in sorted({t for t, _ in [*signed, *stored]}):
+        now = [next((v for t, v in reversed(x) if t <= at), None) for x in (sorted(signed, key=lambda y: y[0]), sorted(stored, key=lambda y: y[0]))]
+        v = min(now) if all(good(n) for n in now) else None
+        if not out or out[-1][1] != v:
+            out.append((at, v))
+    return out
+
+
+def loss_limit(orders: Sequence[Mapping[str, Any]], limits: Limits, row: Mapping[str, str], account: Optional[float] = 0.0) -> Optional[bool]:
+    """Was the loss of this day at the limit or beyond it at any moment? None = not provable. ``limits``: ``in_force``. ``account``: the worst
+    loss of the day that M14 has on record for the whole account, None = no record. The scans alone do not show it: after the loss the loop may
+    have had no candidate, and then it never asked M14."""
+    a, z = session(row)
+    day = lambda v: bool(v) and day_time(v).date().isoformat() == row["date"]                                               # noqa: E731
+    steps: List[Tuple[datetime, int, float]] = []
     try:
-        net = sum({"long": 1.0, "short": -1.0}[o["direction"]] * (float(o["exit_fill_price"]) - float(o["entry_fill_price"])) * float(o["qty"]) - float(o["entry_fees"]) - float(o["exit_fees"]) for o in today)
+        for o in orders:
+            bought, sold = day(o["entry_filled_at_utc"]), o["state"] == "CLOSED" and day(o["exit_filled_at_utc"])
+            if bought:
+                steps.append((day_time(o["entry_filled_at_utc"]), 1, -float(o["entry_fees"])))
+            if sold:
+                gross = {"long": 1.0, "short": -1.0}[o["direction"]] * (float(o["exit_fill_price"]) - float(o["entry_fill_price"])) * float(o["qty"])
+                steps.append((day_time(o["exit_filled_at_utc"]), 1, gross - float(o["exit_fees"]) - (0.0 if bought else float(o["entry_fees"]))))
     except (TypeError, ValueError, KeyError):
+        return None                                                 # a price or a commission that nobody knows yet
+    if any(not math.isfinite(x) for _, _, x in steps):
         return None
-    return -net >= cap[-1] - 1e-9 if cap else None
+    begin = datetime.combine(a.date(), time(0), timezone.utc)
+    cap = next((v for t, v in reversed(list(limits)) if t <= begin), None)
+    steps += [(t, 0, 0.0) for t, _ in limits if begin < t <= max([z, *(t for t, _, _ in steps)])]
+    net, unknown, lowest = 0.0, False, cap
+    for at, _, change in sorted(steps):
+        net += change
+        cap = next((v for t, v in reversed(list(limits)) if t <= at), None)
+        if cap is None:
+            unknown = unknown or at >= a
+            continue
+        lowest = cap if lowest is None else min(lowest, cap)
+        if -net >= cap - 1e-9:
+            return True
+    if lowest is None:
+        return None
+    if account is not None and account >= lowest - 1e-9:
+        return True                                                 # when it was is not known, so the lowest limit of the day counts
+    return None if unknown or account is None else False
 
 
 def day_time(v: Any) -> datetime:
@@ -344,7 +395,7 @@ def _alarms(f: Path) -> Optional[List[Dict[str, Any]]]:
 
 
 def _loss_limits(data: Path) -> List[Tuple[datetime, float]]:
-    """(since, signed daily loss limit). [] if there are none or they cannot be read: then a day with closed trades is not provable."""
+    """(since, signed daily loss limit). [] if there are none or they cannot be read: then no day is provable."""
     out = []
     for r in _rows(data / "signals.db", "SELECT changed_at_utc, after_json FROM risk_limit_changes ORDER BY n") or []:
         try:
@@ -352,6 +403,19 @@ def _loss_limits(data: Path) -> List[Tuple[datetime, float]]:
         except (ValueError, KeyError, TypeError):
             return []
     return out
+
+
+def _account_loss(data: Path, row: Mapping[str, str], rule: Rule) -> Optional[float]:
+    """The worst loss of this day that M14 has seen for the whole paper account (bot.risk_authority.ingest). None = no proof: nothing on record, or
+    nothing from the last hour before the close, when more could have happened."""
+    got = _rows(data / "signals.db", "SELECT lifecycle_json FROM daily_state_per_broker WHERE broker_scope='ibkr_paper' AND date='%s'" % date.fromisoformat(row["date"]))
+    try:
+        d = json.loads((got or [{}])[0]["lifecycle_json"])
+        v, at = d["worst_daily_loss_usd"], day_time(d["worst_daily_loss_as_of_utc"])
+        late = session(row)[1] - timedelta(minutes=rule.slot_minutes * (rule.max_technical_slots + 2))
+        return float(v) if not isinstance(v, bool) and math.isfinite(v) and v >= 0 and at >= late else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def completed(o: Mapping[str, Any], day: str) -> bool:
@@ -377,12 +441,13 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     orders = _rows(data / "paper_lifecycles.db", "SELECT * FROM loop_orders")
     stops, alarms, limits = _stops(data), _alarms(data / "monitor_alarms.db"), _loss_limits(data)
     ev = day_evidence.read(data / "day_evidence.db")
+    limits = in_force(limits, None if ev is None else ev[0])
     rows, days, before = check_calendar(cal, start, now, cycles), [], None
     sample = session(rows[0])[0] if rows else None                      # the counts cover trades entered from here on
     for k, r in enumerate(rows):
         week = lambda x: date.fromisoformat(x["date"]).isocalendar()[:2]                                       # noqa: E731
         days.append(judge_day(r, rule=rule, now=now, cycles=cycles, alarms=alarms, records=None if ev is None else ev[0], registered=reg["setup"], before=before,
-                              stops=stops, lost=None if orders is None else loss_limit(orders, limits, r), new_week=k > 0 and week(rows[k - 1]) != week(r)))
+                              stops=stops, lost=None if orders is None else loss_limit(orders, limits, r, _account_loss(data, r, rule)), new_week=k > 0 and week(rows[k - 1]) != week(r)))
         before = session(r)[1]
         if days[-1]["halted"]:
             sample = before                                             # what was entered before the end of this day belongs to the time of the stop

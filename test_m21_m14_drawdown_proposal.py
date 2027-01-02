@@ -131,6 +131,9 @@ class _Inside(unittest.TestCase):
             self.addCleanup(p.stop)
         with fx.conn() as c:
             save_policy(c, F._valid_policy(**{"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso(), "global.max_auto_trading_capital": 50_000.0}))
+            import _test_operator as O
+            O.install(self)
+            O.highest_limits(c)                                                                 # the tests of this signature take it away again
 
     def read(self, value=None, day=0, scope="ibkr_paper", more=(), **gw):
         """One run of the real ingestion command. ``day``: -1 = yesterday."""
@@ -174,7 +177,7 @@ class InsideTheProtection(_Inside):
     def tool(self, *args):
         from tools.paper_loop import permanent_stop as T
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             rc = T.main(["--m14", "--db", self.db, *args])
         return rc, out.getvalue()
 
@@ -237,7 +240,7 @@ class InsideTheProtection(_Inside):
         me = self.account
         nl = "NetLiquidation"
         for bad in (dict(rows=[]), dict(rows=[(nl, 1e5, "BASE", me)]), dict(rows=[(nl, 1e5, "", me)]), dict(rows=[(nl, 1e5, "USD", me), (nl, 9e4, "EUR", me)]), dict(rows=[(nl, 1e5, "USD", "U7654321")]),
-                    dict(rows=[(nl, "nan", "USD", me)]), dict(rows=[(nl, "inf", "USD", me)]), dict(rows=[(nl, "0", "USD", me)]), dict(rows=[(nl, "-5", "USD", me)]), dict(rows=[(nl, "", "USD", me)]),
+                    dict(rows=[(nl, "nan", "USD", me)]), dict(rows=[(nl, "inf", "USD", me)]), dict(rows=[(nl, "", "USD", me)]),
                     dict(accounts=[]), dict(accounts=["U7654321"]), dict(accounts=[me, "U7654321"]), dict(accounts=[me, "DU0000001"])):
             self.assertEqual(self.read(100_000.0, **bad), 0)
             self.assertEqual(self.ask(), self.UNKNOWN, bad)
@@ -368,8 +371,40 @@ class InsideTheProtection(_Inside):
     def test_readings_of_two_accounts_are_unknown(self):
         self.start()
         self.assertEqual(self.ask_after(100_000.0), self.ALLOW)
-        self.sql("INSERT INTO m14_equity_readings VALUES ('x', '2026-01-01T00:00:00+00:00', 'DU0000001', 1.0, 'USD', 'ibkr_paper')")
-        self.assertEqual(self.ask(), self.UNKNOWN)
+        for other in ("DU0000001", "DU9999999"):                                                  # before and after the real one in the alphabet
+            self.sql("INSERT INTO m14_equity_readings VALUES (?, '2026-01-01T00:00:00+00:00', ?, 1.0, 'USD', 'ibkr_paper')", (other, other))
+            self.assertEqual(self.ask(), self.UNKNOWN)
+            self.assertIn("accounts", self.view().drawdown_why)
+            self.sql("DELETE FROM m14_equity_readings WHERE account=?", (other,))
+            self.assertEqual(self.ask(), self.ALLOW)
+
+    def view(self):
+        from bot.risk_authority.snapshot import assemble_snapshot
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            return assemble_snapshot(c).scopes["ibkr_paper"]
+
+    def test_what_the_reader_hands_on(self):
+        """Without the program around it: why a value is unknown, and that a failed reading never leaves the value of an earlier one."""
+        from bot.risk_authority import ibkr_paper_reader as RD
+        row = ("NetLiquidation", "5", "USD", self.account)
+        result = dict(managed_accounts=[self.account], account_values=[row], read_at_utc="t", snapshot_ready=True, portfolio_items=[], position_records=[])
+        self.assertEqual(RD.paper_equity(result, self.account)["net_liquidation"], 5.0)
+        for rows, why in (([row, ("NetLiquidation", "6", "USD", self.account)], "2_different_values"), ([], "0_different_values"), ([("NetLiquidation", "inf", "USD", self.account)], "no_number")):
+            with self.assertRaisesRegex(RD.IBPaperReadError, "^equity_unknown:%s$" % why):
+                RD.paper_equity(dict(result, account_values=rows), self.account)
+        answers = [result, OSError("gone")]
+
+        def session(**kw):
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        positions, account = RD.make_ibkr_paper_exposure_readers(self.account, ib_session_factory=session)
+        positions()                                                                              # its value is not asked for
+        with self.assertRaises(RD.IBPaperReadError):
+            positions()
+        with self.assertRaisesRegex(RD.IBPaperReadError, "no_session"):
+            account()
 
     def test_no_scope_has_a_zero_that_nobody_measured(self):
         from bot.risk_authority.snapshot import assemble_snapshot
@@ -440,10 +475,7 @@ class InsideTheThirdReview(_Inside):
             self.assertEqual(self.kinds(), [("BASELINE", "signed"), ("HALT", "drawdown")])
             self.assertEqual(self.ask_after(100_000.0), self.HIT, v)                               # a recovery ends nothing
 
-    def view(self):
-        from bot.risk_authority.snapshot import assemble_snapshot
-        with contextlib.closing(sqlite3.connect(self.db)) as c:
-            return assemble_snapshot(c).scopes["ibkr_paper"]
+    view = InsideTheProtection.view
 
     def test_truth_a_stopped_account_shows_its_real_loss(self):
         """It showed 0.00 percent beside the stop."""
@@ -459,7 +491,7 @@ class InsideTheThirdReview(_Inside):
         """M14 forgot it as soon as a later gain made the sum better."""
         self.start()
         self.read(100_000.0)
-        for loss, want in ((0.0, "allow"), (100.0, "block"), (20.0, "block"), (0.0, "block")):
+        for loss, want in ((0.0, "allow"), (999.0, "allow"), (1000.0, "block"), (20.0, "block"), (0.0, "block")):      # the limit is 1000
             with mock.patch.object(self, "loss", loss):
                 self.assertEqual(self.ask()[0], want, loss)
 
@@ -470,6 +502,125 @@ class InsideTheThirdReview(_Inside):
         with contextlib.closing(sqlite3.connect(self.db)) as c, c:
             c.execute("DROP TABLE IF EXISTS risk_limit_changes")
         self.assertEqual(self.ask()[0], "block")
+
+    NOT_APPROVED = ("block", ("limits_not_approved",))
+
+    def decide(self, scope="ibkr_paper", action="trade_open", policy=None, **change):
+        """The engine on today's real snapshot; ``change``: of the policy's view."""
+        import dataclasses
+        from bot.broker_allocation import load_policy
+        from bot.risk_authority import Authority
+        from bot.risk_authority import engine as E
+        from bot.risk_authority.snapshot import assemble_snapshot
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            snap, pol = assemble_snapshot(c), dataclasses.replace(E.policy_view_from_allocation_policy(load_policy(c)), **change)
+        d = E.decide(E.RiskContext(scope, action, Authority.AUTO_ALLOWED), snap, E.TradeRequest("AAPL", 100.0, "long"), policy=pol)
+        return d.result, tuple(d.reason_codes)
+
+    def test_centre_each_limit_above_the_signed_one(self):
+        """The limits that the decision uses are compared, so a page that stores a higher one at any moment gains nothing."""
+        import _test_operator as O
+        from bot.broker_allocation import load_policy
+        self.start()
+        self.assertEqual(self.ask_after(100_000.0), ("allow", ()))
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            O.signed_limits(self, c)                                                            # exactly the stored ones
+            p = load_policy(c)
+        self.assertEqual(self.decide(), ("allow", ()))
+        cap = p["ibkr"]
+        for change in (dict(broker_capital_cap_usd={"ibkr_paper": cap["max_auto_trading_capital"] + 1}), dict(single_trade_cap_usd=cap["max_single_trade_amount"] + 1), dict(broker_daily_loss_cap_usd={"ibkr_paper": cap["max_daily_loss"] + 1}),
+                       dict(broker_open_positions_cap={"ibkr_paper": cap["max_open_positions"] + 1}), dict(global_capital_cap_usd=p["global"]["max_auto_trading_capital"] + 1),
+                       dict(broker_capital_cap_usd={}), dict(broker_daily_loss_cap_usd={}), dict(broker_open_positions_cap={}), dict(global_capital_cap_usd=None)):
+            self.assertEqual(self.decide(**change), self.NOT_APPROVED, change)
+            self.assertEqual(self.decide(action="trade_close", **change)[0], "allow", change)
+        self.assertEqual(self.decide(broker_daily_loss_cap_usd={"ibkr_paper": 1.0}), ("allow", ()))       # lower: nobody has to sign that
+
+    def test_centre_live_too_and_a_wrong_signature(self):
+        from bot.risk_authority import engine as E
+        from bot.broker_allocation import load_policy
+        from bot.risk_authority import Authority
+        from bot.risk_authority.snapshot import assemble_snapshot
+        self.start()
+        self.read(100_000.0)
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            pol = E.policy_view_from_allocation_policy(load_policy(c))
+            for scope in ("ibkr_paper", "ibkr_live"):
+                self.assertIsNone(E._gate_limits_approved(E.RiskContext(scope, "trade_open", Authority.AUTO_ALLOWED), assemble_snapshot(c), None, pol))
+            with mock.patch("bot.operator_approval.OPERATOR_KEY", ""):
+                s = assemble_snapshot(c)
+            self.assertEqual(s.raw_evidence["approved_limits"], {})
+            for scope in ("ibkr_paper", "ibkr_live"):
+                self.assertEqual(E._gate_limits_approved(E.RiskContext(scope, "trade_open", Authority.AUTO_ALLOWED), s, None, pol), "limits_not_approved")
+
+    def test_centre_no_signature_is_worth_more_than_the_ceilings(self):
+        import _test_operator as O
+        from bot.paper_loop_d2 import limits as L
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            O._limits_row(c, {k: 1e9 for k in L.CEILINGS})
+            self.assertEqual(L.approved(c), {k: float(v) for k, v in L.CEILINGS.items()})
+
+    def loss_record(self):
+        import json
+        (raw,), = self.sql("SELECT lifecycle_json FROM daily_state_per_broker WHERE broker_scope='ibkr_paper' ORDER BY date DESC LIMIT 1")
+        d = json.loads(raw)
+        return d.get("worst_daily_loss_usd"), d.get("worst_daily_loss_as_of_utc")
+
+    sql = InsideTheProtection.sql
+
+    def test_r56_10_the_lowest_point_between_two_readings(self):
+        """Lost 150 and won 200 before M14 looked again: the sum is a gain, the limit of 100 was reached."""
+        from bot.risk_authority.ingest import ingest_once
+        from bot.risk_authority.ingest_ibkr import IBKRPnLAdapter
+        self.start()
+        self.read(100_000.0)
+        day = datetime.now(UTC).strftime("%Y-%m-%d")
+        x = lambda at, v: dict(time_utc="%sT%s:00+00:00" % (day, at), realized_pnl=v)                # noqa: E731
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            ingest_once(c, scope="ibkr_paper", adapter=IBKRPnLAdapter(broker_scope="ibkr_paper", executions_reader=lambda today: [x("00:03", 200.0), x("00:01", 30.0), x("00:02", -180.0)]))
+        self.assertEqual(self.loss_record()[0], 150.0)                                           # in the order of time, not of the list
+        self.assertEqual(self.view().realised_daily_loss, 150.0)
+        self.assertEqual(self.view().realised_pnl_usd, 50.0)
+        from bot.risk_authority import get_scope_status
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            p = get_scope_status(c)["scopes"]
+        self.assertEqual((p["ibkr_paper"]["realised_daily_loss"], p["ibkr_paper"]["worst_daily_loss"], p["ibkr_live"]["worst_daily_loss"]), (0.0, 150.0, None))
+
+    def test_r56_10_an_unknown_reading_changes_nothing(self):
+        from bot.risk_authority.ingest import ingest_once
+        self.start()
+        self.read(100_000.0)
+        with mock.patch.object(self, "loss", 60.0):
+            self.ask()
+        before = self.loss_record()
+        self.assertEqual(before[0], 60.0)
+        from bot.risk_authority.reading import make_unknown
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            ingest_once(c, scope="ibkr_paper", adapter=SimpleNamespace(name="ibkr_paper", read=lambda today: make_unknown("ibkr_paper", trading_day=today, error="x")))
+        self.assertEqual(self.loss_record(), before)
+        self.read(100_000.0)                                                                     # nor does the other reader, which writes the same row
+        self.assertEqual(self.loss_record(), before)
+
+    def test_r56_9_the_loop_hears_m14_without_a_candidate(self):
+        """The loop's own question to M14's record, with the real reading program behind it."""
+        from bot.paper_loop_d2.central_risk import make_central
+        value = [100_000.0]
+        asked = []
+
+        def refresh():
+            asked.append(1)
+            return (self.read(value[0]) == 0, "read")
+        central = make_central(db_path=self.db, refresher=refresh)
+        self.assertEqual(central(False)[0], "unknown")                                           # M14 has not even its tables yet
+        self.assertEqual(central(True), ("unknown", "risk_halt_unknown:no_signed_starting_point"))
+        self.assertEqual(self.sign(), 0)
+        self.assertEqual((central(False)[0], central(True)[0], len(asked)), ("ready", "ready", 2))
+        self.gw.rows = []                                                                        # read, but without the account's value
+        with mock.patch("bot.paper_loop_d2.central_risk.SKEW_SEC", 0.0):                         # the value before it is only some milliseconds old
+            self.assertEqual(central(True), ("unknown", "no_account_value_of_now"))
+        self.gw.rows, value[0] = None, 80_000.0
+        self.assertEqual(central(True)[0], "stopped")
+        self.assertEqual(central(False)[0], "stopped")
+        self.assertEqual(make_central(db_path=self.db, refresher=lambda: 1 / 0)(True)[0], "stopped")       # a stop is heard whatever else fails
 
 
 @unittest.skipUnless(IN_TREE, "only in the patched copy")

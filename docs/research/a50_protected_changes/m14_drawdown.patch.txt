@@ -1,6 +1,14 @@
 --- a/bot/risk_authority/engine.py
 +++ b/bot/risk_authority/engine.py
-@@ -116,6 +116,7 @@
+@@ -101,6 +101,7 @@
+     "etoro_live_env_disabled",
+     "authority_too_low",
+     "limit_not_set",                    # R56-2: a mandatory limit is 0, missing or no number
++    "limits_not_approved",              # a limit of the IBKR block is above what the operator has signed, or nothing is signed
+     "amount_invalid",
+     "amount_below_min",
+     "single_trade_cap_exceeded",
+@@ -116,6 +117,7 @@
      "global_daily_loss_exceeded",
      "global_daily_loss_unknown",
      "drawdown_throttle_hit",
@@ -8,7 +16,15 @@
      "concentration_cap_exceeded",
      "market_closed",
      "quote_stale",
-@@ -538,7 +539,8 @@
+@@ -524,6 +526,7 @@
+     "etoro_live_env_disabled":      "operator sets ETORO_LIVE_ENABLED=true",
+     "authority_too_low":            "operator raises authority via manual_reset",
+     "limit_not_set":                "operator sets every limit of this broker and the global capital above 0",
++    "limits_not_approved":          "operator signs the five limits: tools/paper_loop/set_limits.py",
+     "amount_invalid":               "supply a positive numeric amount",
+     "amount_below_min":             "increase amount above amount_min_usd",
+     "single_trade_cap_exceeded":    "reduce amount below single_trade_cap_usd",
+@@ -538,7 +541,8 @@
      "daily_pnl_unknown":            "wait for M14.C ingestion to produce FRESH PnL",
      "global_daily_loss_exceeded":   "wait for next UTC trading day (latch)",
      "global_daily_loss_unknown":    "wait for M14.C ingestion to produce FRESH PnL for all scopes",
@@ -18,7 +34,30 @@
      "concentration_cap_exceeded":   "close some of the symbol's exposure first",
      "market_closed":                "wait for market open",
      "quote_stale":                  "wait for fresh quote",
-@@ -769,13 +771,26 @@
+@@ -651,6 +655,22 @@
+     return "limit_not_set" if pol.limits_missing.get(ctx.broker_scope) else None
+ 
+ 
++# The two scopes that share the ibkr block. Its five limits count only as far as the operator has signed them, whoever asks: the paper loop, an
++# operator's tool, or anything written later. eToro has no such signature yet; it must stay disabled until it has one.
++LIMITS_SIGNED_SCOPES = ("ibkr_paper", "ibkr_live")
++
++
++def _gate_limits_approved(ctx, snap, req, pol):
++    """The limits that THIS decision uses are compared, not a copy read at another moment. Lowering one needs no signature."""
++    if ctx.requested_action != "trade_open" or ctx.broker_scope not in LIMITS_SIGNED_SCOPES:
++        return None
++    signed = (snap.raw_evidence or {}).get("approved_limits") or {}
++    s = ctx.broker_scope
++    used = {"ibkr.max_auto_trading_capital": pol.broker_capital_cap_usd.get(s), "ibkr.max_single_trade_amount": pol.single_trade_cap_usd, "ibkr.max_daily_loss": pol.broker_daily_loss_cap_usd.get(s),
++            "ibkr.max_open_positions": pol.broker_open_positions_cap.get(s), "global.max_auto_trading_capital": pol.global_capital_cap_usd}
++    return None if all(v is not None and k in signed and v <= signed[k] for k, v in used.items()) else "limits_not_approved"
++
++
+ def _gate_amount_valid(ctx, snap, req, pol):
+     if ctx.requested_action == "query_authority":
+         return None
+@@ -769,13 +789,26 @@
      return None if g < pol.global_daily_loss_cap_usd else "global_daily_loss_exceeded"
  
  
@@ -47,7 +86,7 @@
          return "drawdown_throttle_hit"
      return None
  
-@@ -835,6 +850,8 @@
+@@ -835,6 +868,8 @@
          return "exposure_stale"
      if not _age_ok(sv.pnl_fetched_at_utc, pol.pnl_max_age_sec, now):
          return "daily_pnl_unknown"
@@ -56,7 +95,15 @@
      for other in _domain_scopes(snap, ctx.broker_scope):
          if other == ctx.broker_scope:
              continue
-@@ -1004,6 +1021,7 @@
+@@ -901,6 +936,7 @@
+     ("etoro_live_env",           _gate_etoro_live_env),
+     ("authority",                _gate_authority),
+     ("limits_set",               _gate_limits_set),
++    ("limits_approved",          _gate_limits_approved),
+     ("amount_valid",             _gate_amount_valid),
+     ("amount_min",               _gate_amount_min),
+     ("single_trade_cap",         _gate_single_trade_cap),
+@@ -1004,6 +1040,7 @@
      "broker_daily_loss_exceeded": Authority.SIGNAL_ONLY,
      "global_daily_loss_exceeded": Authority.SIGNAL_ONLY,
      "drawdown_throttle_hit":      Authority.SIGNAL_ONLY,
@@ -164,7 +211,7 @@
  
  
 +def paper_equity(result: Dict[str, Any], expected_account: str) -> Dict[str, Any]:
-+    """The value of exactly the expected PAPER account, in its own currency. Raises IBPaperReadError with a reason that names no account."""
++    """The value of exactly the expected PAPER account, in its own currency. Zero or less is a known value: everything is lost (R56-11). Raises IBPaperReadError with a reason that names no account."""
 +    if not isinstance(expected_account, str) or not expected_account.startswith("D"):
 +        raise IBPaperReadError("equity_unknown:not_a_paper_account_expected")
 +    if [str(a).strip() for a in result.get("managed_accounts") or []] != [expected_account]:
@@ -178,8 +225,8 @@
 +        value = float(raw)
 +    except ValueError:
 +        raise IBPaperReadError("equity_unknown:no_number") from None
-+    if not (math.isfinite(value) and value > 0):
-+        raise IBPaperReadError("equity_unknown:not_a_positive_number")
++    if not math.isfinite(value):
++        raise IBPaperReadError("equity_unknown:no_number")
 +    return {"account": expected_account, "net_liquidation": value, "currency": currency, "as_of_utc": result["read_at_utc"]}
 +
 +
@@ -343,9 +390,48 @@
      return result
  
  
+--- a/bot/risk_authority/ingest.py
++++ b/bot/risk_authority/ingest.py
+@@ -252,6 +252,13 @@
+     lifecycle["latest_reading"]  = summary
+     lifecycle["last_quality_at"] = _utc_now_iso()
+ 
++    # R56-10: the worst loss of this day, kept in this day's row. The sum of the day can recover, the fact that the limit was reached cannot.
++    # An unknown reading changes neither the value nor its time.
++    if has_fresh_pnl(reading):
++        seen = [lifecycle.get("worst_daily_loss_usd"), reading.realised_daily_loss, (reading.evidence_summary or {}).get("worst_running_loss_usd")]
++        lifecycle["worst_daily_loss_usd"] = max([0.0] + [float(v) for v in seen if isinstance(v, (int, float)) and not isinstance(v, bool)])
++        lifecycle["worst_daily_loss_as_of_utc"] = reading.fetched_at_utc
++
+     # Numeric columns: write known values; for unknown leave column at
+     # whatever the existing row holds, or DEFAULT (0) for fresh inserts.
+     # CRITICAL: daily_pnl_available=0 + lifecycle.status='unknown' is the
+--- a/bot/risk_authority/ingest_ibkr.py
++++ b/bot/risk_authority/ingest_ibkr.py
+@@ -107,6 +107,12 @@
+ 
+         realised_loss = max(0.0, -realised_total)
+ 
++        # R56-10: the lowest point of the day in the order of the executions: two of them between two readings can hide it from the sum.
++        worst = running = 0.0
++        for ex in sorted(today_execs, key=lambda e: datetime.fromisoformat(str(e["time_utc"]).replace("Z", "+00:00"))):
++            running += float(ex["realized_pnl"])
++            worst = max(worst, -running)
++
+         # Opportunistic: account summary for equity / open positions.
+         # Failure here does NOT downgrade to UNKNOWN; PARTIAL is fine.
+         open_positions = None
+@@ -142,6 +148,7 @@
+             evidence_summary={
+                 "execs_count_today": len(today_execs),
+                 "execs_count_total": len(execs),
++                "worst_running_loss_usd": worst,
+             },
+         )
+         finalize_quality(r)
 --- /dev/null
 +++ b/bot/risk_authority/paper_drawdown.py
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +"""bot/risk_authority/paper_drawdown.py: M14's own drawdown protection of the IBKR PAPER account.
 +
 +M14's drawdown gate never worked: nobody read the account's value, the highest value was kept per day, and "unknown" was stored as 0, which
@@ -355,7 +441,7 @@
 +
 +``view`` is what the engine is given, read anew for every decision:
 +  known     a signed starting point, one account, one currency, a value from the latest exposure reading, and no stop
-+  stopped   10 percent below the highest value since the starting point, an unexplained rise of more than 5 percent between two readings, or a
++  stopped   the account is worth nothing, or 10 percent below the highest value since the starting point, an unexplained rise of more than 5 percent between two readings, or a
 +            record that is not the latest one. Only the operator's signature ends it: tools/paper_loop/permanent_stop.py --m14
 +  unknown   anything else. It blocks new trades like a stop, but goes away by itself when the value is known again
 +
@@ -400,7 +486,7 @@
 +def _look(conn: sqlite3.Connection) -> Dict[str, Any]:
 +    who = R.real_accounts(conn, R.M14)
 +    if len(who) != 1:
-+        return dict(blocked="risk_halt_unknown:%s" % ("no_reading" if not who else "%d_accounts" % len(who)), peak=None, value=None, currency=None, as_of=None, stopped=False)
++        return dict(blocked="risk_halt_unknown:%s" % ("no_reading" if not who else "%d_accounts" % len(who)), peak=None, value=None, top=None, last=None, currency=None, as_of=None, stopped=False)
 +    me = R.own_id(conn, R.M14)
 +    return R.look(conn, account=who[0][0], data_source=who[0][1], limit=R.MAX_DRAWDOWN, is_signed=lambda e, before: R.signed(e, before, me, R.M14), store=R.M14)
 +
@@ -423,9 +509,10 @@
 +        lost = W.why_not_latest(conn, w, R.M14) if w and latest_as_of is not ... else None
 +    except (sqlite3.Error, TypeError) as exc:
 +        return dict(out, why="unreadable:%s" % type(exc).__name__)
-+    out.update(peak=s["peak"], value=s["value"], currency=s["currency"], as_of_utc=s["as_of"])
-+    if s["peak"] and s["value"] and s["as_of"]:
-+        out["drawdown"] = max(0.0, 1.0 - s["value"] / s["peak"])
++    # The real numbers, also while it is stopped: the latest reading against the highest value known since the starting point.
++    out.update(peak=s["top"], value=s["last"], currency=s["currency"], as_of_utc=s["as_of"])
++    if s["top"] and s["last"] is not None:
++        out["drawdown"] = max(0.0, 1.0 - s["last"] / s["top"])
 +    if str(s["blocked"]).startswith("risk_halt:"):
 +        return dict(out, status="stopped", why=s["blocked"])
 +    why = s["blocked"] or ("%s:%s" % (W.NOT_LATEST, lost) if lost else None)
@@ -440,16 +527,17 @@
 +    return summary(conn, latest.get("account_equity_as_of_utc") if isinstance(latest, dict) else None)
 --- a/bot/risk_authority/snapshot.py
 +++ b/bot/risk_authority/snapshot.py
-@@ -30,6 +30,8 @@
+@@ -30,6 +30,9 @@
  from datetime import datetime, timezone
  from typing import Dict, List, Optional, Tuple
  
++from bot.paper_loop_d2 import limits
 +from bot.risk_authority import paper_drawdown
 +
  log = logging.getLogger(__name__)
  
  # Per M14.B + ChatGPT correction #4: all four scopes are tracked for
-@@ -57,7 +59,7 @@
+@@ -57,7 +60,7 @@
      open_positions:          int
      capital_deployed:        float
      peak_equity:             Optional[float]
@@ -458,7 +546,7 @@
      exposure_status:         str           # 'exposure_fresh' | 'exposure_partial' | 'exposure_unknown' | 'absent'
      exposure_fresh_reads_count: int
      exposure_batch_id:       Optional[str]
-@@ -74,6 +76,11 @@
+@@ -74,6 +77,11 @@
      pnl_fetched_at_utc:      Optional[str] = None
      exposure_fetched_at_utc: Optional[str] = None
  
@@ -470,7 +558,7 @@
      # Helpers
      def is_pnl_known(self) -> bool:
          """Distinguishes known-zero from unknown-zero per M14.C
-@@ -149,7 +156,7 @@
+@@ -149,7 +157,7 @@
              open_positions=0,
              capital_deployed=0.0,
              peak_equity=None,
@@ -479,7 +567,7 @@
              exposure_status="absent",
              exposure_fresh_reads_count=0,
              exposure_batch_id=None,
-@@ -176,6 +183,15 @@
+@@ -176,18 +184,34 @@
          positions = _load_positions_for_batch(conn, scope, today,
                                                exposure_batch_id)
  
@@ -492,10 +580,18 @@
 +        known = isinstance(latest, dict) and latest.get("current_equity_usd") is not None and row[8] is not None
 +        d = dict(status="today_only" if known else "unknown", why=None, drawdown=float(row[8]) if known else None, peak=row[7], as_of_utc=None)
 +
++    # R56-10: the WORST loss of the day, not the present one. A later gain does not give the day back (ingest.py keeps it in today's row).
++    worst = lifecycle.get("worst_daily_loss_usd")
++    worst = float(worst) if isinstance(worst, (int, float)) and not isinstance(worst, bool) and worst > 0 else 0.0
++
      return ScopeView(
          scope=scope,
          realised_pnl_usd=float(row[0] or 0.0),
-@@ -186,8 +202,11 @@
+-        realised_daily_loss=float(row[1] or 0.0),
++        realised_daily_loss=max(float(row[1] or 0.0), worst),
+         daily_pnl_available=bool(row[2]),
+         daily_loss_block_active=bool(row[4]),
+         pnl_status=str(pnl_status),
          pnl_fresh_reads_count=int(row[11] or 0),
          open_positions=int(row[5] or 0),
          capital_deployed=float(row[6] or 0.0),
@@ -509,6 +605,16 @@
          exposure_status=str(exposure_status),
          exposure_fresh_reads_count=int(
              lifecycle.get("exposure_fresh_reads_count", 0) or 0
+@@ -297,7 +321,8 @@
+         scopes=scopes,
+         global_view=gv,
+         policy_version=policy_version,
+-        raw_evidence={"scope_count": len(scopes)},
++        # with the signed limits, so that the stored snapshot explains the decision completely
++        raw_evidence={"scope_count": len(scopes), "approved_limits": limits.approved(conn)},
+     )
+ 
+ 
 --- a/bot/risk_authority/dashboard_read.py
 +++ b/bot/risk_authority/dashboard_read.py
 @@ -33,7 +33,7 @@
@@ -520,7 +626,14 @@
  
  log = logging.getLogger(__name__)
  
-@@ -193,7 +193,9 @@
+@@ -187,13 +187,16 @@
+                 "pnl_known_zero":              False,
+                 "realised_pnl_usd":            0.0,
+                 "realised_daily_loss":         0.0,
++                "worst_daily_loss":            None,
+                 "exposure_status":             "absent",
+                 "exposure_known":              False,
+                 "exposure_known_zero":         False,
                  "open_positions":              0,
                  "capital_deployed":            0.0,
                  "peak_equity":                 None,
@@ -531,7 +644,7 @@
                  "exposure_fresh_reads_count":  0,
                  "daily_loss_block_active":     False,
                  "last_ingested_at":            None,
-@@ -215,6 +217,9 @@
+@@ -215,6 +218,9 @@
          open_pos = int(row[5] or 0)
          capital = float(row[6] or 0.0)
  
@@ -541,7 +654,15 @@
          out[scope] = {
              "scope":                       scope,
              "pnl_status":                  str(pnl_status),
-@@ -231,8 +236,10 @@
+@@ -224,6 +230,7 @@
+                                and realised_loss == 0.0),
+             "realised_pnl_usd":            realised_pnl,
+             "realised_daily_loss":         realised_loss,
++            "worst_daily_loss":            sv.realised_daily_loss if pnl_known else None,      # this one is compared with the limit
+             "exposure_status":             str(exposure_status),
+             "exposure_known":              exposure_known,
+             "exposure_known_zero": (exposure_known
+@@ -231,8 +238,10 @@
                                       and capital == 0.0),
              "open_positions":              open_pos,
              "capital_deployed":            capital,

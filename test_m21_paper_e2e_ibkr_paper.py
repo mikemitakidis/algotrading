@@ -286,7 +286,10 @@ class Chain:
                         for c in self.candidates],
                     lock_path=os.path.join(self.dir, "loop.lock"),
                     config=LoopConfig(interval_minutes=15, max_hold_minutes=600),
-                    clock=self.clock, pid=os.getpid())
+                    clock=self.clock, pid=os.getpid(),
+                    # These tests are about the gate's own protection for one trade. The question about the whole account, which comes before it, is
+                    # answered with "ready"; the real one is tested in test_m21_third_review.py and test_m21_m14_drawdown_proposal.py.
+                    central=lambda refresh: ("ready", ""))
         args.update(kw)
         return PaperLearningLoop(**args)
 
@@ -478,7 +481,7 @@ class Duplication(_E2E):
             ch.world.fail_place_at = None
             ch.loop = ch.make_loop()                   # restart each time
             r = ch.tick()
-            self.assertIn(r["entry_block"], ("max_open_trades", "unresolved_pending_submit",
+            self.assertIn(r["entry_block"], ("max_open_trades", "unresolved_pending_submit", "exits_not_proven",
                                              "journal_needs_review"), r)
         self.assertEqual(n, 1)
         self.assertEqual(len(ch.parents()), n)

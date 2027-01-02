@@ -6,6 +6,10 @@
         on the operator's own computer:  ssh-keygen -Y sign -f algo_operator -n algo-trader-approval approval.txt
     python3 tools/paper_loop/permanent_stop.py --approval approval.txt [--write]            checks the signature; with --write stores it
 
+    python3 tools/paper_loop/permanent_stop.py --checkpoint FILE                            writes the last known state into a new file, to be kept ELSEWHERE
+    python3 tools/paper_loop/permanent_stop.py --compare FILE [--write]                     is this database at least as new as that file? With --write
+                                                                                           a "no" becomes a permanent stop in the database
+
     with --m14 in each line: the same for M14's OWN record of the paper account (data/signals.db)
 
 Which step it is follows from the record: no event yet: the first starting point. Trading is stopped: the end of that stop, with a new
@@ -18,6 +22,11 @@ One signature never ends two stops.
 AFTER A RESTORE (or if the journal is not the one that was there last) the stop says "restored_from_backup" or "journal_not_the_latest". Before he
 signs, the operator compares the broker's own statement of trades, orders and value with the journal. If trading was running when the
 newest known state was written, the starting point is at least the highest value known then: a restore never lowers it.
+
+THE WHOLE SERVER put back to an earlier day: database and witness are both old and agree with each other, so the program sees nothing. Only a file
+of --checkpoint that was kept on another computer shows it. So: leave the loop off, --compare with the newest such file, --write if it says no,
+then as after any restore. Without such a file, restore the newest backup with backup.py: that writes the stop.
+If both records are stopped, end M14's first: as long as it is stopped the loop takes its stop over again.
 
 It sends nothing to a broker, enables nothing and prints no account number.
 Exit 0: shown, or stored and read back. 1: shown, and trading is stopped. 3: checked only, nothing written. 2: refused, nothing changed.
@@ -108,6 +117,38 @@ def approve(c: sqlite3.Connection, approval: str, *, limit: float, peak: Optiona
     return s["kind"]
 
 
+def checkpoint(c: sqlite3.Connection, file: Path, *, store: Any, witness: Any) -> None:
+    """A copy of the witness, only if the database is what was there last. It holds checksums, times and amounts; no account."""
+    from bot.paper_loop_d2 import stop_witness as W
+    lost = W.why_not_latest(c, witness, store)
+    if lost or not witness.is_file():
+        raise Refused("there is no valid last state to copy (%s)" % (lost or "no witness yet"))
+    data = witness.read_bytes()
+    try:
+        with open(file, "xb") as f:
+            f.write(data)
+    except OSError as exc:
+        raise Refused("the file could not be written (%s); it must be a new one" % type(exc).__name__) from None
+
+
+def compare(c: sqlite3.Connection, file: Path, *, store: Any, witness: Any, write: bool, now: Optional[datetime] = None) -> Optional[str]:
+    """Why this database is NOT at least as new as the checkpoint, or None. With ``write`` that becomes a permanent stop."""
+    from bot.paper_loop_d2 import risk_halt as R, stop_witness as W
+    if not file.is_file():
+        raise Refused("there is no such checkpoint file")
+    lost = W.why_not_latest(c, file, store)
+    if lost == "unreadable":
+        raise Refused("the checkpoint file cannot be used")
+    if lost and write:
+        who = R.real_accounts(c, store)
+        if len(who) != 1:
+            raise Refused("the database must hold exactly one account; it holds %d. Leave the loop off" % len(who))
+        with c:
+            R.add(c, R.HALT, at_utc=(now or datetime.now(timezone.utc)).isoformat(), account=who[0][0], data_source=who[0][1], store=store, **W.halt_text(lost, file))
+        W.save(c, witness, stopped=True, peak=None, store=store)
+    return lost
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="The permanent stop of the paper loop")
     ap.add_argument("--m14", action="store_true", help="M14's own record in signals.db instead of the loop's journal")
@@ -116,6 +157,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--text", nargs=3, metavar=("NUMBER", "FROM", "UNTIL"))
     ap.add_argument("--approval")
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--checkpoint", type=Path)
+    ap.add_argument("--compare", type=Path)
     a = ap.parse_args(argv)
     from bot import operator_approval as A
     from bot.paper_loop_d2 import risk_halt as R, stop_witness as W
@@ -126,8 +169,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         c = sqlite3.connect(db.as_uri() + ("?mode=rw" if a.write else "?mode=ro"), uri=True, timeout=10)      # never creates a journal
         try:
             c.row_factory = sqlite3.Row
+            if a.checkpoint:
+                checkpoint(c, a.checkpoint, **which)
+                print("WRITTEN. Keep this file on another computer, never beside the database.")
+                return 0
+            if a.compare:
+                lost = compare(c, a.compare, write=a.write, **which)
+                print("AT LEAST AS NEW as the checkpoint." if not lost else "NOT THE LATEST: %s. %s" % (lost, "Written down as a permanent stop." if a.write else "Leave the loop off. Add --write to make it a permanent stop."))
+                return 1 if lost else 0
             if a.text:
-                _, _, step, subject = _step(c, limit=MAX_DRAWDOWN, peak=a.peak, **which)
+                s, _, step, subject = _step(c, limit=MAX_DRAWDOWN, peak=a.peak, **which)
+                if any(h["why"].startswith((R.RESTORED, W.NOT_LATEST)) for h in s["halts"]):
+                    print("BEFORE YOU SIGN: compare the broker's own statement (every trade, every working order, every position, the value) with this record, "
+                          "since the time of the backup. Your signature says that you have done it.", file=sys.stderr)
                 sys.stdout.write(A.text(step, *a.text, subject))
                 return 0
             if a.approval:

@@ -268,7 +268,7 @@ class TheWithdrawal(unittest.TestCase):
         self.assertEqual(h.outcomes()[0]["fees_final"], 1)
 
     def test_with_the_kill_switch(self):
-        """Nothing bought: withdrawn all the same, it only reduces risk. A part bought: its sale is forbidden now, so it keeps its exits and the operator is called."""
+        """Nothing bought: withdrawn all the same, it only reduces risk. A part bought: its sale is forbidden now, so it keeps its exits and the operator is called AT ONCE."""
         h = waiting_entry(self)
         h.kill = True
         stop(self, h)
@@ -276,12 +276,10 @@ class TheWithdrawal(unittest.TestCase):
         h = waiting_entry(self, fill=0.4)
         h.kill = True
         r = stop(self, h)
-        self.assertEqual((self.row(h)["state"], len(working(h, "entry")), r["errors"]), ("SUBMITTED", 1, ["withdrawal_pending:AAA:partly_filled"]))
+        self.assertEqual((self.row(h)["state"], len(working(h, "entry")), r["errors"]), ("NEEDS_REVIEW", 1, ["withdrawal_pending:AAA:partly_filled"]))
         with mock.patch.object(h.loop, "kill_switch_active", lambda: 1 / 0):          # unreadable counts as on
             h.tick(15)
         self.assertEqual(len(working(h, "entry")), 1)
-        h.tick(15), h.tick(15)
-        self.assertEqual(self.row(h)["state"], "NEEDS_REVIEW")
         h.kill = False                                                              # the operator ends the kill switch: now it is brought to its end
         h.tick(15)
         self.assertEqual((self.row(h)["state"], position(h)), ("CLOSED", 0.0))
@@ -437,8 +435,11 @@ class TheWithdrawal(unittest.TestCase):
     def test_an_entry_under_review_is_withdrawn_too(self):
         for fill, state in ((0.0, "NEEDS_REVIEW"), (0.4, "CLOSED")):
             h = waiting_entry(self, fill=fill)
-            h.tick(15), h.tick(15), h.tick(15)
+            h.broker.ignore_withdrawal = True                                       # after 30 minutes it is withdrawn, and the broker does not do it
+            for _ in range(6):
+                h.tick(15)
             self.assertEqual(self.row(h)["state"], "NEEDS_REVIEW")
+            h.broker.ignore_withdrawal = False
             stop(self, h)
             self.assertEqual((self.row(h)["state"], working(h, "entry"), position(h)), (state, [], 0.0), fill)
 
@@ -447,6 +448,7 @@ class TheWithdrawal(unittest.TestCase):
         h.clock.advance(45)
         stop(self, h)
         self.assertEqual((self.row(h)["state"], position(h)), ("CLOSED", 0.0))
+        self.assertTrue(self.row(h)["withdraw_reason"].startswith("risk_halt:"))       # the stop is the reason, not the time
 
     def test_only_our_own(self):
         h = waiting_entry(self)
@@ -882,8 +884,8 @@ class TheStatus(unittest.TestCase):
     def test_the_loss_of_the_day(self):
         row = {"date": "2027-01-20", "open": "09:30", "close": "16:00"}
         t0, t1 = datetime(2027, 1, 19, tzinfo=UTC), datetime(2027, 1, 20, 22, tzinfo=UTC)
-        o = lambda out, **kw: dict(dict(state="CLOSED", direction="long", qty=1.0, entry_fill_price=100.0, exit_fill_price=out, entry_fees=1.0, exit_fees=1.0, exit_filled_at_utc="2027-01-20T17:00:00+00:00"), **kw)   # noqa: E731
-        for orders, limits, want in (([], [], False), ([o(92.0)], [(t0, 10.0)], True), ([o(92.01)], [(t0, 10.0)], False), ([o(50.0), o(145.0)], [(t0, 10.0)], False), ([o(50.0), o(140.0)], [(t0, 10.0)], True), ([o(92.0, exit_fees=None)], [(t0, 10.0)], None),
+        o = lambda out, **kw: dict(dict(state="CLOSED", direction="long", qty=1.0, entry_fill_price=100.0, exit_fill_price=out, entry_fees=1.0, exit_fees=1.0, entry_filled_at_utc="2027-01-20T15:00:00+00:00", exit_filled_at_utc="2027-01-20T17:00:00+00:00"), **kw)   # noqa: E731
+        for orders, limits, want in (([], [], None), ([], [(t0, 10.0)], False), ([o(92.0)], [(t0, 10.0)], True), ([o(92.01)], [(t0, 10.0)], False), ([o(145.0, exit_filled_at_utc="2027-01-20T16:00:00+00:00"), o(50.0)], [(t0, 10.0)], False), ([o(50.0), o(140.0)], [(t0, 10.0)], True), ([o(92.0, exit_fees=None)], [(t0, 10.0)], None),
                                      ([o(92.0)], [], None), ([o(92.0)], [(t0, 50.0), (t1, 10.0)], False), ([o(108.0, direction="short")], [(t0, 10.0)], True), ([o(50.0, exit_filled_at_utc="2027-01-21T17:00:00+00:00")], [(t0, 10.0)], False), ([o(50.0, state="OPEN")], [(t0, 10.0)], False)):
             self.assertIs(H.R.loss_limit(orders, limits, row), want, (orders, limits))
 
@@ -895,6 +897,8 @@ class TheStatus(unittest.TestCase):
         self.assertRegex(o, r"2027-01-20  DOES NOT QUALIFY  the daily loss limit was reached")
         self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 of 10", o)        # proposed: the 20 go on, the row begins again
         t = self.program()
+        with contextlib.closing(sqlite3.connect(t.data / "signals.db")) as c, c:
+            c.execute("DROP TABLE risk_limit_changes")
         self.trade(t, "a", "2027-01-20T15:00:00+00:00", "2027-01-20T16:00:00+00:00")
         self.assertIn("2027-01-20  UNKNOWN           the loss of the day cannot be proven", t.go("judge")[1])      # no signed limit to compare with
 
