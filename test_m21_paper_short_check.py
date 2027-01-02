@@ -248,12 +248,21 @@ class Approval(Signed):
         self.refused("could not be checked", p)
 
     def test_without_a_key_everything_is_refused(self):
-        """This is the state of the file as it is published: nobody can run the check yet."""
         p = self.approval()
-        self.assertEqual(C.approval_module().OPERATOR_KEY, "")
         for key in ("", "ssh-ed25519 AAAA", self.keys["operator"] + "\n" + self.keys["assistant"], "ssh-rsa " + "A" * 68, self.keys["operator"] + " x"):
             self.a.OPERATOR_KEY = key
             self.refused("no key of the operator", p)
+
+    def test_the_published_file_holds_the_operators_key_and_trusts_nobody_else(self):
+        import base64
+        import hashlib
+        m = C.approval_module()
+        b = base64.b64decode(m.OPERATOR_KEY.split()[1], validate=True)
+        self.assertRegex(m.OPERATOR_KEY, r"\Assh-ed25519 [A-Za-z0-9+/]{68}\Z")                       # no comment: it would name a computer
+        self.assertEqual("SHA256:" + base64.b64encode(hashlib.sha256(b).digest()).decode().rstrip("="), "SHA256:+m6WyHk9LbaFkdvNMBhDdGfbtLDRCUTTDwBnXfsTBms")
+        for who in ("operator", "assistant"):                                                       # both are keys of these tests, not his
+            self.a.OPERATOR_KEY = m.OPERATOR_KEY
+            self.refused("the signature is not the operator's", self.approval(who))
 
     def test_nothing_unexpected_can_be_put_into_the_text(self):
         for kw in (dict(step="a\nb"), dict(number="a b"), dict(subject={"a": "b\nnumber: x"}), dict(subject={"A": "b"}), dict(subject={"a": ""}), dict(subject={"a": 1})):
