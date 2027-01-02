@@ -877,7 +877,7 @@ class TheStatus(unittest.TestCase):
         self.trade(t, "old", "2027-01-19T15:00:00+00:00", "2027-01-20T16:00:00+00:00")       # bought before the stop, sold after it
         self.trade(t, "new", "2027-01-20T15:00:00+00:00", "2027-01-20T17:00:00+00:00")
         o = t.go("judge")[1]
-        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 2 of 10; completed trades: 1 of at least 5", o)
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 2 now, longest 2 of 10; completed trades: 1 of at least 5", o)
         self.assertIn("trades entered since 2027-01-19 21:00 UTC; the complete history, also from before a stop, stays in the journal and in the profit question (2 trades closed)", o)
         self.assertIn("profit question: 2 of 200 trades entered", o)
 
@@ -895,20 +895,28 @@ class TheStatus(unittest.TestCase):
         self.trade(t, "a", "2027-01-20T15:00:00+00:00", "2027-01-20T16:00:00+00:00", out=92.0)
         o = t.go("judge")[1]
         self.assertRegex(o, r"2027-01-20  DOES NOT QUALIFY  the daily loss limit was reached")
-        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 of 10", o)        # proposed: the 20 go on, the row begins again
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 now, longest 1 of 10", o)        # decided by the owner: the days before it stay, the row begins again
         t = self.program()
         with contextlib.closing(sqlite3.connect(t.data / "signals.db")) as c, c:
             c.execute("DROP TABLE risk_limit_changes")
         self.trade(t, "a", "2027-01-20T15:00:00+00:00", "2027-01-20T16:00:00+00:00")
         self.assertIn("2027-01-20  UNKNOWN           the loss of the day cannot be proven", t.go("judge")[1])      # no signed limit to compare with
 
-    def test_the_operators_decision_about_the_twenty(self):
+    def test_the_owners_decision_about_the_twenty(self):
+        """Issue #3, comment 8312965838 (2 January 2027): such a day does not count and ends the row; the days before it stay; nothing undoes it."""
         days = lambda text: [dict(d, loss_limit=x == "l") for d, x in zip(H.TheRun.days(None, text.replace("l", "f")), text)]      # noqa: E731
-        for restarts, want in ((False, (29, 19)), (True, (19, 19))):
-            r = H.R.judge_run(days("q" * 10 + "l" + "q" * 19), dataclasses.replace(H.RULE, daily_loss_restarts=restarts), 0)
-            self.assertEqual((r["qualifying"], r["in_a_row"]), want)
-        self.assertIs(H.RULE.daily_loss_restarts, False)
-        self.assertIn("daily_loss_restarts", json.dumps(H.R.registration(H.RULE, H.P.Plan(), {}, "c", H.date(2027, 1, 19))))
+        for text, total, now, longest in (("q" * 8 + "l", 8, 0, 8), ("q" * 8 + "lq", 9, 1, 8), ("q" * 10 + "l" + "q" * 19, 29, 19, 19), ("l" + "q" * 20, 20, 20, 20), ("q" * 19 + "l", 19, 0, 19),
+                                          ("q" * 8 + "h", 0, 0, 0), ("q" * 8 + "c", 0, 0, 0), ("q" * 8 + "lh", 0, 0, 0)):          # a permanent stop and a changed system still end both
+            r = H.R.judge_run(days(text), H.RULE, 0)
+            self.assertEqual((r["qualifying"], r["row_now"], r["in_a_row"]), (total, now, longest), text)
+        self.assertFalse(hasattr(H.RULE, "daily_loss_restarts"))                              # decided: there is no switch for it
+        self.assertEqual(H.R.registration(H.RULE, H.P.Plan(), {}, "c", H.date(2027, 1, 19))["rule"]["version"], 7)
+
+    def test_the_report_shows_the_row_of_now(self):
+        t = self.program()
+        t.signed_limit(10.0)
+        self.trade(t, "a", "2027-01-21T15:00:00+00:00", "2027-01-21T16:00:00+00:00", out=92.0)                # the last of the three days
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 0 now, longest 2 of 10", t.go("judge")[1])
 
     def test_an_alarm_without_its_history_is_unreadable(self):
         t = self.program()

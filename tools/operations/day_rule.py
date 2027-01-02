@@ -22,15 +22,17 @@ A day QUALIFIES only if every point holds; what cannot be read is UNKNOWN and do
      which they were closed, commissions included, each compared with the limit in force at that time; the worst loss of the whole account
      that M14 has seen that day, manual trades included; and M14's refusals in the scans. The day is NOT proven, and does not count, if
      M14 has no loss of the account on record from the last hour before the close, if no signed limit was in force, or if a price or
-     commission is unknown. That the limit worked is good evidence, but the day was cut short. It ends a row of unattended days.
-     WHETHER IT ALSO SETS THE COUNT OF 20 BACK TO ZERO IS THE OPERATOR'S DECISION (``daily_loss_restarts``); proposed by both reviews: no.
+     commission is unknown. That the limit worked is good evidence, but the day was cut short. DECIDED BY THE OWNER on 2 January 2027
+     (Issue #3, comment 8312965838): such a day does not qualify, the row of unattended days begins again at zero, the qualifying days
+     before it stay, and no later recovery changes that. There is no setting for it. Points 6 and 7 still end both counts.
      Whose day: M14 counts by UTC date. The session (14:30 to 21:00 UTC, in summer 13:30 to 20:00) lies inside one UTC date, which is
      also its New York date, so the two never differ for a trade of this loop. The one deliberate difference: M14 counts the commission of
      a purchase twice, once on the day of the purchase and once in the result of the sale (its reader's rule P9). That can only make
      M14's loss larger, and the larger one counts.
 A qualifying day is also UNATTENDED if nobody had to touch the system, from the end of the previous session to the end of this
 one. Allowed by hand: the paper authorisation before the session, and one gateway login between two trading weeks. See ``touched``.
-Targets: 20 qualifying days, among them 10 unattended ones in a row (RD-11), and at least 5 trades completed in that time: a loop
+Targets: 20 qualifying days in total, not in a row, among them 10 unattended ones in a row (RD-11; a row of 10 that was once complete stays
+complete unless point 6 or 7 ends everything), and at least 5 trades completed in that time: a loop
 that never trades would pass every other point. Only trades ENTERED after the last restart of the counts are among those 5. Profit or loss
 never decides whether a day or a trade counts, and nothing is ever taken out of the history: a trade from before a stop stays in the
 journal and in the profit question (result_plan.py), which takes every trade since the first day.
@@ -79,7 +81,7 @@ DAILY_LOSS = ("broker_daily_loss_exceeded", "daily_loss_block_active", "global_d
 
 @dataclass(frozen=True)
 class Rule:
-    version: int = 6
+    version: int = 7
     slot_minutes: int = 15
     max_missing_slots: int = 1             # of 26 on a full day
     max_technical_slots: int = 2           # half an hour
@@ -87,7 +89,6 @@ class Rule:
     days_in_a_row: int = 10                # unattended
     qualifying_days: int = 20
     min_closed_trades: int = 5             # in the same period: days without any trade prove little
-    daily_loss_restarts: bool = False      # OPEN, the operator decides before day 1: does a day at the daily loss limit also set the 20 back to zero?
 
 
 REGISTRATION = "paper_registration.json"
@@ -320,7 +321,7 @@ def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optio
     """All days since the start, in order. A trade that still needs review leaves the whole result open."""
     total = row = best = closed = 0
     for d in days:
-        if d["changed"] or d["halted"] or rule.daily_loss_restarts and d.get("loss_limit"):
+        if d["changed"] or d["halted"]:
             total = row = best = closed = 0
         if not d["halted"]:                       # what was closed on such a day belongs to the time before the stop
             closed += d["closed"]
@@ -328,7 +329,7 @@ def judge_run(days: Sequence[Mapping[str, Any]], rule: Rule, open_reviews: Optio
         total, row = total + ok, row + 1 if ok and d["unattended"] is True else 0
         best = max(best, row)
     settled = open_reviews == 0
-    return dict(qualifying=total, in_a_row=best, closed=closed, reached=settled and total >= rule.qualifying_days and best >= rule.days_in_a_row and closed >= rule.min_closed_trades,
+    return dict(qualifying=total, row_now=row, in_a_row=best, closed=closed, reached=settled and total >= rule.qualifying_days and best >= rule.days_in_a_row and closed >= rule.min_closed_trades,
                 note="" if settled else "trades that need review, or an unreadable journal: nothing is final")
 
 
@@ -451,7 +452,7 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
         before = session(r)[1]
         if days[-1]["halted"]:
             sample = before                                             # what was entered before the end of this day belongs to the time of the stop
-        elif days[-1]["changed"] or rule.daily_loss_restarts and days[-1]["loss_limit"]:
+        elif days[-1]["changed"]:
             sample = session(r)[0]
         days[-1]["closed"] = sum(completed(o, r["date"]) and day_time(o["entry_filled_at_utc"]) >= sample for o in orders or [])
     res = judge_run(days, rule, None if orders is None else sum(o["state"] == "NEEDS_REVIEW" for o in orders))
@@ -460,7 +461,7 @@ def judge(data: Path, now: datetime) -> Tuple[Dict[str, Any], List[str]]:
     out = ["registration %s, first day %s" % (reg["digest"], reg["first_day"])]
     for d in days:
         out.append("%s  %-17s %s" % (d["day"], d["verdict"], "; ".join(d["reasons"]) or ("unattended" if d["unattended"] else "attended: " + "; ".join(d["touched"]))))
-    out.append("qualifying days: %d of %d; unattended days in a row: %d of %d; completed trades: %d of at least %d. %s" % (res["qualifying"], rule.qualifying_days, res["in_a_row"], rule.days_in_a_row,
+    out.append("qualifying days: %d of %d; unattended days in a row: %d now, longest %d of %d; completed trades: %d of at least %d. %s" % (res["qualifying"], rule.qualifying_days, res["row_now"], res["in_a_row"], rule.days_in_a_row,
                                                                                     res["closed"], rule.min_closed_trades,
                                                                                     "ALL TARGETS REACHED" if res["reached"] else "NOT YET" + (": " + res["note"] if res["note"] else "")))
     if sample is not None:

@@ -1,10 +1,11 @@
-# Which paper-trading days count: proposal, version 4 (C-4, B-3, C-5, RD-11)
+# Which paper-trading days count: proposal, version 5 (C-4, B-3, C-5, RD-11)
 
-**Date:** 30 December 2026. **Status:** proposal with working code and tests. **Nothing is agreed or registered.** Decision needed by **15 January**.
+**Date:** 30 December 2026. **Status:** proposal with working code and tests. **Decided so far: only point 8** (the daily loss limit). Nothing is registered. The other decisions are needed by **15 January**.
 **Version 2** answered the review of version 1 ([PR #49](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6562117644)), point by point.
 **Version 3** answers the [review of version 2](https://github.com/mikemitakidis/algotrading/pull/49#pullrequestreview-6564742645): a wrong "closed" entry can no longer hide a failed day, and modelled costs are kept strictly apart from observed ones.
 
 **Version 4** (31 December) answers [R56-8](https://github.com/mikemitakidis/algotrading/pull/56#pullrequestreview-6579680756): a day on which a permanent risk stop was active does not count (point 7).
+**Version 5** (2 January 2027, rule version 7 in the code) adds point 8, the daily loss limit, with the owner's [decision of 2 January 2027](https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-8312965838).
 
 | Review point | Answer | Code (`tools/operations/`) |
 |---|---|---|
@@ -24,11 +25,20 @@
 | 5 | No critical alarm open in the session | none, planned drills included |
 | 6 | Every record shows the registered system | exact match; **a change starts both counts again**, also at night and also if it was changed back |
 | 7 | No permanent stop: a loss of 10 percent from the highest value, or a fill or a rise that cannot be explained | none, not even in one scan or at night; **both counts start again**, and no day counts until the operator has ended the stop with his signature |
+| 8 | The daily loss limit was not reached **at any moment** of the day, by the loop's own trades or by the whole account | none. Equal to the limit is "reached". **A later recovery changes nothing.** No proof of the day's loss: the day does not count |
+
+**What a day at the daily loss limit does (owner's [decision of 2 January 2027](https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-8312965838)):** it does not qualify, and the row of unattended days begins again at zero. The qualifying days before it stay. *Example: 8 qualifying days, then such a day: 8 in total, 0 in a row.*
+
+| Event | Total of 20 | Row of 10 |
+|---|---|---|
+| a day that does not qualify, also because of the daily loss limit | stays | begins again |
+| permanent stop (point 7), or a change of the running system (point 6) | **begins again** | **begins again** |
 
 - **Normal results are not faults:** no good candidate, a trade already open, the daily cap, a price that moved away, an M14 limit that was reached (not its drawdown limit: that is point 7).
 - **Technical:** no authorisation, no data, delayed quotes, no broker, an open review, and every reason the rule does not know.
 - **What cannot be read is UNKNOWN** and does not count. **Profit or loss plays no part.**
-- **Targets:** 20 qualifying days, among them **10 unattended days in a row**, and **at least 5 completed trades** in that time.
+- **Targets:** 20 qualifying days **in total** (not in a row), among them **10 unattended days in a row**, and **at least 5 completed trades** in that time.
+  A row of 10 that was once complete stays complete, unless point 6 or 7 ends everything. The report shows the row of now and the longest one.
   *Why the trades:* a loop that never finds a candidate would pass every other point without proving anything.
 
 ## The calendar

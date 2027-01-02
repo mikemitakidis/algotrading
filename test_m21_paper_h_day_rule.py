@@ -746,7 +746,7 @@ class TheProgram(unittest.TestCase):
         before = {p: p.read_bytes() for p in self.data.iterdir()}
         rc, o = self.go("judge")
         self.assertEqual((rc, o.count("  QUALIFIES         unattended\n")), (1, 3), o)
-        self.assertIn("qualifying days: 3 of 20; unattended days in a row: 3 of 10; completed trades: 1 of at least 5. NOT YET", o)
+        self.assertIn("qualifying days: 3 of 20; unattended days in a row: 3 now, longest 3 of 10; completed trades: 1 of at least 5. NOT YET", o)
         self.assertIn("profit question: 1 of 200 trades entered", o)
         self.assertIn("registration %s, first day 2027-01-19" % reg["digest"], o)
         self.assertIn("end of the evidence chain: %s" % E.read(self.data / "day_evidence.db")[1], o)
@@ -773,7 +773,7 @@ class TheProgram(unittest.TestCase):
             risk_halt.add(c, risk_halt.HALT, at_utc="2027-01-20T16:00:07+00:00", account="DU1", data_source="ibkr_paper", why="drawdown_0.1000")
         o = self.go("judge")[1]
         self.assertRegex(o, r"2027-01-19  QUALIFIES         unattended\n2027-01-20  DOES NOT QUALIFY  trading was stopped by a permanent risk limit\n2027-01-21  DOES NOT QUALIFY  trading was stopped by a permanent risk limit")
-        self.assertIn("qualifying days: 0 of 20; unattended days in a row: 0 of 10", o)                                     # and none until the operator has ended it
+        self.assertIn("qualifying days: 0 of 20; unattended days in a row: 0 now, longest 0 of 10", o)                                     # and none until the operator has ended it
         with self.j._tx() as c:
             c.execute("DROP TABLE loop_risk_events")
         self.assertIn("the record of permanent stops cannot be read", self.go("judge")[1])
@@ -791,7 +791,7 @@ class TheProgram(unittest.TestCase):
         self.live(change)
         o = self.go("judge")[1]
         self.assertRegex(o, r"2027-01-19  QUALIFIES         unattended\n2027-01-20  DOES NOT QUALIFY  the system was changed\n2027-01-21  QUALIFIES         attended: somebody was logged in")
-        self.assertIn("qualifying days: 1 of 20; unattended days in a row: 0 of 10; completed trades: 0", o)
+        self.assertIn("qualifying days: 1 of 20; unattended days in a row: 0 now, longest 0 of 10; completed trades: 0", o)
 
     def test_the_registration_covers_every_number_and_is_checked_again(self):
         parts = dict(commit="c")
@@ -864,7 +864,7 @@ class TheProgram(unittest.TestCase):
             c.execute("UPDATE loop_cycles SET reason='d0_blocked:expired' WHERE cycle_key LIKE 'slot:2027-01-20%'")
         rc, o = self.go("judge")
         self.assertRegex(o, r"2027-01-20  DOES NOT QUALIFY  26 scans could not trade \(d0_blocked\)")
-        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 of 10", o)
+        self.assertIn("qualifying days: 2 of 20; unattended days in a row: 1 now, longest 1 of 10", o)
         (self.data / "unscheduled_closures.json").write_text(json.dumps([dict(date="2027-01-20", reason="x", source="https://www.nyse.com/x")]))     # nobody can declare a day closed afterwards
         self.assertEqual(self.go("judge")[1], o)
 

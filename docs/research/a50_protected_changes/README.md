@@ -25,7 +25,7 @@ Every line has a test that failed at `6b1880a`: `test_m21_third_review.py` (clas
 | **Damaged witness** | two fields were not checked | every field is checked; damaged is a stop |
 | **A50-13** | a comment's address could bring a live route back | `restore-routing` is switched off |
 
-**Agreed by both reviews, the operator's decision is still to be recorded:** a day at the daily loss limit does not count and ends the row, but keeps the 20. Only a permanent stop sets both to zero.
+**Decided by the owner on 2 January 2027** ([record](https://github.com/mikemitakidis/algotrading/issues/3#issuecomment-8312965838)): a day at the daily loss limit does not count and the row of unattended days begins again; the qualifying days before it stay; no later recovery changes that. A permanent stop and a change of the running system still set both counts to zero. There is no setting for it (rule version 7).
 
 **Who stops what.** *Permanent stop:* limit broken or record doubtful; waiting purchases are withdrawn, a part is sold, exits stay, only the signature ends it. *Kill switch:* nothing is sent and **nothing is sold**; a purchase without any fill is withdrawn because that only reduces risk; exits at the broker stay; whatever is left open calls the operator at once. *Temporary doubt:* as the permanent stop for waiting purchases, but it ends by itself.
 
@@ -53,7 +53,7 @@ Every line has a test that failed at `20d83d8`: `test_m21_second_review.py` (cla
 | **Warning that became critical** | counted from the warning | counts from the moment it became critical |
 | **Days during a stop** | only the day of the stop failed | **no day counts until the operator's signature has ended the stop**, whatever the scans look like. M14's own stop counts as well |
 | **Result and sample** | trades closed after a stop counted, also if bought before it | the count of 5 trades takes only trades **bought after** the last restart of the counts. Nothing is taken out of the history: the profit question keeps every trade since the first day |
-| **Daily loss limit** | reached exactly: allowed. The day counted | **inclusive**: a loss equal to the limit blocks new trades (`engine.patch.txt`). The day does not qualify and ends the row of unattended days. Judged from the closed trades too, not only from the scans. **Open, the operator decides before day 1:** does it also set the count of 20 back to zero? Proposed: no |
+| **Daily loss limit** | reached exactly: allowed. The day counted | **inclusive**: a loss equal to the limit blocks new trades (`engine.patch.txt`). The day does not qualify and ends the row of unattended days. Judged from the closed trades too, not only from the scans. It keeps the qualifying days before it (owner's decision, section 00) |
 | **Value of the account** | not checked whose and how old | another account, or a time more than 5 minutes off: no reading, no trade |
 | **Dashboard** | no snapshot: "Risk Status: OK"; unknown drawdown: 0.00% | unknown is called unknown, also kill switch, loss streak, daily loss, exposure and portfolio value; a snapshot older than a day is not shown as the present state (`dashboard.patch.txt`) |
 | **M14's own drawdown protection** | did not work | proposal `m14_drawdown.patch.txt`, see "M14's drawdown protection" |
