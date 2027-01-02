@@ -16,6 +16,7 @@ Inputs (all read-only):
     nothing connects to the broker and the broker half of the duplicate check is
     reported as UNKNOWN / CRITICAL / NOT_EVALUATED.
 
+  * with ``--m14-stop``: M14's own record of the permanent stop in signals.db; UNKNOWN until M14's drawdown protection is installed;
   * with ``--host-checks``: free disk space, and age and completeness of the backups.
 
 Writes ONLY the alarm database (``--alarms-db``) and the log (``--log``); LogSink only,
@@ -98,17 +99,18 @@ def split_duplicates(result):
 def collect(*, journal_db: str, now: datetime, interval: timedelta,
             market_open: Optional[bool], gateway_health: Optional[Dict[str, Any]],
             observations: Optional[Dict[str, Dict[str, str]]],
-            read_broker: Optional[Callable[[], Any]] = None, host: Optional[Dict[str, Any]] = None):
+            read_broker: Optional[Callable[[], Any]] = None, host: Optional[Dict[str, Any]] = None,
+            signals_db: Optional[str] = None):
     """The check results for one run. ``observations=None``: use the states the loop saved
     with its newest scan; if they cannot be used, data freshness is UNKNOWN with the
     reason while the market is not verifiably closed. ``read_broker=None``: the broker's
     orders are not read (NOT_EVALUATED). ``host``: free_bytes and the state of the backups for the
-    disk and backup checks; None = they are not part of this run."""
+    disk and backup checks; None = they are not part of this run. ``signals_db``: M14's own permanent stop is checked there too."""
     from bot.monitoring.broker_orders import BrokerOrdersUnavailable, check_broker_orders
     from bot.monitoring.data_states import read_states
     from bot.monitoring.checks import CheckResult, CRITICAL, UNKNOWN
     from bot.monitoring.probe import read_journal, run_checks
-    from bot.monitoring.risk_data import check_risk_data_blocks
+    from bot.monitoring.risk_data import M14_STOP_CHECK, check_permanent_stop, check_risk_data_blocks, read_stop
     extra: List[Any] = []
     # The broker is read BEFORE the journal (see bot.monitoring.broker_orders).
     reading, broker_why = None, ""
@@ -147,6 +149,11 @@ def collect(*, journal_db: str, now: datetime, interval: timedelta,
         results = [CheckResult(r.check, r.status, r.severity, data_why)
                    if r.check == "data_freshness" and r.status == UNKNOWN else r for r in results]
     results.append(check_risk_data_blocks(journal["cycles"], market_open=market_open))
+    stop = read_stop(journal_db) if os.path.exists(journal_db) else dict(error="there is no loop journal")
+    results.append(check_permanent_stop(stop, now=now, market_open=market_open, max_age=2 * interval + timedelta(minutes=2)))
+    if signals_db is not None:
+        stop = read_stop(signals_db, m14=True) if os.path.exists(signals_db) else dict(error="there is no M14 database")
+        results.append(check_permanent_stop(stop, now=now, market_open=market_open, max_age=None, name=M14_STOP_CHECK))
     if host is not None:
         from bot.monitoring.host import check_backups, check_disk
         results += [check_disk(host.get("free_bytes")), *check_backups(host.get("backups"), now)]
@@ -182,6 +189,8 @@ def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
                     help="also read the paper account's working orders (read-only connection)")
     ap.add_argument("--host-checks", action="store_true", help="also check disk space and the backups")
     ap.add_argument("--backups-dir", default="/var/lib/algo-trader/backups")
+    ap.add_argument("--m14-stop", action="store_true", help="also check M14's own permanent stop of the paper account")
+    ap.add_argument("--signals-db", default=str(REPO / "data" / "signals.db"))
     ap.add_argument("--interval-minutes", type=int, default=15)
     args = ap.parse_args(argv)
 
@@ -218,7 +227,8 @@ def main(argv: Optional[List[str]] = None, *, now: Optional[datetime] = None,
                           market_open=market_open_now(t, market_state),
                           gateway_health=gh, observations=observations,
                           read_broker=read_broker if args.broker_orders else None,
-                          host=read_host(args.backups_dir) if args.host_checks else None)
+                          host=read_host(args.backups_dir) if args.host_checks else None,
+                          signals_db=args.signals_db if args.m14_stop else None)
         mon = Monitor(args.alarms_db, sinks=(LogSink(),), clock=lambda: t)
         transitions = mon.evaluate(results)
         open_alarms = mon.open_alarms()

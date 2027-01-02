@@ -203,6 +203,8 @@ class CrossScopeGatesByDomain(unittest.TestCase):
 class PreflightPaperNeedsNoLiveData(unittest.TestCase):
 
     def _run(self, scope, fresh, **policy_overrides):
+        import _test_operator
+        _test_operator.install(self)                             # his signature under M14's starting point (F._seed_fresh_state)
         fx = F._DB()
         self.addCleanup(fx.cleanup)
         lane = {"ibkr_paper.auto_trading_enabled": True, "ibkr_paper.auto_trading_enabled_until_utc": _future()}

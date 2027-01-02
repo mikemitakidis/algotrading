@@ -27,7 +27,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 TABLES = ("loop_cycles", "loop_orders", "loop_meta", "loop_exec_claims",
-          "paper_trade_outcomes", "loop_data_states", "paper_equity_snapshots")
+          "paper_trade_outcomes", "loop_data_states", "paper_equity_snapshots",
+          "loop_risk_events")
 
 
 def state(db: str) -> dict:

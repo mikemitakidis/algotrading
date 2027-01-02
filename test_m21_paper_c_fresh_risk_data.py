@@ -181,10 +181,13 @@ def write_fresh_paper_state(db_path):
     from bot.risk_authority.ingest_exposure import ingest_exposure_once
     from bot.risk_authority.ingest_ibkr import IBKRPnLAdapter
     from bot.risk_authority.ingest_ibkr_exposure import IBKRExposureAdapter
+    import _test_operator
     conn = sqlite3.connect(db_path)
     try:
+        _test_operator.m14_value(conn)                       # the operator's starting point for M14's drawdown protection
         ingest_exposure_once(conn, scope="ibkr_paper",
-                             adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=lambda: []))
+                             adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=lambda: [], account_reader=lambda: dict(
+                                 account="DU0000001", net_liquidation=100_000.0, currency="USD", as_of_utc=datetime.now(timezone.utc).isoformat())))
         ingest_once(conn, scope="ibkr_paper",
                     adapter=IBKRPnLAdapter(broker_scope="ibkr_paper",
                                            executions_reader=lambda d: []))
@@ -205,7 +208,9 @@ class GateWithRefresh(unittest.TestCase):
         lane = {"ibkr_paper.auto_trading_enabled": True,
                 "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}
         with self.fx.conn() as c:
-            save_policy(c, F._valid_policy(**lane))
+            save_policy(c, F._valid_policy(**{"global.max_auto_trading_capital": 50_000.0}, **lane))
+            import _test_operator
+            _test_operator.signed_limits(self, c)
         self.db = self.fx.path
 
     def gate(self, refresher, **kw):
@@ -430,7 +435,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         kws = {k.arg: k.value for k in calls[0].keywords}
         self.assertIn("refresher", kws)
-        self.assertEqual(getattr(kws["refresher"].func, "id", ""), "make_paper_risk_refresher")
+        self.assertEqual(getattr(kws["refresher"], "id", ""), "refresher")
+        made = next(n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "refresher")
+        self.assertEqual((made.func.id, made.args[0].func.id), ("Reread", "make_paper_risk_refresher"))
 
     def test_refresher_module_has_no_broker_or_order_surface(self):
         tree = ast.parse((REPO / "bot/paper_loop_d2/risk_refresh.py").read_text())

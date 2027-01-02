@@ -114,7 +114,11 @@ def _scope(scope="ibkr_paper", *, pnl_known=True, exposure_known=True,
     # fetch times of now unless a test passes its own (or None).
     from datetime import datetime as _dt, timezone as _tz
     _now = _dt.now(_tz.utc).isoformat()
+    # the paper account's value is known, if this version of the snapshot asks for it (m14_drawdown.patch.txt)
+    _known = ({"drawdown_status": "known", "equity_as_of_utc": _now}
+              if "drawdown_status" in ScopeView.__dataclass_fields__ else {})
     return ScopeView(
+        **_known,
         scope=scope,
         realised_pnl_usd=realised_pnl,
         realised_daily_loss=realised_daily_loss,
@@ -174,6 +178,9 @@ def _snapshot(*, scopes_override=None, taken_at="2026-05-29T10:00:00Z",
     return RiskSnapshot(
         taken_at_utc=taken_at, trading_day_utc=trading_day,
         scopes=scopes, global_view=gv, policy_version=1,
+        # what the operator has signed (m14_drawdown.patch.txt: gate "limits_approved"); without the patch nobody reads it
+        raw_evidence={"approved_limits": {"%s.%s" % k: 1e9 for k in (("ibkr", "max_auto_trading_capital"), ("ibkr", "max_single_trade_amount"), ("ibkr", "max_daily_loss"), ("ibkr", "max_open_positions"),
+                                                                     ("global", "max_auto_trading_capital"))}},
     )
 
 
@@ -190,6 +197,9 @@ def _baseline_policy(**overrides) -> RiskPolicyView:
         "per_symbol_exposure_cap_usd": 1_000_000.0,
         "etoro_live_flag_enabled": True,
         "etoro_live_env_enabled": True,
+        "broker_capital_cap_usd": {s: 1_000_000.0 for s in ALL_BROKER_SCOPES},
+        "broker_daily_loss_cap_usd": {s: 100_000.0 for s in ALL_BROKER_SCOPES},
+        "broker_open_positions_cap": {s: 100 for s in ALL_BROKER_SCOPES},
     }
     base.update(overrides)
     return RiskPolicyView(**base)

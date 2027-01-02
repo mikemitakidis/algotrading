@@ -191,7 +191,14 @@ class Chain:
                         "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso(8)})
         from bot.broker_allocation import save_policy
         with sqlite3.connect(self.signals) as c:
-            save_policy(c, F._valid_policy(**pol))
+            save_policy(c, F._valid_policy(**dict({"global.max_auto_trading_capital": 50_000.0}, **pol)))
+            import _test_operator
+            _test_operator.signed_limits(tc, c)
+            _test_operator.m14_starting_point(c, SYN)
+        _test_operator.starting_point(tc, self.journal_db, SYN)
+        p = mock.patch.dict(os.environ, {"IBKR_GATEWAY_TZ": gateway_tz})
+        p.start()
+        tc.addCleanup(p.stop)
         self.candidates = [D23.cand()]
         self.loop = self.make_loop()
 
@@ -208,7 +215,7 @@ class Chain:
     def refresher(self):
         """In-process equivalent of the two ingestion CLIs the production refresher runs
         (rc 0 iff the reading is known), wired to the REAL readers, adapters and writers."""
-        from bot.risk_authority.ibkr_paper_reader import make_ibkr_paper_positions_reader
+        from bot.risk_authority import ibkr_paper_reader as reader
         from bot.risk_authority.ingest import ingest_once
         from bot.risk_authority.ingest_exposure import ingest_exposure_once
         from bot.risk_authority.ingest_ibkr import IBKRPnLAdapter
@@ -219,13 +226,17 @@ class Chain:
             w.connects.append((client_id, True, port))
             return {"portfolio_items": w.portfolio(),
                     "position_records": [p for p in w.positions if p.account == SYN],
+                    "managed_accounts": list(w.accounts), "read_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "account_values": [(v.tag, v.value, v.currency, v.account) for v in w.account_values],
                     "snapshot_ready": w.snapshot_ready, "account_values_count": 2,
                     "snapshot_waited_sec": 0.0}
 
         def refresh():
             self.refreshes += 1
-            pos = make_ibkr_paper_positions_reader(health_checker=lambda: dict(w.health),
-                                                   ib_session_factory=session)
+            how = dict(health_checker=lambda: dict(w.health), ib_session_factory=session)
+            # with the account's value, as soon as the reader can hand it on (m14_drawdown.patch.txt)
+            both = getattr(reader, "make_ibkr_paper_exposure_readers", None)
+            pos, acct = both(SYN, **how) if both else (reader.make_ibkr_paper_positions_reader(**how), None)
             pnl = PaperExecutionsReader(
                 expected_account=SYN, gateway_tz=self.gateway_tz,
                 seen_path=os.path.join(self.dir, "ibkr_paper_pnl_seen.json"),
@@ -236,7 +247,7 @@ class Chain:
             conn = sqlite3.connect(self.signals)
             try:
                 e = ingest_exposure_once(conn, scope="ibkr_paper",
-                                         adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=pos))
+                                         adapter=IBKRExposureAdapter("ibkr_paper", positions_reader=pos, account_reader=acct))
                 if e.get("quality") == "exposure_unknown":
                     return False, "exposure_refresh_rc_1"
                 p = ingest_once(conn, scope="ibkr_paper",
@@ -250,7 +261,8 @@ class Chain:
 
     def make_loop(self, **kw):
         from bot.paper_loop_d2 import make_d0_gate, make_d1_gate
-        from bot.paper_loop_d2.risk_gate import make_market_state_provider, make_risk_authority_gate
+        from bot.paper_loop_d2.risk_gate import (make_market_state_provider, make_risk_authority_gate,
+                                                 verify_market_open)
         from bot.runtime_policy import get_signal_only_reason
         broker = IbkrLoopBroker(
             ib_factory=lambda: D23.FakeIB(self.world),
@@ -259,7 +271,8 @@ class Chain:
             runtime_policy=lambda: get_signal_only_reason("ibkr_paper", db_path=self.signals,
                                                           ttl_sec=0),
             gateway_available=lambda h, p: True, expected_account=SYN, clock=self.clock,
-            ack_wait_seconds=0, cancel_wait_seconds=1, close_fill_wait_seconds=1, poll_seconds=0.5)
+            ack_wait_seconds=0, cancel_wait_seconds=1, close_fill_wait_seconds=1, poll_seconds=0.5,
+            market_open=lambda: verify_market_open(ms, now=self.clock()))      # A50-3: the real check, given clock
         ms = make_market_state_provider(sources=[self.alpaca()], clock=self.clock)
         gate = make_risk_authority_gate(conn_factory=lambda: sqlite3.connect(self.signals),
                                         market_state=ms, clock=self.clock,
@@ -273,7 +286,10 @@ class Chain:
                         for c in self.candidates],
                     lock_path=os.path.join(self.dir, "loop.lock"),
                     config=LoopConfig(interval_minutes=15, max_hold_minutes=600),
-                    clock=self.clock, pid=os.getpid())
+                    clock=self.clock, pid=os.getpid(),
+                    # These tests are about the gate's own protection for one trade. The question about the whole account, which comes before it, is
+                    # answered with "ready"; the real one is tested in test_m21_third_review.py and test_m21_m14_drawdown_proposal.py.
+                    central=lambda refresh: ("ready", ""))
         args.update(kw)
         return PaperLearningLoop(**args)
 
@@ -465,7 +481,7 @@ class Duplication(_E2E):
             ch.world.fail_place_at = None
             ch.loop = ch.make_loop()                   # restart each time
             r = ch.tick()
-            self.assertIn(r["entry_block"], ("max_open_trades", "unresolved_pending_submit",
+            self.assertIn(r["entry_block"], ("max_open_trades", "unresolved_pending_submit", "exits_not_proven",
                                              "journal_needs_review"), r)
         self.assertEqual(n, 1)
         self.assertEqual(len(ch.parents()), n)

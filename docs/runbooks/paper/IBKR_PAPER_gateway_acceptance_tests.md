@@ -17,7 +17,7 @@
 | B4 | P2 | Read-only | Client ids 15, 16 and 18 are free; no clash with other sessions | Both readers connect and disconnect cleanly | — |
 | B5 | P2 | Read-only | Market-data policy for the loop's quote checks (real-time or delayed) | Recorded; the loop's quote freshness check passes or blocks as designed | `D23LiveQuote` (loop tests) |
 | B6a | P2 | Read-only: `venv/bin/python3 -I -B tools/monitoring/broker_orders_reader.py` (client id 17, `readonly=True`) with no working orders. **Needs no journal** | The reader connects, `reqAllOpenOrders` completes on a read-only session, only the paper account is visible | `BROKER READER: OK, 0 working order record(s)`; no order created or changed | `Reader`, `test_the_real_ib_insync_request` |
-| B6b | P2/P3 | First `tools/paper_loop/loop_journal_setup.py create` (**its own approval**: it creates an empty database), then `check`, then `run_checks.py --broker-orders` | The full comparison of the broker with the loop journal works on the real host | Before `create`: UNKNOWN/CRITICAL is the correct result. After it: `JOURNAL READY` with zero rows, and `duplicate_orders_broker` = OK with 0 working orders | `JournalBeforeB6` |
+| B6b | P2/P3 | First `tools/paper_loop/loop_journal_setup.py create` (**its own approval**: it creates an empty database), then `check`, then `run_checks.py --broker-orders` | The full comparison of the broker with the loop journal works on the real host. `permanent_stop` is UNKNOWN here: no reading of the account exists yet. It becomes OK only after the first run of the loop and the operator's signed starting point | Before `create`: UNKNOWN/CRITICAL is the correct result. After it: `JOURNAL READY` with zero rows, and `duplicate_orders_broker` = OK with 0 working orders | `JournalBeforeB6` |
 | C1 | P3 | One supervised paper round trip (approved separately) | IBKR's accounting: closing `realizedPNL` includes both legs' commissions, and `reqPnL` `realizedPnL` equals their sum | Agreement within $1 (USD base); commission reports present; figures recorded | `ToleranceBound`, `test_after_the_fill_…` |
 | C2 | P3 | Observe `reqPnL` across the gateway's day boundary | `reqPnL` reset time | Reset time recorded; no execution falls between it and UTC midnight during regular hours | `test_reset_basis_mismatch_is_unknown` |
 | C3 | P3 | Gateway restart after C1 (approved separately) | Whether `reqExecutions` re-lists the day after a restart | Either the reader still proves the day, or it fails closed (`execution_disappeared_or_corrected`). Whichever happens is recorded; a fail-closed result keeps trading blocked for the rest of that day. | `test_gateway_restart_that_loses_the_day_blocks`, `RestartPersistence` |
@@ -81,7 +81,18 @@ Offline evidence: `test_m21_paper_g_operations.py`. On the VPS each line needs i
 - **Not covered:** `.env` and the IBC settings are never backed up. The backups lie on the same server, so they do not help if the server is lost.
   A copy elsewhere needs its own decision.
 - **Putting a backup back:** stop the loop, the monitor and the dashboard; `backup.py restore --to <new folder>`; move the present database aside; copy the
-  restored one in; run `loop_journal_setup.py check`. The program itself never writes into `data/`.
+  restored one in; run `loop_journal_setup.py check`. The program itself never writes into `data/`. **The restored files do not trade:** they carry a
+  permanent stop. Then: (1) `permanent_stop.py` must say `STOPPED: … restored_from_backup`; if not, do not start the loop. (2) Compare the broker's own
+  statement with the journal: every trade, every working order, the account's value, since the time of the backup. (3) Start the loop once: it reads the account
+  and, if the state kept outside the journal is newer, adds `journal_not_the_latest` with the highest value known then. (4) Sign the end of the stop; the same with
+  `--m14` for `signals.db`. Keep the output of each step. If both are stopped, sign M14's first. **Before the signature nothing is enabled: loop, monitor timer and authorisation stay off.**
+  **If the whole server was put back to an earlier day,** the program cannot see it. Loop and timers stay off. Take the newest file of
+  `permanent_stop.py --checkpoint` from the operator's own computer and ask `--compare <file>`, for `paper_lifecycles.db` and, with `--m14`, for `signals.db`.
+  `NOT THE LATEST`: repeat with `--write`, which writes the stop, then steps (2) to (4). `AT LEAST AS NEW` proves only that nothing from before that file is missing:
+  compare with the broker all the same. No such file: restore the newest backup with the tool (this writes the stop).
+- **Checkpoints:** after every signature, after every trading week and before every maintenance of the server:
+  `permanent_stop.py --checkpoint <new file>`, the same with `--m14`. The operator copies both files to his own computer. They hold checksums, times and the
+  highest value, no account number. They do not belong on GitHub.
 - **Sound is not complete.** Every finished backup is read back and sound. It is a complete recovery set only if nothing is lost against the earlier ones: a
   database that is gone or empty, a table that is gone, or fewer records in the trade journal. (The loop makes a new, empty journal by itself.)
 - **An incomplete backup** is kept, and the daily run (exit 1), the monitor (`backup_complete` ALARM, critical), `verify` and `drill` (exit 3) report it every day

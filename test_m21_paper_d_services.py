@@ -78,7 +78,7 @@ class UnitFiles(unittest.TestCase):
         self.assertEqual(s["Type"], "oneshot")
         self.assertEqual(s["ExecStart"], "/opt/algo-trader/venv/bin/python3 -I -B "
                                          "/opt/algo-trader/tools/monitoring/run_checks.py --broker-orders "
-                                         "--host-checks")
+                                         "--host-checks --m14-stop")
         self.assertEqual(s["ExecStartPost"], "-/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/operations/day_evidence.py record")
         self.assertEqual(s["SuccessExitStatus"], "1")
         self.assertFalse(u.has_section("Install"))
@@ -438,7 +438,11 @@ class Runner(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         t = Path(self.tmp.name)
         self.journal = str(t / "journal.db")
-        LoopJournal(self.journal)
+        # a starting point that the operator signed and a fresh reading: without them the permanent stop is UNKNOWN
+        import _test_operator
+        from bot.paper_loop_d2.broker_port import AccountSnapshot
+        _test_operator.starting_point(self, self.journal, "DU0000001", 100_000.0)
+        LoopJournal(self.journal).record_equity(cycle_key="c0", max_drawdown=0.1, now=NOW, snap=AccountSnapshot("DU0000001", 100_000.0, None, "USD", (NOW - timedelta(minutes=5)).isoformat(), "ibkr_paper"))
         self.alarms = str(t / "alarms.db")
         self.logf = str(t / "monitoring.log")
 

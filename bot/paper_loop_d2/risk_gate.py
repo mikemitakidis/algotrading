@@ -33,6 +33,11 @@ regular-session, not stale / inconsistent / unsupported, fetched within
 any reported session close still ahead. Anything else — closed, holiday,
 stale or unavailable clock, wrong type, provider error — is a BLOCK, and the
 preflight is not called. ``market_open=True`` reaches M14 only after that.
+
+A50-3: the refresh of the risk data can take minutes, so the market is asked AGAIN after it.
+A50-1, R56-7: M14 takes a limit of 0 in the stored policy for "no limit", and 0 is the default.
+So before M14 is asked, every limit must be set, below this program's ceilings and signed by
+the operator (bot.paper_loop_d2.limits).
 """
 from __future__ import annotations
 
@@ -209,11 +214,23 @@ def make_risk_authority_gate(*, conn_factory: Callable[[], sqlite3.Connection],
                 why = refreshed[1] if isinstance(refreshed, tuple) and len(refreshed) == 2 \
                     else "invalid_result"
                 return False, "risk_refresh_block:%s" % why, None
+            try:
+                market_open_verified, market_why = verify_market_open(
+                    market_state, now=clock(), max_age_sec=max_market_state_age_sec)
+            except Exception as exc:
+                return False, "market_state_error:%s" % type(exc).__name__, None
+            if market_open_verified is not True:
+                return False, "market_state_block_after_refresh:%s" % market_why, None
+        from bot.broker_allocation import load_policy
+        from bot.paper_loop_d2 import limits
         from bot.risk_authority import Authority, run_risk_preflight
         from bot.risk_authority.engine import TradeRequest
         conn = None
         try:
             conn = conn_factory()
+            why = limits.why_not(conn, load_policy(conn))
+            if why:
+                return False, why, None
             res = run_risk_preflight(
                 conn, broker_scope=broker_scope,
                 request=TradeRequest(symbol=symbol, amount_usd=float(notional_usd), side=side,

@@ -6,15 +6,23 @@ trade) but silent: the loop just keeps recording a blocked entry. This check rea
 loop journal's cycle reasons (already loaded read-only by bot.monitoring.probe) and
 alarms when the most recent cycles were all blocked for a data reason.
 
-Pure function, no I/O. Severity WARN: stale data can stop trading, never cause it.
+Pure functions, no I/O. Severity WARN: stale data can stop trading, never cause it.
+
+R56-1: ``check_permanent_stop`` is CRITICAL and ignores the market hours: the loop has stopped for good and only the
+operator's signature starts it again. It asks the record that the loop itself obeys (``read_stop``: bot.paper_loop_d2.risk_halt and
+stop_witness, read-only, signatures checked), not the last scan: a stop can exist without any scan, and a scan proves nothing about
+later. What cannot be read, was never there or is old is UNKNOWN, never OK.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence
+from datetime import datetime, timedelta
+from typing import Any, Dict, Mapping, Optional, Sequence
 
-from bot.monitoring.checks import ALARM, OK, WARN, CheckResult
+from bot.monitoring.checks import ALARM, CRITICAL, OK, UNKNOWN, WARN, CheckResult, _parse
 
 CHECK = "risk_data_blocks"
+STOP_CHECK = "permanent_stop"
+M14_STOP_CHECK = "m14_permanent_stop"
 DATA_BLOCK_REASONS = (
     "exposure_stale", "exposure_unknown", "daily_pnl_unknown",
     "combined_exposure_unknown", "global_open_positions_unknown",
@@ -29,7 +37,7 @@ def is_data_block(reason: Any) -> bool:
         return False
     if reason.startswith("risk:"):
         reason = reason[len("risk:"):]
-    if reason.startswith(("risk_refresh_block:", "risk_refresh_error:")):
+    if reason.startswith(("risk_refresh_block:", "risk_refresh_error:", "central_unknown:")):
         return True
     if reason.startswith("risk_authority_block:"):
         codes = reason.split(":", 1)[1].split(",")
@@ -52,4 +60,26 @@ def check_risk_data_blocks(cycles: Sequence[Mapping[str, Any]], *,
     return CheckResult(CHECK, OK, WARN, "recent cycles not blocked by risk data")
 
 
-__all__ = ["check_risk_data_blocks", "is_data_block", "CHECK", "DATA_BLOCK_REASONS"]
+def read_stop(journal_db: str, *, m14: bool = False) -> Dict[str, Any]:
+    """The loop's record in its journal, or M14's own in signals.db (``m14``).
+    {"blocked": why the loop opens no new trade or None, "as_of": time of its latest reading of the account, "error": why nothing is known or None}."""
+    from bot.paper_loop_d2 import risk_halt, stop_witness
+    return stop_witness.read_record(journal_db, risk_halt.M14 if m14 else risk_halt.LOOP)
+
+
+def check_permanent_stop(stop: Mapping[str, Any], *, now: datetime, market_open: Optional[bool], max_age: Optional[timedelta], name: str = STOP_CHECK) -> CheckResult:
+    """``max_age`` None: readings come only when they are needed (M14 reads before each new trade), so an old one is normal."""
+    if stop.get("error"):
+        return CheckResult(name, UNKNOWN, CRITICAL, str(stop["error"]))
+    blocked = stop.get("blocked")
+    if blocked:
+        return CheckResult(name, ALARM, CRITICAL, "the paper loop opens no new trade until the operator signs: %s" % blocked)
+    at = _parse(stop.get("as_of"))
+    if at is None or at - now > timedelta(minutes=5):
+        return CheckResult(name, UNKNOWN, CRITICAL, "the time of the latest reading of the account is not usable")
+    if max_age is not None and market_open is not False and now - at > max_age:
+        return CheckResult(name, UNKNOWN, CRITICAL, "no reading of the account since %s" % at.strftime("%d %b %H:%M UTC"))
+    return CheckResult(name, OK, CRITICAL, "no permanent stop; latest reading %s" % at.strftime("%d %b %H:%M UTC"))
+
+
+__all__ = ["check_permanent_stop", "read_stop", "STOP_CHECK", "M14_STOP_CHECK", "check_risk_data_blocks", "is_data_block", "CHECK", "DATA_BLOCK_REASONS"]

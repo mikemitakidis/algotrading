@@ -3,7 +3,7 @@
 Implements the ``LoopBroker`` surface for tests and for the scheduler CLI's
 default mode, with the same identity model as the IBKR adapter: every order
 and execution carries ``order_ref``, ``perm_id``, ``con_id`` and ``account``.
-A bracket entry fills at market; take-profit (limit) and stop-loss (stop) form
+A bracket entry fills at market if that is not above its limit; take-profit (limit) and stop-loss (stop) form
 one OCA group. Prices come from an injected ``price_fn(symbol, now)``.
 
 It can also model what the real account can contain and the real gateway can
@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 from bot.paper_loop_d2.broker_port import (
     DATA_SOURCE_SIMULATED, LEG_ENTRY, LEG_SL, LEG_TP, AccountSnapshot, BracketRequest,
     BrokerUnavailable, FillView, FlattenResult, LegId, OrderLookup, OrderView, OwnedTrade,
-    PositionView, Quote, SubmitAck, entry_side, exit_side, flatten_ref,
+    PositionView, Quote, SubmitAck, WithdrawResult, entry_side, exit_side, flatten_ref,
 )
 
 PriceFn = Callable[[str, datetime], float]
@@ -61,6 +61,12 @@ class SimulatedPaperBroker:
         self.hold_commissions = False                    # new fills report commission as unknown
         self.close_fill_not_before: Optional[datetime] = None   # time-stop close fills late
         self.lose_flatten_ack = False                    # close placed, then the call fails
+        self.slip_next_entry = 0.0                       # the market jumps while the entry is on its way
+        self.ignore_entry_limit = False                  # a broker that does not keep the limit price
+        self.ignore_withdrawal = False                   # the cancellation is sent, the order goes on working
+        self.lose_withdrawal_ack = False                 # cancelled, then the call fails
+        self.fill_during_withdrawal = 0.0                # so much is bought while the cancellation is on its way
+        self.exits_survive_withdrawal = False            # the real gateway's behaviour after a part fill is not measured
         self.calls: List[str] = []
         self.cancelled: List[str] = []                   # perm ids cancelled by flatten_owned
         self._s: Dict[str, Any] = {"cash": float(starting_cash), "positions": {},
@@ -107,9 +113,12 @@ class SimulatedPaperBroker:
         self._s["orders"].append(o)
         return o
 
-    def _fill(self, order: Dict[str, Any], price: float) -> None:
+    def _fill(self, order: Dict[str, Any], price: float, part: Optional[float] = None) -> None:
+        """All that is left of the order, or ``part`` of it: then it goes on working."""
         now = self._now().isoformat()
-        qty = order["qty"]
+        left = order["qty"] - order.get("filled", 0.0)
+        qty = left if part is None else min(part, left)
+        order["filled"] = order.get("filled", 0.0) + qty
         comm = self._commission(qty)
         self._s["fills"].append({
             "exec_id": "sim-%s" % self._id(), "symbol": order["symbol"], "side": order["side"],
@@ -118,12 +127,13 @@ class SimulatedPaperBroker:
             "order_kind": order["kind"], "order_ref": order["order_ref"],
             "account": self.account, "con_id": order["con_id"],
             "commission_known": not self.hold_commissions})
-        order["status"] = "Filled"
+        if order["filled"] >= order["qty"] - 1e-9:
+            order["status"] = "Filled"
         sym = order["symbol"]
         signed = qty if order["side"] == "BUY" else -qty
         pos = self._s["positions"].get(sym, {"qty": 0.0, "avg_cost": None})
         new_qty = pos["qty"] + signed
-        if new_qty == 0:
+        if abs(new_qty) < 1e-9:
             self._s["positions"].pop(sym, None)
         else:
             avg = price if pos["qty"] == 0 else pos["avg_cost"]
@@ -134,9 +144,17 @@ class SimulatedPaperBroker:
         """Evaluate working bracket legs (OCA) against the current price."""
         now = self._now()
         changed = False
+        waiting = {o["group"] for o in self._s["orders"] if o["kind"] == "entry" and o["status"] == WORKING}
+        for o in list(self._s["orders"]):                 # a limit entry waits for its price; its exits wait for the entry
+            if o["kind"] == "entry" and o["status"] == WORKING:
+                px = float(self._price_fn(o["symbol"], now))
+                if px <= o["limit"]:
+                    self._fill(o, px)
+                    waiting.discard(o["group"])
+                    changed = True
         groups: Dict[str, List[Dict[str, Any]]] = {}
         for o in self._s["orders"]:
-            if o["group"] and o["kind"] in ("take_profit", "stop_loss") and o["status"] == WORKING:
+            if o["group"] and o["kind"] in ("take_profit", "stop_loss") and o["status"] == WORKING and o["group"] not in waiting:
                 groups.setdefault(o["group"], []).append(o)
         for legs in groups.values():
             px = float(self._price_fn(legs[0]["symbol"], now))
@@ -179,7 +197,7 @@ class SimulatedPaperBroker:
         return OrderView(order_id=o["order_id"], symbol=o["symbol"], side=o["side"], qty=o["qty"],
                          status=o["status"], order_ref=o["order_ref"], perm_id=o["perm_id"],
                          parent_id=o["parent_perm"], con_id=o["con_id"], account=o["account"],
-                         order_type=o["order_type"])
+                         order_type=o["order_type"], filled=o.get("filled", 0.0))
 
     # ── LoopBroker surface ──
     def account_snapshot(self) -> AccountSnapshot:
@@ -232,11 +250,15 @@ class SimulatedPaperBroker:
         if self.reject_next_submit:
             reason, self.reject_next_submit = self.reject_next_submit, None
             return SubmitAck(accepted=False, status="rejected", reason=reason)
+        if not req.max_entry_price or req.direction != "long":
+            return SubmitAck(accepted=False, status="rejected", reason="a purchase with max_entry_price is required")
         self._process()
-        px = float(self._price_fn(req.symbol, self._now()))
+        px = float(self._price_fn(req.symbol, self._now())) + self.slip_next_entry
+        self.slip_next_entry = 0.0
         group = "G%s" % self._id()
         ent = self._order(symbol=req.symbol, side=entry_side(req.direction), qty=req.qty,
-                          order_type="MKT", kind="entry", order_ref=req.order_ref, group=group)
+                          order_type="LMT", kind="entry", order_ref=req.order_ref, group=group,
+                          limit=req.max_entry_price)
         xs = exit_side(req.direction)
         tp = self._order(symbol=req.symbol, side=xs, qty=req.qty, order_type="LMT",
                          kind="take_profit", order_ref=req.order_ref, parent_perm=ent["perm_id"],
@@ -248,7 +270,7 @@ class SimulatedPaperBroker:
             self.cancel_entry_next_submit = False
             for o in (ent, tp, sl):
                 o["status"] = "Cancelled"
-        else:
+        elif px <= req.max_entry_price or self.ignore_entry_limit:
             self._fill(ent, px)
         self._save()
         if self.lose_ack_next_submit:
@@ -318,6 +340,31 @@ class SimulatedPaperBroker:
                              detail={"symbol": trade.symbol, "close_status": close["status"]},
                              close_order_ref=close["order_ref"], close_perm_id=close["perm_id"],
                              close_order_id=close["order_id"])
+
+    def withdraw_entry(self, trade: OwnedTrade, *, only_unfilled: bool = False) -> WithdrawResult:
+        """Cancel ONLY this trade's own waiting entry; its exits go with it, as at IBKR."""
+        self._maybe_fail("withdraw_entry")
+        self._process()
+        own = [o for o in self._s["orders"] if o["order_ref"] == trade.order_ref and o["status"] == WORKING]
+        entry = [o for o in own if o["side"] == entry_side(trade.direction)]
+        if not entry:
+            return WithdrawResult(False, "no_waiting_entry")
+        o = entry[0]
+        if only_unfilled and o.get("filled"):
+            return WithdrawResult(False, "partly_filled")
+        self.calls.append("withdrawal_sent")
+        if self.fill_during_withdrawal:
+            self._fill(o, o["limit"], self.fill_during_withdrawal)
+            self.fill_during_withdrawal = 0.0
+        if o["status"] == WORKING and not self.ignore_withdrawal:
+            for x in [o] if self.exits_survive_withdrawal else own:
+                x["status"] = "Cancelled"
+                self.cancelled.append(x["perm_id"])
+        self._save()
+        if self.lose_withdrawal_ack:
+            self.lose_withdrawal_ack = False
+            raise TimeoutError("simulated: withdrawn, acknowledgement lost")
+        return WithdrawResult(True, "sent")
 
     # ── foreign (manual) activity on the same account ──
     def manual_fill(self, symbol: str, side: str, qty: float, price: Optional[float] = None) -> str:

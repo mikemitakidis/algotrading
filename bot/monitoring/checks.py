@@ -143,7 +143,7 @@ def check_unresolved_execution(orders: Iterable[Mapping[str, Any]], now: datetim
                                ) -> CheckResult:
     """``orders``: loop_orders rows. Any NEEDS_REVIEW is critical; an entry or
     a close whose broker outcome is still unknown past its limit alarms."""
-    review, pending, closing = [], [], []
+    review, pending, closing, bare = [], [], [], []
     for o in orders:
         st = o.get("state")
         upd = _parse(o.get("updated_at_utc")) or _parse(o.get("planned_at_utc"))
@@ -154,9 +154,18 @@ def check_unresolved_execution(orders: Iterable[Mapping[str, Any]], now: datetim
         if o.get("close_state") in ("INTENT", "SUBMITTED") and upd is not None \
                 and now - upd > close_intent_max:
             closing.append(o.get("client_ref"))
-    if review:
+        # a part that was bought before the permanent stop and is to be sold at once: it may be without protection
+        asked = _parse(o.get("withdraw_requested_at_utc"))
+        if st == "OPEN" and o.get("close_reason") and o.get("close_state") is None and (asked is None or now - asked > close_intent_max):
+            closing.append(o.get("client_ref"))
+        # R56-9: no waiting for either. The loop has looked already; a purchase it could not take back, or a position without proven exits, is open risk
+        if st == "SUBMITTED" and asked is not None:
+            bare.append("%s waits at the broker although it is withdrawn" % o.get("client_ref"))
+        if st == "OPEN" and o.get("exits_unproven_since_utc"):
+            bare.append("%s has no proven take-profit and stop-loss since %s" % (o.get("client_ref"), o.get("exits_unproven_since_utc")))
+    if review or bare:
         return CheckResult("unresolved_execution", ALARM, CRITICAL,
-                           "NEEDS_REVIEW: %s" % ",".join(map(str, review)))
+                           "; ".join((["NEEDS_REVIEW: %s" % ",".join(map(str, review))] if review else []) + bare))
     if pending or closing:
         return CheckResult("unresolved_execution", ALARM, CRITICAL,
                            "unknown broker outcome: pending_submit=%s close=%s"

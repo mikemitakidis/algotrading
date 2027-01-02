@@ -38,7 +38,7 @@ MAX_READING_AGE = timedelta(minutes=2)
 SETTLE = timedelta(minutes=5)
 FINISHED = ("CLOSED", "REJECTED", "NOT_SUBMITTED")
 # What the loop sends for each leg (IBKRBroker._make_bracket and flatten_owned; pinned by a test).
-LEG_TYPES = {LEG_ENTRY: ("MKT",), LEG_TP: ("LMT",), LEG_SL: ("STP", "STP LMT"), LEG_FLATTEN: ("MKT",)}
+LEG_TYPES = {LEG_ENTRY: ("LMT",), LEG_TP: ("LMT",), LEG_SL: ("STP", "STP LMT"), LEG_FLATTEN: ("MKT",)}
 _EPS = 1e-6
 
 

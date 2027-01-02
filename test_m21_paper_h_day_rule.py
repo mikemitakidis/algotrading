@@ -120,7 +120,7 @@ class OneDay(unittest.TestCase):
             self.assertIn(w, "; ".join(r["reasons"]))
 
     def test_a_normal_day_counts(self):
-        self.assertEqual(judge(), dict(day="2027-01-20", verdict=R.QUALIFIES, reasons=[], changed=False, unattended=True, touched=[]))
+        self.assertEqual(judge(), dict(day="2027-01-20", verdict=R.QUALIFIES, reasons=[], changed=False, halted=False, loss_limit=False, unattended=True, touched=[]))
 
     def test_the_slots_are_those_of_the_loop_in_winter_summer_and_on_half_days(self):
         loop = PaperLearningLoop.__new__(PaperLearningLoop)
@@ -150,13 +150,14 @@ class OneDay(unittest.TestCase):
             self.no(judge(cycles=c), "1 scan(s) interrupted")
 
     def test_normal_and_technical_reasons(self):
-        for reason in ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift:AAA:0.0300", "price_outside_bracket:AAA", "notional_cap:9.00>5.00", "risk:risk_authority_block:drawdown_throttle_hit",
+        for reason in ("no_candidate", "max_open_trades", "daily_entry_cap", "entry_drift:AAA:0.0300", "price_outside_bracket:AAA", "notional_cap:9.00>5.00", "risk:risk_authority_block:broker_open_positions_exceeded",
                        "risk:risk_authority_block:spread_too_wide,global_capital_cap_exceeded"):
             self.assertEqual(judge(cycles=cycles(reason=reason))["verdict"], R.QUALIFIES, reason)
         self.assertEqual(judge(cycles=cycles(reason=None, outcome="entry_submitted"))["verdict"], R.QUALIFIES)
         for reason in ("d0_blocked:expired", "d1_blocked:closed", "kill_switch_active", "quote_delayed", "quote_stale:90s", "equity_unavailable", "broker_state_unavailable", "journal_needs_review",
                        "candidate_provider_error:X", "internal_error", "risk:risk_refresh_block:pnl_refresh_rc_1", "risk:risk_refresh_block:spread_too_wide", "risk:risk_authority_block:exposure_unknown", "risk:risk_authority_block:broker_auto_disabled",
-                       "risk:risk_authority_block:drawdown_throttle_hit,exposure_stale", "risk:risk_authority_block:unspecified", "risk:risk_authority_error:X", "risk:", "risk_gate_error:X", "never seen before", "", None):
+                       "risk:risk_authority_block:broker_open_positions_exceeded,exposure_stale", "risk:risk_authority_block:unspecified", "risk:risk_authority_error:X", "risk:", "risk_gate_error:X", "never seen before", "", None,
+                       "risk_halt_unknown:currency", "short_entry_not_bounded", "risk:risk_limits_not_signed:signature", "kill_switch_active_after_risk", "d1_blocked_after_risk:market_closed", "risk:risk_limits_not_set:ibkr.max_daily_loss", "risk:market_state_block_after_refresh:market_session_ended"):
             c = cycles()
             for k in range(3):
                 c[k] = dict(c[k], reason=reason)
@@ -172,15 +173,28 @@ class OneDay(unittest.TestCase):
                 a = a.left if isinstance(a, ast.BinOp) else a
                 if isinstance(a, ast.Constant):
                     found.add(a.value.split(":")[0])
-        self.assertEqual({x for x in found if x in R.NORMAL}, {"no_candidate", "max_open_trades", "daily_entry_cap", "notional_cap"})
-        self.assertEqual(sorted(x for x in found if x not in R.NORMAL), ["%s_blocked", "%s_error", "ack_order_ref_mismatch", "broker_rejected", "broker_state_unavailable", "candidate_provider_error",
-            "duplicate_or_symbol_busy", "equity_below_minimum", "equity_unavailable", "journal_needs_review", "kill_switch_active",
-            "kill_switch_error", "ledger_audit_unavailable", "maintenance_incomplete", "risk", "risk_gate_error", "submit_outcome_unknown",
-            "unattributed_open_orders", "unresolved_pending_submit"])
+        self.assertEqual({x for x in found if x in R.NORMAL}, {"no_candidate", "max_open_trades", "daily_entry_cap", "notional_cap", "entry_drift"})
+        self.assertEqual(sorted(x for x in found if x not in R.NORMAL), ["%s_blocked", "%s_error", "ack_order_ref_mismatch", "broker_rejected", "broker_state_unavailable", "candidate_provider_error", "central_unknown",
+            "duplicate_or_symbol_busy", "equity_below_minimum", "equity_unavailable", "exits_not_proven", "journal_needs_review", "kill_switch_active",
+            "kill_switch_error", "ledger_audit_unavailable", "maintenance_incomplete", "risk", "risk_gate_error", "short_entry_not_bounded", "submit_outcome_unknown",
+            "unattributed_open_orders", "unresolved_pending_submit", "withdrawal_pending"])
+        returned = {}                                                             # A50: reasons that two helpers hand to block() or reject()
+        for f in ast.walk(ast.parse((REPO / "bot/paper_loop_d2/scheduler.py").read_text())):
+            if isinstance(f, ast.FunctionDef) and f.name == "_changed_meanwhile":
+                returned[f.name] = {c.value.split(":")[0] for x in ast.walk(f) if isinstance(x, ast.Return) and x.value is not None for c in ast.walk(x.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+        self.assertEqual(returned, {"_changed_meanwhile": {"kill_switch_active_after_risk", "kill_switch_error_after_risk", "%s_error_after_risk", "%s_blocked_after_risk"}})
+        self.assertFalse({x for v in returned.values() for x in v if x in R.NORMAL})
+        self.assertFalse({x for v in returned.values() for x in v} & set(R.BEFORE_THE_CLOCK))      # each of them comes after the exchange's clock
         self.assertIn('"entry_drift:%s:%.4f"', (REPO / "bot/paper_loop_d2/scheduler.py").read_text())
         from bot.risk_authority.engine import REASON_CODES
         self.assertLessEqual(set(R.RISK_LIMITS), set(REASON_CODES))
-        self.assertEqual({c for c in REASON_CODES if c.endswith(("_exceeded", "_hit"))} - set(R.RISK_LIMITS), set())
+        self.assertLessEqual(set(R.DAILY_LOSS), set(REASON_CODES))
+        self.assertEqual({c for c in REASON_CODES if c.endswith(("_exceeded", "_hit"))} - set(R.RISK_LIMITS) - set(R.DAILY_LOSS), {R.STOPPED_M14})
+        import inspect
+        from bot.paper_loop_d2 import risk_halt
+        kinds = {c.value.split(":")[0] for c in ast.walk(ast.parse(inspect.getsource(risk_halt.look))) if isinstance(c, ast.Constant) and str(c.value).startswith("risk_halt")}
+        self.assertEqual(kinds, {R.STOPPED, "risk_halt_unknown"})
+        self.assertLessEqual(kinds, set(R.BEFORE_THE_CLOCK))
 
     def test_a_dead_monitor_proves_nothing(self):
         self.no(judge(records=[]), "monitor is not proven")
@@ -290,14 +304,15 @@ class Unattended(unittest.TestCase):
 
 class TheRun(unittest.TestCase):
     def days(self, text):
-        """q = qualifies, t = qualifies but was touched, f = does not, u = unknown, c = changed system"""
-        m = dict(q=(R.QUALIFIES, False, True), t=(R.QUALIFIES, False, False), f=(R.FAILS, False, True), u=(R.UNKNOWN, False, True), c=(R.FAILS, True, True))
-        return [dict(day=str(i), verdict=m[x][0], reasons=[], changed=m[x][1], unattended=m[x][2], closed=1) for i, x in enumerate(text)]
+        """q = qualifies, t = qualifies but was touched, f = does not, u = unknown, c = changed system, h = trading was stopped by a permanent limit"""
+        m = dict(q=(R.QUALIFIES, False, True), t=(R.QUALIFIES, False, False), f=(R.FAILS, False, True), u=(R.UNKNOWN, False, True), c=(R.FAILS, True, True), h=(R.FAILS, False, True))
+        return [dict(day=str(i), verdict=m[x][0], reasons=[], changed=m[x][1], halted=x == "h", unattended=m[x][2], closed=1) for i, x in enumerate(text)]
 
     def test_both_counts(self):
         for text, total, row, ok in (("q" * 20, 20, 20, True), ("q" * 19, 19, 19, False), ("q" * 9 + "f" + "q" * 9 + "f" + "q" * 9, 27, 9, False), ("q" * 10 + "f" * 5 + "q" * 5 + "u" + "q" * 5, 20, 10, True),
                                      ("q" * 9 + "u" + "q" * 11, 20, 11, True), ("q" * 19 + "c", 0, 0, False), ("q" * 19 + "c" + "q" * 19, 19, 19, False), ("c" + "q" * 20, 20, 20, True), ("", 0, 0, False),
-                                     ("q" * 9 + "t" + "q" * 9 + "t", 20, 9, False), ("t" * 10 + "q" * 10, 20, 10, True), ("t" * 25, 25, 0, False)):
+                                     ("q" * 9 + "t" + "q" * 9 + "t", 20, 9, False), ("t" * 10 + "q" * 10, 20, 10, True), ("t" * 25, 25, 0, False),
+                                     ("q" * 19 + "h" + "q", 1, 1, False), ("q" * 20 + "h", 0, 0, False), ("h" * 3 + "q" * 20, 20, 20, True)):
             r = R.judge_run(self.days(text), RULE, 0)
             self.assertEqual((r["qualifying"], r["in_a_row"], r["reached"]), (total, row, ok), text)
 
@@ -308,10 +323,13 @@ class TheRun(unittest.TestCase):
             r = R.judge_run(d, RULE, 0)
             self.assertEqual((r["reached"], r["closed"]), (ok, n))
         d = [dict(x, closed=5 * (k == 0)) for k, x in enumerate(self.days("qc" + "q" * 20))]
+        for lost in ("qh", "hq"):                                                                                             # nor those from before or during a stop
+            e = [dict(x, closed=5 * (x["halted"] or k == 0)) for k, x in enumerate(self.days(lost + "q" * 20))]
+            self.assertEqual(R.judge_run(e, RULE, 0)["closed"], 0, lost)
         self.assertEqual((R.judge_run(d, RULE, 0)["closed"], R.judge_run(d, RULE, 0)["reached"]), (0, False))                  # trades of the old system do not count
-        o = dict(state="CLOSED", entry_fill_price=1.0, exit_fill_price=1.0, exit_filled_at_utc="2027-01-21T00:30:00+00:00")
+        o = dict(state="CLOSED", entry_fill_price=1.0, exit_fill_price=1.0, entry_filled_at_utc="2027-01-20T15:00:00+00:00", exit_filled_at_utc="2027-01-21T00:30:00+00:00")
         self.assertTrue(R.completed(o, "2027-01-20"))                                                                         # New York date
-        for bad in (dict(state="OPEN"), dict(state="NEEDS_REVIEW"), dict(entry_fill_price=None), dict(exit_fill_price=None), dict(exit_filled_at_utc=None), dict(exit_filled_at_utc="2027-01-21T06:00:00+00:00")):
+        for bad in (dict(state="OPEN"), dict(state="NEEDS_REVIEW"), dict(entry_fill_price=None), dict(exit_fill_price=None), dict(entry_filled_at_utc=None), dict(exit_filled_at_utc=None), dict(exit_filled_at_utc="2027-01-21T06:00:00+00:00")):
             self.assertFalse(R.completed(dict(o, **bad), "2027-01-20"), bad)
 
     def test_an_open_review_leaves_everything_open(self):
@@ -371,7 +389,8 @@ class TheDaysToJudge(unittest.TestCase):
         import re
         before = {x.split(":")[0] for x in re.findall(r'block\("([^"]+)"', body[:gate])}
         after = {x.split(":")[0] for x in re.findall(r'(?:block|reject|return)\(?\s*"([a-z_0-9]+)', body[gate + 200:])}
-        self.assertEqual(before | {"d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error"}, set(R.BEFORE_THE_CLOCK))
+        self.assertEqual(before | {"d0_blocked", "d0_error", "d1_blocked", "d1_error", "internal_error"}, set(R.BEFORE_THE_CLOCK) - {"risk_halt", "risk_halt_unknown"})
+        self.assertLess(body.index("self._stopped()"), gate)                                            # its two reasons come from risk_halt.look
         self.assertFalse(after & set(R.BEFORE_THE_CLOCK) - {"internal_error"}, after)
         self.assertGreater(len(after), 8)
 
@@ -405,7 +424,7 @@ class Machine:
         with contextlib.closing(sqlite3.connect(self.data / "signals.db")) as c, c:
             c.execute("CREATE TABLE portfolio_risk_state (key TEXT PRIMARY KEY, value TEXT)")
         self.policy = {"version": 1, "global": dict(auto_trading_enabled=True, auto_trading_enabled_until_utc="t1", max_auto_trading_capital=5.0, kill_switch=False),
-                       "ibkr_paper": dict(auto_trading_enabled=True, auto_trading_enabled_until_utc="t1", kill_switch=False), "ibkr": dict(max_daily_loss=1.0, kill_switch=False)}
+                       "ibkr_paper": dict(auto_trading_enabled=True, auto_trading_enabled_until_utc="t1", kill_switch=False), "ibkr": dict(max_daily_loss=2000.0, kill_switch=False)}
         self.save()
         (self.data / "kill_switch.json").write_text('{"active": false}')
 
@@ -653,6 +672,16 @@ class TheRecorder(unittest.TestCase):
             self.assertEqual((p.returncode, E.read(Path(t) / "day_evidence.db")[0][0]["by_service"]), (1, True), p.stderr)
 
 
+def risk_halt_reason():
+    """The word the loop really writes for a stop, from its own code."""
+    from bot.paper_loop_d2 import risk_halt
+    with contextlib.closing(sqlite3.connect(":memory:")) as c:
+        c.row_factory = sqlite3.Row
+        c.executescript(risk_halt.SCHEMA + "CREATE TABLE paper_equity_snapshots (account, data_source, net_liquidation, currency, as_of_utc);")
+        risk_halt.add(c, risk_halt.HALT, at_utc="t", account="a", data_source="simulated", why="w")
+        return risk_halt.look(c, account="a", data_source="simulated", limit=0.1)["blocked"].split(":")[0]
+
+
 class TheProgram(unittest.TestCase):
     """register -> three days of records -> judge, all through the real files."""
     def setUp(self):
@@ -679,7 +708,23 @@ class TheProgram(unittest.TestCase):
         self.assertEqual(rc, 0, o)
         return json.loads(o)
 
+    def signed_limit(self, dollars, at="2027-01-19T12:00:00+00:00"):
+        from bot.paper_loop_d2 import limits as L
+        with contextlib.closing(sqlite3.connect(self.data / "signals.db")) as c, c:
+            c.executescript(L.SCHEMA)
+            c.execute("INSERT INTO risk_limit_changes (changed_at_utc, database, policy_before_sha256, before_json, after_json, approval_number, approval_text, approval_signature) VALUES (?,'d','none','{}',?,?,'','')",
+                      (at, json.dumps({"ibkr.max_daily_loss": dollars}), "n" + at))
+
+    def account_loss(self, day, worst=0.0, at="20:45", scope="ibkr_paper"):
+        """What M14 has on record for the whole account (bot.risk_authority.ingest, with m14_drawdown.patch.txt)."""
+        with contextlib.closing(sqlite3.connect(self.data / "signals.db")) as c, c:
+            c.execute("CREATE TABLE IF NOT EXISTS daily_state_per_broker (date TEXT, broker_scope TEXT, lifecycle_json TEXT, PRIMARY KEY (date, broker_scope))")
+            c.execute("INSERT OR REPLACE INTO daily_state_per_broker VALUES (?,?,?)", (day, scope, json.dumps({"worst_daily_loss_usd": worst, "worst_daily_loss_as_of_utc": "%sT%s:10+00:00" % (day, at)})))
+
     def live(self, change=lambda t: None):
+        self.signed_limit(1000.0, at="2027-01-18T12:00:00+00:00")
+        for day in (19, 20, 21):
+            self.account_loss("2027-01-%d" % day)
         for r in C.sessions(CAL, date(2027, 1, 19), date(2027, 1, 21)):
             for c in cycles(r):
                 at = datetime.fromisoformat(c["cycle_key"][5:-1] + ":07+00:00")
@@ -695,13 +740,14 @@ class TheProgram(unittest.TestCase):
         reg = self.register()
         self.live()
         with contextlib.closing(sqlite3.connect(self.data / "paper_lifecycles.db")) as c, c:
-            c.execute("INSERT INTO loop_orders (client_ref, cycle_key, symbol, direction, qty, state, data_source, planned_at_utc, updated_at_utc, entry_fill_price, exit_fill_price, exit_filled_at_utc)"
-                      " VALUES ('r','k','A','long',1,'CLOSED','ibkr_paper','x','x',10.0,9.0,'2027-01-20T16:00:00+00:00')")
+            c.execute("INSERT INTO loop_orders (client_ref, cycle_key, symbol, direction, qty, state, data_source, planned_at_utc, updated_at_utc, entry_fill_price, exit_fill_price, exit_filled_at_utc, entry_filled_at_utc, entry_fees, exit_fees)"
+                      " VALUES ('r','k','A','long',1,'CLOSED','ibkr_paper','x','x',10.0,9.0,'2027-01-20T16:00:00+00:00','2027-01-20T15:00:00+00:00',1.0,1.0)")
+        self.signed_limit(100.0)
         before = {p: p.read_bytes() for p in self.data.iterdir()}
         rc, o = self.go("judge")
         self.assertEqual((rc, o.count("  QUALIFIES         unattended\n")), (1, 3), o)
         self.assertIn("qualifying days: 3 of 20; unattended days in a row: 3 of 10; completed trades: 1 of at least 5. NOT YET", o)
-        self.assertIn("profit question: 0 of 200 trades entered", o)
+        self.assertIn("profit question: 1 of 200 trades entered", o)
         self.assertIn("registration %s, first day 2027-01-19" % reg["digest"], o)
         self.assertIn("end of the evidence chain: %s" % E.read(self.data / "day_evidence.db")[1], o)
         self.assertEqual({p: p.read_bytes() for p in self.data.iterdir()}, before)                                         # read-only
@@ -717,6 +763,20 @@ class TheProgram(unittest.TestCase):
             rc, o = self.go("judge")
             self.assertEqual((rc, "  QUALIFIES" in o, why in o, (self.data / name).exists()), (1, False, True, False), o)
             (self.data / name).write_bytes(old)
+
+    def test_a_permanent_stop_in_the_middle(self):
+        """R56-8: only the journal's own record says it here; the scans of the day look normal."""
+        from bot.paper_loop_d2 import risk_halt
+        self.assertEqual(self.register()["stopped"], [risk_halt_reason(), "drawdown_throttle_hit"])
+        self.live()
+        with self.j._tx() as c:
+            risk_halt.add(c, risk_halt.HALT, at_utc="2027-01-20T16:00:07+00:00", account="DU1", data_source="ibkr_paper", why="drawdown_0.1000")
+        o = self.go("judge")[1]
+        self.assertRegex(o, r"2027-01-19  QUALIFIES         unattended\n2027-01-20  DOES NOT QUALIFY  trading was stopped by a permanent risk limit\n2027-01-21  DOES NOT QUALIFY  trading was stopped by a permanent risk limit")
+        self.assertIn("qualifying days: 0 of 20; unattended days in a row: 0 of 10", o)                                     # and none until the operator has ended it
+        with self.j._tx() as c:
+            c.execute("DROP TABLE loop_risk_events")
+        self.assertIn("the record of permanent stops cannot be read", self.go("judge")[1])
 
     def test_a_change_and_a_visit_in_the_middle(self):
         self.register()
@@ -822,7 +882,7 @@ class TheProgram(unittest.TestCase):
         for f in ("day_rule", "day_evidence", "market_calendar", "result_plan"):
             src = (REPO / ("tools/operations/%s.py" % f)).read_text()
             names = {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}
-            self.assertFalse(names & {"socket", "requests", "urllib", "urllib.request", "http.client", "ib_insync"} or any(n.startswith("bot") for n in names), names)
+            self.assertFalse(names & {"socket", "requests", "urllib", "urllib.request", "http.client", "ib_insync"} or any(n.startswith("bot") for n in names - ({"bot.paper_loop_d2"} if f == "day_rule" else set())), names)
         src = (REPO / "tools/operations/day_evidence.py").read_text()
         self.assertEqual(sorted({a.elts[0].value for a in ast.walk(ast.parse(src)) if isinstance(a, ast.List) and a.elts and isinstance(a.elts[0], ast.Constant) and a.elts[0].value in ("git", "systemctl", "journalctl", "loginctl", "ssh", "curl", "rm")}),
                          ["git", "journalctl", "loginctl", "systemctl"])

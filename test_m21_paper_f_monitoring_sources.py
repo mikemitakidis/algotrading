@@ -68,7 +68,7 @@ def order(perm, side="SELL", kind="LMT", ref=REF, symbol="AAA", con="111", **kw)
     return OrderView(**d)
 
 
-ENTRY, TP, SL = order("1", "BUY", "MKT"), order("2", "SELL", "LMT"), order("3", "SELL", "STP")
+ENTRY, TP, SL = order("1", "BUY", "LMT"), order("2", "SELL", "LMT"), order("3", "SELL", "STP")
 
 
 def reading(*orders, at=NOW, filled=None):
@@ -94,10 +94,10 @@ class LegAwareCheck(unittest.TestCase):
     def test_legs_are_told_apart_without_recorded_ids(self):
         r = row(broker_perm_id=None, tp_perm_id=None, sl_perm_id=None)
         self.expect(check([r], ENTRY, TP, SL), OK)
-        self.expect(check([r], ENTRY, TP, SL, order("9", "BUY", "MKT")), ALARM, "claim leg entry")
+        self.expect(check([r], ENTRY, TP, SL, order("9", "BUY", "LMT")), ALARM, "claim leg entry")
 
     def test_two_orders_for_one_leg(self):
-        for extra, leg in ((order("9", "BUY", "MKT"), "entry"), (order("9", "SELL", "LMT"), "take_profit"),
+        for extra, leg in ((order("9", "BUY", "LMT"), "entry"), (order("9", "SELL", "LMT"), "take_profit"),
                            (order("9", "SELL", "STP"), "stop_loss"), (order("9", "SELL", "STP LMT"), "stop_loss")):
             with self.subTest(leg=leg):
                 self.expect(check([row("SUBMITTED")], ENTRY, TP, SL, extra), ALARM, "claim leg " + leg)
@@ -107,7 +107,7 @@ class LegAwareCheck(unittest.TestCase):
 
     def test_short_trade(self):
         r = row("SUBMITTED", direction="short")
-        self.expect(check([r], order("1", "SELL", "MKT"), order("2", "BUY", "LMT"), order("3", "BUY", "STP")), OK)
+        self.expect(check([r], order("1", "SELL", "LMT"), order("2", "BUY", "LMT"), order("3", "BUY", "STP")), OK)
 
     def test_leg_that_cannot_be_told_is_unknown(self):
         self.expect(check([row()], TP, SL, order("9", "SELL", "TRAIL")), UNKNOWN, "cannot be told")
@@ -185,7 +185,7 @@ class LegAwareCheck(unittest.TestCase):
     def test_recorded_leg_must_fit_the_brokers_side_and_type(self):
         self.expect(check([row("SUBMITTED")], ENTRY, order("2", side="BUY", kind="MKT"), SL), ALARM, "take_profit order is on the wrong side",
                     "take_profit order has the wrong type")
-        for legs in ((order("1", "SELL", "MKT"), TP, SL), (order("1", "BUY", "LMT"), TP, SL), (ENTRY, order("2", "BUY", "LMT"), SL),
+        for legs in ((order("1", "SELL", "LMT"), TP, SL), (order("1", "BUY", "MKT"), TP, SL), (ENTRY, order("2", "BUY", "LMT"), SL),
                      (ENTRY, order("2", "SELL", "STP"), SL), (ENTRY, order("2", "SELL", "MKT"), SL), (ENTRY, TP, order("3", "BUY", "STP")),
                      (ENTRY, TP, order("3", "SELL", "LMT")), (ENTRY, TP, order("3", "SELL", "TRAIL")), (ENTRY, TP, order("3", "SELL", None))):
             with self.subTest(legs=legs):
@@ -205,7 +205,7 @@ class LegAwareCheck(unittest.TestCase):
         self.expect(check([row(flatten_perm_id="7")], order("7", "SELL", "MKT", ref=f)), OK)
 
     def test_another_order_cannot_stand_in_for_a_recorded_leg(self):
-        for o, leg in ((order("9", "SELL", "LMT"), "take_profit"), (order("9", "SELL", "STP"), "stop_loss"), (order("9", "BUY", "MKT"), "entry")):
+        for o, leg in ((order("9", "SELL", "LMT"), "take_profit"), (order("9", "SELL", "STP"), "stop_loss"), (order("9", "BUY", "LMT"), "entry")):
             self.expect(check([row()], o), ALARM, "%s order is not the recorded one" % leg)
         self.expect(check([row(tp_perm_id=None)], order("9", "SELL", "LMT"), SL), OK)          # the id was never recorded
         self.expect(check([row()], order("2", ref=None), SL), OK)                              # the recorded id alone identifies it
@@ -216,13 +216,13 @@ class LegAwareCheck(unittest.TestCase):
             self.expect(check([a, b], order("2", ref=None)), ALARM, "also belongs to another trade")
 
     def test_quantity(self):
-        for o in (order("1", "BUY", "MKT", qty=11.0), order("2", qty=11.0), order("3", "SELL", "STP", qty=1000.0),
+        for o in (order("1", "BUY", "LMT", qty=11.0), order("2", qty=11.0), order("3", "SELL", "STP", qty=1000.0),
                   order("7", "SELL", "MKT", ref=flatten_ref(REF), qty=11.0)):
             self.expect(check([row()], o), ALARM, "larger than the trade")
         self.expect(check([row()], order("7", "SELL", "MKT", ref=flatten_ref(REF), qty=4.0)), OK)          # closes what is left
         self.expect(check([row()], TP, order("3", "SELL", "STP", qty=1.0)), UNKNOWN, "stop_loss order is smaller")
         self.expect(check([row()], order("2", qty=6.0), SL), UNKNOWN, "take_profit order is smaller")
-        self.expect(check([row("SUBMITTED")], order("1", "BUY", "MKT", qty=6.0), TP, SL, filled={"2": 4.0, "3": 4.0}), UNKNOWN, "entry order is smaller")
+        self.expect(check([row("SUBMITTED")], order("1", "BUY", "LMT", qty=6.0), TP, SL, filled={"2": 4.0, "3": 4.0}), UNKNOWN, "entry order is smaller")
         for q in (None, 0, "x", float("nan")):
             self.expect(check([row(qty=q)], TP, SL), UNKNOWN, "cannot be compared")
         self.expect(check([row()], order("2", qty=None), SL), UNKNOWN, "cannot be compared")
@@ -244,7 +244,7 @@ class LegAwareCheck(unittest.TestCase):
     def test_no_single_or_double_fault_ever_gives_ok(self):
         """An independent, deliberately simple rule written for this test decides what is right; the check may never say OK where
         this rule does not. Every value of the list goes into every field of every order, alone and in pairs."""
-        wanted = {"1": ("entry", "BUY", ("MKT",)), "2": ("tp", "SELL", ("LMT",)), "3": ("sl", "SELL", ("STP", "STP LMT")), "7": ("flat", "SELL", ("MKT",))}
+        wanted = {"1": ("entry", "BUY", ("LMT",)), "2": ("tp", "SELL", ("LMT",)), "3": ("sl", "SELL", ("STP", "STP LMT")), "7": ("flat", "SELL", ("MKT",))}
 
         def right(orders, state):
             ids = [o.perm_id for o in orders]
@@ -278,10 +278,14 @@ class LegAwareCheck(unittest.TestCase):
         self.assertGreater(min(seen.values()), 40, seen)                    # both answers really occur
 
     def test_expected_types_are_those_the_bot_sends(self):
-        from bot.brokers.ibkr_broker import IBKRBroker
         from bot.monitoring.broker_orders import LEG_TYPES
-        intent = NS(position_size=10, direction="long", target_price=11.0, stop_loss=9.0)
-        kinds = [o.orderType for o in IBKRBroker()._make_bracket(intent, ACCT)]
+        # the adapter builds on the shared bracket and makes the entry a limit order (R56-6)
+        import test_m21_1extra_d2_3_learning_loop as D23
+        t = D23.D23IbkrAdapter("test_quote")
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        t.adapter().submit_bracket(t.REQ)
+        kinds = [o.orderType for o in t.w.placed]
         self.assertEqual(len(kinds), 3)
         for k, leg in zip(kinds, ("entry", "take_profit", "stop_loss")):
             self.assertIn(k, LEG_TYPES[leg])
@@ -396,7 +400,7 @@ class Reader(unittest.TestCase):
             ib = IB()
 
             def answer():
-                for perm, kind, side in ((1, "MKT", "BUY"), (2, "LMT", "SELL"), (3, "STP", "SELL")):
+                for perm, kind, side in ((1, "LMT", "BUY"), (2, "LMT", "SELL"), (3, "STP", "SELL")):
                     ib.wrapper.openOrder(perm, Contract(symbol="AAA", conId=111, secType="STK"),
                                          Order(orderId=perm, clientId=18, permId=perm, action=side, orderType=kind,
                                                totalQuantity=10, orderRef=REF, account=ACCT), OrderState(status="Submitted"))
@@ -631,7 +635,11 @@ class Runner(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.t = t.name
         self.db = self.t + "/j.db"
+        import _test_operator
+        from bot.paper_loop_d2.broker_port import AccountSnapshot
+        _test_operator.starting_point(self, self.db, "DU0000001", 100_000.0)          # without it the permanent stop is UNKNOWN
         self.j = LoopJournal(self.db)
+        self.j.record_equity(cycle_key="a", max_drawdown=0.1, now=NOW, snap=AccountSnapshot("DU0000001", 100_000.0, None, "USD", NOW.isoformat(), "ibkr_paper"))
         with sqlite3.connect(self.db) as c:
             for k, m in (("a", 20), ("b", 5)):
                 c.execute("INSERT INTO loop_cycles (cycle_key, started_at_utc, finished_at_utc, state) VALUES (?,?,?,'DONE')",
@@ -712,7 +720,7 @@ class Runner(unittest.TestCase):
 
     def test_unit_enables_the_broker_reading(self):
         u = (REPO / "infra/systemd/algo-paper-monitor.service").read_text()
-        self.assertIn("run_checks.py --broker-orders --host-checks\n", u)
+        self.assertIn("run_checks.py --broker-orders --host-checks --m14-stop\n", u)
         self.assertIn("ALLOW_PAPER_MONITOR", u)
 
 

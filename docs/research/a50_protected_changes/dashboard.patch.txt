@@ -1,0 +1,982 @@
+--- a/dashboard/app.py
++++ b/dashboard/app.py
+@@ -1012,9 +1012,8 @@
+   <div class="card">
+     <div class="ct">Dashboard Password</div>
+     <div style="max-width:400px">
+-      <input type="password" id="newPw" placeholder="New password" style="background:#0d1117;border:1px solid #30363d;color:#e6edf3;padding:8px 12px;border-radius:7px;font-size:14px;width:100%;font-family:inherit;margin-bottom:12px">
+-      <button class="btn gs" style="font-size:13px" onclick="savePw()">Save Password</button>
+-      <span id="pwSaveMsg" style="font-size:13px;color:#8b949e;margin-left:12px"></span>
++      <p style="font-size:13px;color:#8b949e;line-height:1.6;margin:0">The password is changed on the server, not here:<br>
++      <code>python3 tools/set_dashboard_password.py --remove-plaintext</code><br>then restart the dashboard. Google Authenticator stays on.</p>
+     </div>
+   </div>
+ 
+@@ -1191,7 +1190,7 @@
+     var got = d.last_cycle_tfs_list || [];
+     tfsbar.innerHTML = all.map(function(tf){
+       var on = got.indexOf(tf) >= 0 ? ' on' : '';
+-      return '<span class="tfpip' + on + '">' + tf + '</span>';
++      return '<span class="tfpip' + _h(on) + '">' + _h(tf) + '</span>';
+     }).join('');
+   }
+ 
+@@ -1272,7 +1271,12 @@
+   var label = a === 'start' ? 'Starting\u2026' : a === 'stop' ? 'Stopping\u2026' : 'Restarting\u2026';
+   if(fb) fb.textContent = label;
+   fetch('/api/' + a, {method:'POST'})
+-  .then(function(){
++  .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(d){ return {ok: r.ok && d.ok === true, status: r.status, body: d}; }); })
++  .then(function(res){
++    if(!res.ok){          // A50-9: this used to say "Done." whatever the server had answered
++      throw new Error((a === 'stop' ? 'NOT confirmed as stopped. ' : '') + (res.body.error || ('server answered ' + res.status)));
++    }
++    if(fb) fb.style.color = '';
+     setTimeout(function(){
+       loadStatus();
+       if(fb) fb.textContent = 'Done.';
+@@ -1303,16 +1307,16 @@
+   var price = s.price    != null ? ('$' + (+s.price).toFixed(2)) : '\u2014';
+   var tfs  = [s.tf_1d?'1D':'', s.tf_4h?'4H':'', s.tf_1h?'1H':'', s.tf_15m?'15m':''].filter(Boolean).join(' ');
+   return '<tr>'
+-    + '<td style="color:#8b949e">' + ts + '</td>'
+-    + '<td><b>' + (s.symbol||'') + '</b></td>'
+-    + '<td><span class="' + tc + '">' + (s.direction||'').toUpperCase() + '</span></td>'
+-    + '<td><span class="' + rc + '">' + (s.route||'') + '</span></td>'
+-    + '<td><span style="font-size:12px;color:#58a6ff">' + (s.valid_count||0) + '/4</span>'
+-    + (tfs ? '<br><span style="font-size:10px;color:#6e7681">' + tfs + '</span>' : '') + '</td>'
+-    + '<td>' + rsi + '</td>'
+-    + '<td style="font-family:monospace">' + macd + '</td>'
+-    + '<td>' + atr + '</td>'
+-    + '<td><b>' + price + '</b></td>'
++    + '<td style="color:#8b949e">' + _h(ts) + '</td>'
++    + '<td><b>' + _h(s.symbol||'') + '</b></td>'
++    + '<td><span class="' + _h(tc) + '">' + _h((s.direction||'').toUpperCase()) + '</span></td>'
++    + '<td><span class="' + _h(rc) + '">' + _h(s.route||'') + '</span></td>'
++    + '<td><span style="font-size:12px;color:#58a6ff">' + _h(s.valid_count||0) + '/4</span>'
++    + (tfs ? '<br><span style="font-size:10px;color:#6e7681">' + _h(tfs) + '</span>' : '') + '</td>'
++    + '<td>' + _h(rsi) + '</td>'
++    + '<td style="font-family:monospace">' + _h(macd) + '</td>'
++    + '<td>' + _h(atr) + '</td>'
++    + '<td><b>' + _h(price) + '</b></td>'
+     + '</tr>';
+ }
+ 
+@@ -1355,7 +1359,7 @@
+ // ─── log coloring ───
+ function colorLine(l){
+   if(!l) return '<span style="color:#21262d">&nbsp;</span>';
+-  var esc = l.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
++  var esc = _h(l);
+   if(esc.indexOf('[SIGNAL]') >= 0)
+     return '<span style="color:#3fb950;font-weight:700">' + esc + '</span>';
+   if(esc.indexOf('ERROR') >= 0)
+@@ -1495,18 +1499,12 @@
+   }).catch(function(e){ if(el) el.textContent = 'Error: ' + e.message; });
+ }
+ 
+-function savePw(){
+-  var pw = document.getElementById('newPw').value;
+-  if(!pw){ alert('Enter a password'); return; }
+-  fetch('/api/settings/password', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:pw})})
+-  .then(function(r){ return r.json(); })
+-  .then(function(d){
+-    var msg = document.getElementById('pwSaveMsg');
+-    if(msg){ msg.textContent = d.ok ? 'Saved!' : 'Error: ' + (d.error||'failed'); msg.style.color = d.ok ? '#3fb950' : '#f85149'; }
+-  }).catch(function(e){ alert('Error: ' + e.message); });
++// ─── utils ───
++// R56-5: everything that is not HTML made by this page itself goes through _h() before it reaches the page.
++function _h(v){
++  return String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, function(c){ return '&#' + c.charCodeAt(0) + ';'; });
+ }
+ 
+-// ─── utils ───
+ function setText(id, val){
+   var el = document.getElementById(id);
+   if(el) el.textContent = val;
+@@ -1755,13 +1753,13 @@
+   var dataMsg = document.getElementById('btDataStatus');
+   if(dataMsg){
+     if(noDataSyms.length === 0 && allSyms.length > 0){
+-      dataMsg.innerHTML = '&#x2714; Data loaded for all ' + allSyms.length + ' symbol(s)';
++      dataMsg.innerHTML = '&#x2714; Data loaded for all ' + _h(allSyms.length) + ' symbol(s)';
+       dataMsg.style.color = '#3fb950';
+     } else if(noDataSyms.length === allSyms.length){
+       dataMsg.innerHTML = '&#x26A0; No data loaded for any symbol. Check Diagnostics panel below for fetch errors.';
+       dataMsg.style.color = '#f85149';
+     } else {
+-      dataMsg.innerHTML = '&#x26A0; Partial data: ' + (allSyms.length-noDataSyms.length) + '/' + allSyms.length + ' symbols loaded. Missing: ' + noDataSyms.join(', ');
++      dataMsg.innerHTML = '&#x26A0; Partial data: ' + _h(allSyms.length-noDataSyms.length) + '/' + _h(allSyms.length) + ' symbols loaded. Missing: ' + _h(noDataSyms.join(', '));
+       dataMsg.style.color = '#d29922';
+     }
+   }
+@@ -1787,8 +1785,8 @@
+     var html = '';
+     Object.keys(bc).sort().forEach(function(k){
+       var v = bc[k];
+-      html += '<div class="stat-item"><span class="stat-label">' + k + ' TFs</span>';
+-      html += '<span class="stat-value">' + v.total + ' trades &nbsp; WR: ' + v.win_rate + '%</span></div>';
++      html += '<div class="stat-item"><span class="stat-label">' + _h(k) + ' TFs</span>';
++      html += '<span class="stat-value">' + _h(v.total) + ' trades &nbsp; WR: ' + _h(v.win_rate) + '%</span></div>';
+     });
+     cEl.innerHTML = html || '<div style="color:#6e7681;font-size:12px">No data</div>';
+   }
+@@ -1801,8 +1799,8 @@
+     Object.keys(bd).forEach(function(k){
+       var v = bd[k];
+       var col = k === 'long' ? '#3fb950' : '#f85149';
+-      html += '<div class="stat-item"><span class="stat-label" style="color:' + col + '">' + k.toUpperCase() + '</span>';
+-      html += '<span class="stat-value">' + v.total + ' trades &nbsp; WR: ' + v.win_rate + '% &nbsp; Avg: ' + v.avg_ret + '%</span></div>';
++      html += '<div class="stat-item"><span class="stat-label" style="color:' + _h(col) + '">' + _h(k.toUpperCase()) + '</span>';
++      html += '<span class="stat-value">' + _h(v.total) + ' trades &nbsp; WR: ' + _h(v.win_rate) + '% &nbsp; Avg: ' + _h(v.avg_ret) + '%</span></div>';
+     });
+     dEl.innerHTML = html || '<div style="color:#6e7681;font-size:12px">No data</div>';
+   }
+@@ -1814,8 +1812,8 @@
+     var html = '';
+     Object.keys(br).forEach(function(k){
+       var v = br[k];
+-      html += '<div class="stat-item"><span class="stat-label">' + k + '</span>';
+-      html += '<span class="stat-value">' + v.total + ' trades &nbsp; WR: ' + v.win_rate + '%</span></div>';
++      html += '<div class="stat-item"><span class="stat-label">' + _h(k) + '</span>';
++      html += '<span class="stat-value">' + _h(v.total) + ' trades &nbsp; WR: ' + _h(v.win_rate) + '%</span></div>';
+     });
+     rEl.innerHTML = html || '<div style="color:#6e7681;font-size:12px">No data</div>';
+   }
+@@ -1830,10 +1828,10 @@
+       var v = btf[tf];
+       var wc = v.win_rate >= 50 ? '#3fb950' : '#d29922';
+       var rc = v.avg_ret  >= 0  ? '#3fb950' : '#f85149';
+-      tfHtml += '<div class="stat-item"><span class="stat-label">' + tf + '</span>';
+-      tfHtml += '<span class="stat-value">' + v.trades + ' trades &nbsp; ';
+-      tfHtml += '<span style="color:'+wc+'">' + v.win_rate + '% WR</span> &nbsp; ';
+-      tfHtml += '<span style="color:'+rc+'">' + (v.avg_ret>=0?'+':'') + v.avg_ret + '%</span>';
++      tfHtml += '<div class="stat-item"><span class="stat-label">' + _h(tf) + '</span>';
++      tfHtml += '<span class="stat-value">' + _h(v.trades) + ' trades &nbsp; ';
++      tfHtml += '<span style="color:'+_h(wc)+'">' + _h(v.win_rate) + '% WR</span> &nbsp; ';
++      tfHtml += '<span style="color:'+_h(rc)+'">' + (v.avg_ret>=0?'+':'') + _h(v.avg_ret) + '%</span>';
+       tfHtml += '</span></div>';
+     });
+     tfBreakEl.innerHTML = tfHtml || '<div style="color:#6e7681;font-size:12px">No data</div>';
+@@ -1849,10 +1847,10 @@
+       var v = bco[k];
+       var wc = v.win_rate >= 50 ? '#3fb950' : '#d29922';
+       var rc = v.avg_ret  >= 0  ? '#3fb950' : '#f85149';
+-      cHtml += '<div class="stat-item"><span class="stat-label" style="font-size:11px">'+k+'</span>';
+-      cHtml += '<span class="stat-value">'+v.total+' trades &nbsp; ';
+-      cHtml += '<span style="color:'+wc+'">'+v.win_rate+'% WR</span> &nbsp; ';
+-      cHtml += '<span style="color:'+rc+'">'+(v.avg_ret>=0?'+':'')+v.avg_ret+'%</span>';
++      cHtml += '<div class="stat-item"><span class="stat-label" style="font-size:11px">'+_h(k)+'</span>';
++      cHtml += '<span class="stat-value">'+_h(v.total)+' trades &nbsp; ';
++      cHtml += '<span style="color:'+_h(wc)+'">'+_h(v.win_rate)+'% WR</span> &nbsp; ';
++      cHtml += '<span style="color:'+_h(rc)+'">'+(v.avg_ret>=0?'+':'')+_h(v.avg_ret)+'%</span>';
+       cHtml += '</span></div>';
+     });
+     comboEl.innerHTML = cHtml || '<div style="color:#6e7681;font-size:12px">No data</div>';
+@@ -1865,9 +1863,9 @@
+     if(runSt === 'partial' || runSt === 'cancelled' || runSt === 'timeout'){
+       var symsComp = (d.meta && d.meta.symbols_completed) || 0;
+       var symsAll  = (d.meta && d.meta.symbols_count) || (d.symbols||[]).length || 0;
+-      var rsn  = d.stop_reason ? (' Reason: ' + d.stop_reason + '.') : '';
+-      warnEl.innerHTML = '\u26A0 <b>' + runSt.toUpperCase() + '</b> run \u2014 '
+-        + symsComp + '/' + symsAll + ' symbols completed.' + rsn
++      var rsn  = d.stop_reason ? (' Reason: ' + _mrEscapeHtml(d.stop_reason) + '.') : '';
++      warnEl.innerHTML = '\u26A0 <b>' + _h(runSt.toUpperCase()) + '</b> run \u2014 '
++        + _h(symsComp) + '/' + _h(symsAll) + ' symbols completed.' + rsn
+         + ' Results below are partial only.';
+       warnEl.style.display = 'block';
+     } else {
+@@ -1888,7 +1886,7 @@
+     // Strategy version + confluence
+     var sv    = d.strategy_version || '-';
+     var sconf = (d.strategy_confluence || {}).min_valid_tfs || '-';
+-    dhtml += '<div style="font-size:12px;color:#58a6ff;margin-bottom:10px">Strategy v' + sv + ' | Min confluence: ' + sconf + '/4 TFs</div>';
++    dhtml += '<div style="font-size:12px;color:#58a6ff;margin-bottom:10px">Strategy v' + _h(sv) + ' | Min confluence: ' + _h(sconf) + '/4 TFs</div>';
+     // Per-symbol table
+     dhtml += '<table><tr><th>Symbol</th><th>TF Coverage (bars)</th><th>Candidate signals</th><th>Rejection reasons</th><th>Trades</th></tr>';
+     var trades_by_sym = {};
+@@ -1905,30 +1903,30 @@
+       var covHtml = '';
+       if(ferr && Object.keys(cov).length === 0){
+         covHtml = '<span style="color:#f85149;font-weight:700">no data loaded</span>'
+-                + '<br><span style="font-size:10px;color:#f85149">' + ferr + '</span>';
++                + '<br><span style="font-size:10px;color:#f85149">' + _mrEscapeHtml(ferr) + '</span>';
+       } else {
+         covHtml = allTfs.map(function(k){
+           if(!fst[k]) return '';
+           var col   = fst[k]==='ok' ? '#3fb950' : '#f85149';
+           var bars  = cov[k]  ? cov[k]+'b'  : '0b';
+-          var range = (fir[k] && las[k]) ? (' <span style="color:#6e7681">'+fir[k]+' → '+las[k]+'</span>') : '';
+-          return '<span style="color:'+col+'">'
+-               + '<b>' + k + '</b>:' + bars + ' [' + fst[k] + ']'
++          var range = (fir[k] && las[k]) ? (' <span style="color:#6e7681">'+_h(fir[k])+' → '+_h(las[k])+'</span>') : '';
++          return '<span style="color:'+_h(col)+'">'
++               + '<b>' + _h(k) + '</b>:' + _h(bars) + ' [' + _mrEscapeHtml(fst[k]) + ']'
+                + '</span>' + range;
+         }).filter(Boolean).join('<br>');
+         if(!covHtml) covHtml = '<span style="color:#f85149">no data loaded</span>';
+       }
+       var rej    = sd.rejected   || {};
+-      var rejStr = Object.keys(rej).map(function(k){ return k+'×'+rej[k]; }).join(', ')
++      var rejStr = Object.keys(rej).map(function(k){ return _h(k)+'×'+_h(rej[k]); }).join(', ')
+                    || '<span style="color:#3fb950">none</span>';
+       var cands  = sd.candidates || 0;
+       var tcount = trades_by_sym[sym] || 0;
+       dhtml += '<tr>';
+-      dhtml += '<td><b>' + sym + '</b></td>';
++      dhtml += '<td><b>' + _h(sym) + '</b></td>';
+       dhtml += '<td style="font-size:11px;line-height:1.7">' + covHtml + '</td>';
+-      dhtml += '<td>' + cands + '</td>';
++      dhtml += '<td>' + _h(cands) + '</td>';
+       dhtml += '<td style="font-size:11px;color:#d29922">' + rejStr + '</td>';
+-      dhtml += '<td><b>' + tcount + '</b></td>';
++      dhtml += '<td><b>' + _h(tcount) + '</b></td>';
+       dhtml += '</tr>';
+     });
+     dhtml += '</table>';
+@@ -1958,19 +1956,19 @@
+         var dc = t.direction === 'long' ? '#3fb950' : '#f85149';
+         var rc = t.return_pct >= 0 ? '#3fb950' : '#f85149';
+         html += '<tr>';
+-        html += '<td style="color:#8b949e">' + t.date + '</td>';
+-        html += '<td><b>' + t.symbol + '</b></td>';
+-        html += '<td><span class="tag t' + (t.direction==='long'?'l':'s') + '">' + t.direction.toUpperCase() + '</span></td>';
+-        html += '<td><span class="tag t' + (t.route==='ETORO'?'e':'i') + '">' + t.route + '</span></td>';
+-        html += '<td style="font-size:11px;color:#58a6ff">' + (t.valid_count||0) + '/4<br><span style="color:#6e7681">' + (t.tfs_triggered||[]).join(' ') + '</span></td>';
+-        html += '<td>$' + (t.entry_price||0) + '</td>';
+-        html += '<td style="color:#f85149">$' + (t.stop_loss||0) + '</td>';
+-        html += '<td style="color:#3fb950">$' + (t.target_price||0) + '</td>';
+-        html += '<td>' + (t.rsi||0) + '</td>';
+-        html += '<td>' + (t.atr||0) + '</td>';
+-        html += '<td><span style="color:' + oc + ';font-weight:700">' + t.outcome + '</span></td>';
+-        html += '<td style="color:' + rc + '">' + (t.return_pct >= 0 ? '+' : '') + (t.return_pct||0) + '%</td>';
+-        html += '<td style="color:#6e7681">' + (t.bars_held||'-') + 'd</td>';
++        html += '<td style="color:#8b949e">' + _h(t.date) + '</td>';
++        html += '<td><b>' + _h(t.symbol) + '</b></td>';
++        html += '<td><span class="tag t' + (t.direction==='long'?'l':'s') + '">' + _h(t.direction.toUpperCase()) + '</span></td>';
++        html += '<td><span class="tag t' + (t.route==='ETORO'?'e':'i') + '">' + _h(t.route) + '</span></td>';
++        html += '<td style="font-size:11px;color:#58a6ff">' + _h(t.valid_count||0) + '/4<br><span style="color:#6e7681">' + _h((t.tfs_triggered||[]).join(' ')) + '</span></td>';
++        html += '<td>$' + _h(t.entry_price||0) + '</td>';
++        html += '<td style="color:#f85149">$' + _h(t.stop_loss||0) + '</td>';
++        html += '<td style="color:#3fb950">$' + _h(t.target_price||0) + '</td>';
++        html += '<td>' + _h(t.rsi||0) + '</td>';
++        html += '<td>' + _h(t.atr||0) + '</td>';
++        html += '<td><span style="color:' + _h(oc) + ';font-weight:700">' + _h(t.outcome) + '</span></td>';
++        html += '<td style="color:' + _h(rc) + '">' + (t.return_pct >= 0 ? '+' : '') + _h(t.return_pct||0) + '%</td>';
++        html += '<td style="color:#6e7681">' + _h(t.bars_held||'-') + 'd</td>';
+         html += '</tr>';
+       });
+       html += '</table>';
+@@ -2041,14 +2039,14 @@
+     }[tf] || '';
+     var bar_col = ok>0 ? '#e6edf3' : '#6e7681';
+     html += '<tr>';
+-    html += '<td><b>' + tf + '</b></td>';
+-    html += '<td style="color:'+col+'">' + ok + ' / ' + tot + '</td>';
+-    html += '<td style="color:'+bar_col+'">' + (bars||'—') + '</td>';
++    html += '<td><b>' + _h(tf) + '</b></td>';
++    html += '<td style="color:'+_h(col)+'">' + _h(ok) + ' / ' + _h(tot) + '</td>';
++    html += '<td style="color:'+_h(bar_col)+'">' + _h(bars||'—') + '</td>';
+     var pct = tot>0 ? Math.round(ok/tot*100) : 0;
+     html += '<td><div style="background:#21262d;border-radius:3px;height:6px;width:120px;display:inline-block">'
+-          + '<div style="background:'+col+';width:'+pct+'%;height:6px;border-radius:3px"></div></div>'
+-          + ' <span style="font-size:11px;color:'+col+'">' + pct + '%</span></td>';
+-    html += '<td style="font-size:11px;color:#6e7681">' + limit + '</td>';
++          + '<div style="background:'+_h(col)+';width:'+_h(pct)+'%;height:6px;border-radius:3px"></div></div>'
++          + ' <span style="font-size:11px;color:'+_h(col)+'">' + _h(pct) + '%</span></td>';
++    html += '<td style="font-size:11px;color:#6e7681">' + _h(limit) + '</td>';
+     html += '</tr>';
+   });
+   html += '</table>';
+@@ -2118,11 +2116,11 @@
+     var wrCol = v.win_rate >= 50 ? '#3fb950' : '#f85149';
+     var barW = Math.min(Math.abs(v.avg_ret) * 8, 80);
+     html += '<tr>';
+-    html += '<td style="color:#8b949e">' + m + '</td>';
+-    html += '<td>' + v.total + '</td>';
+-    html += '<td style="color:'+wrCol+'">' + v.win_rate + '%</td>';
+-    html += '<td style="color:'+col+'">' + (v.avg_ret>=0?'+':'') + v.avg_ret + '%</td>';
+-    html += '<td><div style="width:'+barW+'px;height:8px;background:'+col+';border-radius:2px;display:inline-block"></div></td>';
++    html += '<td style="color:#8b949e">' + _h(m) + '</td>';
++    html += '<td>' + _h(v.total) + '</td>';
++    html += '<td style="color:'+_h(wrCol)+'">' + _h(v.win_rate) + '%</td>';
++    html += '<td style="color:'+_h(col)+'">' + (v.avg_ret>=0?'+':'') + _h(v.avg_ret) + '%</td>';
++    html += '<td><div style="width:'+_h(barW)+'px;height:8px;background:'+_h(col)+';border-radius:2px;display:inline-block"></div></td>';
+     html += '</tr>';
+   });
+   html += '</table>';
+@@ -2142,9 +2140,9 @@
+   syms.sort().forEach(function(sym){
+     var v = bs[sym];
+     var col = v.avg_ret >= 0 ? '#3fb950' : '#f85149';
+-    html += '<tr><td><b>'+sym+'</b></td><td>'+v.total+'</td>';
+-    html += '<td style="color:'+(v.win_rate>=50?'#3fb950':'#f85149')+'">'+v.win_rate+'%</td>';
+-    html += '<td style="color:'+col+'">'+(v.avg_ret>=0?'+':'')+v.avg_ret+'%</td></tr>';
++    html += '<tr><td><b>'+_h(sym)+'</b></td><td>'+_h(v.total)+'</td>';
++    html += '<td style="color:'+(v.win_rate>=50?'#3fb950':'#f85149')+'">'+_h(v.win_rate)+'%</td>';
++    html += '<td style="color:'+_h(col)+'">'+(v.avg_ret>=0?'+':'')+_h(v.avg_ret)+'%</td></tr>';
+   });
+   html += '</table>';
+   cont.innerHTML = html;
+@@ -2238,10 +2236,10 @@
+     var el = document.getElementById('sentConfigBody');
+     if(!el) return;
+     el.innerHTML =
+-      '<div class="stat-item"><span class="stat-label">Mode</span><span class="stat-value" style="color:#58a6ff">' + (d.mode||'off') + '</span></div>' +
+-      '<div class="stat-item"><span class="stat-label">Active provider</span><span class="stat-value">' + (d.provider||'disabled') + '</span></div>' +
++      '<div class="stat-item"><span class="stat-label">Mode</span><span class="stat-value" style="color:#58a6ff">' + _h(d.mode||'off') + '</span></div>' +
++      '<div class="stat-item"><span class="stat-label">Active provider</span><span class="stat-value">' + _h(d.provider||'disabled') + '</span></div>' +
+       '<div class="stat-item"><span class="stat-label">Enabled</span><span class="stat-value" style="color:' + (d.enabled?'#3fb950':'#f85149') + '">' + (d.enabled?'Yes':'No (mode=off)') + '</span></div>' +
+-      '<div class="stat-item"><span class="stat-label">Threshold</span><span class="stat-value">±' + (d.threshold||0.15) + '</span></div>';
++      '<div class="stat-item"><span class="stat-label">Threshold</span><span class="stat-value">±' + _h(d.threshold||0.15) + '</span></div>';
+   }).catch(function(){});
+ }
+ 
+@@ -2272,26 +2270,27 @@
+         : ('Fetch failed: ' + (d.error_class||d.status||'unknown'));
+       msg.style.color = ok ? '#3fb950' : '#f85149';
+     }
++    var x = _mrEscapeHtml;      // A50-7: every value from outside is text, never code
+     var rows = [
+-      ['Symbol',          '<b>' + d.symbol + '</b>'],
+-      ['Source requested',d.source_requested],
+-      ['Source used',     d.source_used],
+-      ['Mode configured', d.mode_configured],
+-      ['Threshold',       '±' + d.threshold],
++      ['Symbol',          '<b>' + x(d.symbol) + '</b>'],
++      ['Source requested',x(d.source_requested)],
++      ['Source used',     x(d.source_used)],
++      ['Mode configured', x(d.mode_configured)],
++      ['Threshold',       '±' + x(d.threshold)],
+       ['Cache used',      '<span style="color:'+(d.cache_used?'#d29922':'#3fb950')+';font-weight:700">' + (d.cache_used?'YES (cached result)':'NO (live fetch)') + '</span>'],
+       ['Force live',      d.force_live ? '<span style="color:#58a6ff">YES</span>' : 'No'],
+       ['Fetch attempted', d.fetch_attempted ? 'Yes' : 'No'],
+-      ['Fetch success',   '<span style="color:'+scol+';font-weight:700">' + (ok?'YES':'NO') + '</span>'],
+-      ['Article count',   d.article_count||0],
+-      ['Score',           d.score!=null ? '<b style="color:'+lcol+'">' + d.score + '</b>' : '<span style="color:#6e7681">null</span>'],
+-      ['Label',           '<span style="color:'+lcol+';font-weight:700">' + lbl + '</span>'],
+-      ['Status',          '<code>' + (d.status||'?') + '</code>'],
+-      ['Error class',     d.error_class ? '<span style="color:#f85149">' + d.error_class + '</span>' : '<span style="color:#3fb950">none</span>'],
+-      ['Error detail',    d.error ? '<span style="color:#f85149;font-size:11px">' + d.error.slice(0,200) + '</span>' : '—'],
+-      ['Item keys (debug)', d.item_keys_debug ? '<code style="font-size:11px">' + JSON.stringify(d.item_keys_debug) + '</code>' : null],
+-      ['Headlines',       d.headlines&&d.headlines.length ? '<ul style="margin:0;padding-left:16px;font-size:11px;color:#8b949e">' + d.headlines.map(function(h){return '<li>'+h+'</li>';}).join('')+'</ul>' : '—'],
+-      ['Elapsed',         (d.elapsed_s||0) + 's'],
+-      ['Tested at',       d.tested_at||'—'],
++      ['Fetch success',   '<span style="color:'+_h(scol)+';font-weight:700">' + (ok?'YES':'NO') + '</span>'],
++      ['Article count',   x(d.article_count||0)],
++      ['Score',           d.score!=null ? '<b style="color:'+_h(lcol)+'">' + x(d.score) + '</b>' : '<span style="color:#6e7681">null</span>'],
++      ['Label',           '<span style="color:'+_h(lcol)+';font-weight:700">' + x(lbl) + '</span>'],
++      ['Status',          '<code>' + x(d.status||'?') + '</code>'],
++      ['Error class',     d.error_class ? '<span style="color:#f85149">' + x(d.error_class) + '</span>' : '<span style="color:#3fb950">none</span>'],
++      ['Error detail',    d.error ? '<span style="color:#f85149;font-size:11px">' + x(String(d.error).slice(0,200)) + '</span>' : '—'],
++      ['Item keys (debug)', d.item_keys_debug ? '<code style="font-size:11px">' + x(JSON.stringify(d.item_keys_debug)) + '</code>' : null],
++      ['Headlines',       d.headlines&&d.headlines.length ? '<ul style="margin:0;padding-left:16px;font-size:11px;color:#8b949e">' + d.headlines.map(function(h){return '<li>'+x(h)+'</li>';}).join('')+'</ul>' : '—'],
++      ['Elapsed',         x(d.elapsed_s||0) + 's'],
++      ['Tested at',       x(d.tested_at||'—')],
+     ];
+     body.innerHTML = '<table style="width:100%;font-size:13px;border-collapse:collapse">' +
+       rows.filter(function(r){ return r[1] !== null && r[1] !== undefined; }).map(function(r){
+@@ -2319,15 +2318,15 @@
+       var arC = (r.annualised_return_pct||0) >= 0 ? '#3fb950' : '#f85149';
+       var wrC = (r.win_rate||0) >= 50 ? '#3fb950' : '#d29922';
+       html += '<tr>';
+-      html += '<td style="color:#8b949e;font-size:11px">' + fmtTime(r.run_at) + '</td>';
+-      html += '<td style="font-size:11px">' + (r.symbols||[]).join(', ') + '</td>';
+-      html += '<td style="font-size:11px;color:#6e7681">' + (r.start_date||'') + ' / ' + (r.days_range||0) + 'd</td>';
+-      html += '<td>' + (r.total_trades||0) + '</td>';
+-      html += '<td style="color:'+wrC+'">' + (r.win_rate||0) + '%</td>';
+-      html += '<td>' + pf + '</td>';
+-      html += '<td style="color:#f85149">' + (r.max_drawdown_pct||0) + '%</td>';
+-      html += '<td style="color:'+arC+'">' + ar + '</td>';
+-      html += '<td style="font-size:11px;color:#58a6ff">v' + (r.strategy_version||1) + '</td>';
++      html += '<td style="color:#8b949e;font-size:11px">' + _h(fmtTime(r.run_at)) + '</td>';
++      html += '<td style="font-size:11px">' + _h((r.symbols||[]).join(', ')) + '</td>';
++      html += '<td style="font-size:11px;color:#6e7681">' + _h(r.start_date||'') + ' / ' + _h(r.days_range||0) + 'd</td>';
++      html += '<td>' + _h(r.total_trades||0) + '</td>';
++      html += '<td style="color:'+_h(wrC)+'">' + _h(r.win_rate||0) + '%</td>';
++      html += '<td>' + _h(pf) + '</td>';
++      html += '<td style="color:#f85149">' + _h(r.max_drawdown_pct||0) + '%</td>';
++      html += '<td style="color:'+_h(arC)+'">' + _h(ar) + '</td>';
++      html += '<td style="font-size:11px;color:#58a6ff">v' + _h(r.strategy_version||1) + '</td>';
+       html += '</tr>';
+     });
+     html += '</table>';
+@@ -2456,7 +2455,7 @@
+   if(vEl){
+     var sign  = diff >= 0 ? '+' : '';
+     var label = beat ? '&#x25B2; Outperforms benchmark' : '&#x25BC; Underperforms benchmark';
+-    vEl.innerHTML = label + ' by <span style="color:'+(beat?'#3fb950':'#f85149')+'">' + sign + diff.toFixed(2) + '% ann.</span>';
++    vEl.innerHTML = label + ' by <span style="color:'+(beat?'#3fb950':'#f85149')+'">' + _h(sign) + _h(diff.toFixed(2)) + '% ann.</span>';
+     vEl.style.color = beat ? '#3fb950' : '#f85149';
+   }
+ }
+@@ -2596,9 +2595,9 @@
+       var html = '';
+       order.forEach(function(k){
+         var en = (tfs[k] && tfs[k].enabled !== false) ? true : false;
+-        html += '<div class="stat-item"><span class="stat-label">' + (labels[k]||k) + '</span>';
++        html += '<div class="stat-item"><span class="stat-label">' + _h(labels[k]||k) + '</span>';
+         html += '<label style="display:flex;align-items:center;gap:8px;cursor:pointer">';
+-        html += '<input type="checkbox" id="tf_' + k + '" ' + (en?'checked':'') + ' style="width:16px;height:16px;cursor:pointer">';
++        html += '<input type="checkbox" id="tf_' + _h(k) + '" ' + (en?'checked':'') + ' style="width:16px;height:16px;cursor:pointer">';
+         html += '<span style="font-size:12px;color:#8b949e">' + (en?'Enabled':'Disabled') + '</span>';
+         html += '</label></div>';
+       });
+@@ -2664,14 +2663,14 @@
+     var atr  = ((e.risk||{}).atr_stop_mult||'-') + '/' + ((e.risk||{}).atr_target_mult||'-');
+     var rt   = ((e.routing||{}).etoro_min_tfs||'-') + '/' + ((e.routing||{}).ibkr_min_tfs||'-');
+     html += '<tr>';
+-    html += '<td style="color:#8b949e">' + ts + '</td>';
+-    html += '<td><span style="color:#58a6ff">v' + (e.version||'-') + '</span></td>';
+-    html += '<td>' + (e.by||'-') + '</td>';
+-    html += '<td>' + conf + '/4</td>';
+-    html += '<td>' + lrsi + '</td>';
+-    html += '<td>&gt;' + srsi + '</td>';
+-    html += '<td>' + atr + '</td>';
+-    html += '<td>' + rt + '</td>';
++    html += '<td style="color:#8b949e">' + _h(ts) + '</td>';
++    html += '<td><span style="color:#58a6ff">v' + _h(e.version||'-') + '</span></td>';
++    html += '<td>' + _h(e.by||'-') + '</td>';
++    html += '<td>' + _h(conf) + '/4</td>';
++    html += '<td>' + _h(lrsi) + '</td>';
++    html += '<td>&gt;' + _h(srsi) + '</td>';
++    html += '<td>' + _h(atr) + '</td>';
++    html += '<td>' + _h(rt) + '</td>';
+     html += '</tr>';
+   });
+   html += '</table>';
+@@ -3271,9 +3270,9 @@
+         var noop = !!d.noop;
+         var msg = noop
+           ? '<strong>No-op success.</strong> All kill switches were already cleared. Audit rows written.'
+-          : '<strong>Success.</strong> Cleared ' + sw.length + ' kill switch(es): ' + _mrEscapeHtml(sw.join(', ')) + '. The M14 engine will re-evaluate authority on its next cycle.';
++          : '<strong>Success.</strong> Cleared ' + _h(sw.length) + ' kill switch(es): ' + _mrEscapeHtml(sw.join(', ')) + '. The M14 engine will re-evaluate authority on its next cycle.';
+         resultEl.innerHTML = '<div style="padding:12px;background:#1d3d1d;color:#7ee787;border-radius:4px">' + msg +
+-          '<div style="margin-top:6px;font-size:11px;color:#8b949e">audit auth_event_id=' + (d.audit && d.audit.auth_event_id) + ', decision_id=' + _mrEscapeHtml(d.audit && d.audit.decision_id) + '</div></div>';
++          '<div style="margin-top:6px;font-size:11px;color:#8b949e">audit auth_event_id=' + _h(d.audit && d.audit.auth_event_id) + ', decision_id=' + _mrEscapeHtml(d.audit && d.audit.decision_id) + '</div></div>';
+         // Reset the form; force operator to reload preview before next action.
+         _mrPreviewToken = null;
+         document.getElementById('mrPreviewBlock').style.display = 'none';
+@@ -3291,7 +3290,7 @@
+         } else if(errLabel === 'totp_invalid'){
+           msg = '<strong>Invalid authenticator code.</strong>';
+         } else if(errLabel === 'rate_limited'){
+-          msg = '<strong>Rate-limited.</strong> Retry in ' + (d.retry_after_sec || '?') + ' seconds.';
++          msg = '<strong>Rate-limited.</strong> Retry in ' + _h(d.retry_after_sec || '?') + ' seconds.';
+         } else if(errLabel === 'preview_token_invalid' || errLabel === 'preview_token_missing'){
+           msg = '<strong>Preview token expired or invalid.</strong> Click "Load current state" to get a new one.';
+           _mrPreviewToken = null;
+@@ -3370,10 +3369,10 @@
+           var ts = (e.ts || '').substring(0,19).replace('T',' ');
+           var trans = (e.status_before||'') + ' \u2192 ' + (e.status_after||'');
+           return '<tr style="border-bottom:1px solid #21262d">' +
+-            '<td style="padding:3px 6px;color:#8b949e">'+ts+'</td>' +
+-            '<td style="padding:3px 6px">'+e.event_type+'</td>' +
+-            '<td style="padding:3px 6px;color:#8b949e">'+e.broker_mode+'</td>' +
+-            '<td style="padding:3px 6px;color:#8b949e">'+trans+'</td></tr>';
++            '<td style="padding:3px 6px;color:#8b949e">'+_h(ts)+'</td>' +
++            '<td style="padding:3px 6px">'+_mrEscapeHtml(e.event_type)+'</td>' +
++            '<td style="padding:3px 6px;color:#8b949e">'+_mrEscapeHtml(e.broker_mode)+'</td>' +
++            '<td style="padding:3px 6px;color:#8b949e">'+_mrEscapeHtml(trans)+'</td></tr>';
+         }).join('');
+         evEl.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:11px">' +
+           '<tr style="border-bottom:1px solid #30363d"><th style="padding:3px 6px;text-align:left;color:#8b949e">ts</th>' +
+@@ -3404,17 +3403,21 @@
+     var daily = d.daily_state || {};
+     var ks = d.kill_switch || {};
+ 
++    // What nobody has measured is UNKNOWN: never OK, never 0, never "inactive". A snapshot older than a day says nothing about now.
++    var unknown = '<span style="color:#f85149">unknown</span>';
++    var snapAge = snap.created_at ? (Date.now() - Date.parse(String(snap.created_at).replace(' ', 'T').replace(/(Z|[+-]\d\d:?\d\d)?$/, function(z){ return z || 'Z'; }))) / 3600000 : NaN;
++    var snapUsable = !!snap.risk_status && isFinite(snapAge) && snapAge >= -1 && snapAge <= 24;
+     // Status banner
+-    var status = (snap.risk_status || 'ok').toUpperCase();
++    var status = snapUsable ? String(snap.risk_status).toUpperCase() : !d.latest_snapshot ? 'UNKNOWN (no snapshot)' : 'UNKNOWN (last snapshot: ' + (snap.created_at || 'no time') + ')';
+     var bannerEl = document.getElementById('riskBanner');
+     bannerEl.textContent = 'Risk Status: ' + status;
+-    bannerEl.style.background = status==='BLOCKED'?'#da3633':status==='WARNING'?'#9e6a03':'#1a7f37';
++    bannerEl.style.background = status==='BLOCKED'?'#da3633':status==='OK'?'#1a7f37':'#9e6a03';
+     bannerEl.style.color = '#fff';
+ 
+     // Kill switch
+     var ksActive = ks.active;
+     document.getElementById('rKillSwitch').innerHTML =
+-      ksActive ? '<span style="color:#da3633">ACTIVE</span>' : '<span style="color:#3fb950">INACTIVE</span>';
++      ksActive === true ? '<span style="color:#da3633">ACTIVE</span>' : ksActive === false ? '<span style="color:#3fb950">INACTIVE</span>' : unknown;
+ 
+     // Open trades
+     document.getElementById('rOpenTrades').textContent =
+@@ -3424,25 +3427,27 @@
+     // Daily P&L
+     var pnlAvail = daily.daily_pnl_available;
+     document.getElementById('rDailyPnl').innerHTML = pnlAvail
+-      ? (daily.realised_pnl_pct||0).toFixed(2)+'%'
++      ? (typeof daily.realised_pnl_pct === 'number' ? _h(daily.realised_pnl_pct.toFixed(2))+'%' : unknown)
+       : '<span style="color:#8b949e">Unavailable</span>';
+ 
+     // Loss streak
+     document.getElementById('rLossStreak').textContent =
+-      d.persistent_state && d.persistent_state.consecutive_losses
+-        ? d.persistent_state.consecutive_losses : '0';
++      d.persistent_state && d.persistent_state.consecutive_losses !== undefined && d.persistent_state.consecutive_losses !== null
++        ? d.persistent_state.consecutive_losses : 'unknown';
+ 
+     // Daily loss block
+     var blockEl = document.getElementById('rDailyLossBlock');
+     if(daily.daily_loss_block_active){
+       blockEl.innerHTML = '<span style="color:#da3633;font-weight:600">BLOCKED</span> — daily loss limit exceeded. Alert sent: '+(daily.daily_loss_alert_sent?'yes':'no');
+-    } else {
++    } else if(pnlAvail){
+       blockEl.innerHTML = '<span style="color:#3fb950">No block active</span>';
++    } else {
++      blockEl.innerHTML = unknown + ' &mdash; without the loss of today nobody can say whether the limit is reached';
+     }
+ 
+     // P&L availability note
+     document.getElementById('rPnlNote').innerHTML = pnlAvail
+-      ? 'Source: ' + (daily.daily_pnl_source||'unknown')
++      ? 'Source: ' + _h(daily.daily_pnl_source||'unknown')
+       : '<strong>Daily P&amp;L is currently unavailable.</strong> signal_outcomes has no qty/position_size column. '
+        +'The system honestly returns daily_pnl_available=false and follows unavailable-data rules. '
+        +'Real P&amp;L enforcement will activate when outcome linkage is complete in a future milestone.';
+@@ -3453,16 +3458,17 @@
+       var sym = '—', sec = '—';
+       try{ var se = JSON.parse(snap.symbol_exposures_json||'{}'); sym = se.symbol ? se.symbol+': '+se.pct+'%' : '—'; }catch(e){}
+       try{ var sece = JSON.parse(snap.sector_exposures_json||'{}'); sec = sece.sector ? sece.sector+': '+sece.pct+'%' : '—'; }catch(e){}
++      var portfolio = typeof snap.portfolio_value === 'number' ? '<span>$'+_h(snap.portfolio_value.toLocaleString())+'</span>' : unknown;
+       snapEl.innerHTML =
+         '<table style="border-collapse:collapse;width:100%">' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Cycle</td><td style="padding:3px 8px">'+snap.cycle_id+'</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Broker</td><td style="padding:3px 8px">'+snap.broker+'</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Portfolio</td><td style="padding:3px 8px">$'+(snap.portfolio_value||0).toLocaleString()+' ('+snap.portfolio_value_source+')</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Open Trades</td><td style="padding:3px 8px">'+snap.open_trade_count+'</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Symbol Exposure</td><td style="padding:3px 8px">'+sym+'</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Sector Exposure</td><td style="padding:3px 8px">'+sec+'</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Cooldown Until</td><td style="padding:3px 8px">'+(snap.cooldown_until||'none')+'</td></tr>' +
+-        '<tr><td style="padding:3px 8px;color:#8b949e">Recorded</td><td style="padding:3px 8px">'+snap.created_at+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Cycle</td><td style="padding:3px 8px">'+_h(snap.cycle_id)+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Broker</td><td style="padding:3px 8px">'+_h(snap.broker)+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Portfolio</td><td style="padding:3px 8px">'+portfolio+' ('+_h(snap.portfolio_value_source)+')</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Open Trades</td><td style="padding:3px 8px">'+_h(snap.open_trade_count)+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Symbol Exposure</td><td style="padding:3px 8px">'+_h(sym)+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Sector Exposure</td><td style="padding:3px 8px">'+_h(sec)+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Cooldown Until</td><td style="padding:3px 8px">'+_h(snap.cooldown_until||'none')+'</td></tr>' +
++        '<tr><td style="padding:3px 8px;color:#8b949e">Recorded</td><td style="padding:3px 8px">'+_h(snap.created_at)+'</td></tr>' +
+         '</table>';
+     } else { snapEl.textContent = 'No snapshot yet.'; }
+   }).catch(function(e){
+@@ -3481,10 +3487,10 @@
+       var checks = '';
+       try{ checks = JSON.stringify(JSON.parse(r.risk_checks||'{}'), null, 1).substring(0,200); }catch(e){}
+       return '<tr style="border-bottom:1px solid #30363d">' +
+-        '<td style="padding:4px 8px;color:#8b949e">'+r.timestamp.substring(0,16)+'</td>' +
+-        '<td style="padding:4px 8px;font-weight:600">'+r.symbol+'</td>' +
+-        '<td style="padding:4px 8px;color:#da3633">'+r.rejection_reason+'</td>' +
+-        '<td style="padding:4px 8px;font-size:11px;color:#8b949e;max-width:300px;white-space:pre-wrap">'+checks+'</td>' +
++        '<td style="padding:4px 8px;color:#8b949e">'+_h(r.timestamp.substring(0,16))+'</td>' +
++        '<td style="padding:4px 8px;font-weight:600">'+_h(r.symbol)+'</td>' +
++        '<td style="padding:4px 8px;color:#da3633">'+_mrEscapeHtml(r.rejection_reason)+'</td>' +
++        '<td style="padding:4px 8px;font-size:11px;color:#8b949e;max-width:300px;white-space:pre-wrap">'+_mrEscapeHtml(checks)+'</td>' +
+         '</tr>';
+     }).join('');
+     el.innerHTML = '<table style="border-collapse:collapse;width:100%;font-size:12px">' +
+@@ -3513,21 +3519,21 @@
+       var inputHtml;
+       if(cfg.type === 'bool'){
+         inputHtml = '<label style="display:flex;align-items:center;gap:6px;cursor:pointer">'
+-          + '<input type="checkbox" id="cfg_'+k+'" '+(val==='true'?'checked':'')+' style="width:16px;height:16px">'
++          + '<input type="checkbox" id="cfg_'+_h(k)+'" '+(val==='true'?'checked':'')+' style="width:16px;height:16px">'
+           + '<span style="color:#8b949e;font-size:12px">'+(val==='true'?'true':'false')+'</span></label>';
+       } else {
+         var placeholder = cfg.optional ? 'blank = disabled' : cfg.default;
+-        inputHtml = '<input type="number" id="cfg_'+k+'" value="'+val+'" step="any" '
+-          +(cfg.min!==null?'min="'+cfg.min+'"':'')+' '
+-          +(cfg.max!==null?'max="'+cfg.max+'"':'')+
+-          ' placeholder="'+placeholder+'"'
++        inputHtml = '<input type="number" id="cfg_'+_h(k)+'" value="'+_h(val)+'" step="any" '
++          +(cfg.min!==null?'min="'+_h(cfg.min)+'"':'')+' '
++          +(cfg.max!==null?'max="'+_h(cfg.max)+'"':'')+
++          ' placeholder="'+_h(placeholder)+'"'
+           +' style="background:#0d1117;border:1px solid #30363d;color:#e6edf3;padding:4px 8px;border-radius:4px;width:160px">';
+       }
+       var rangeHint = (cfg.min!==null && cfg.max!==null)
+-        ? '<span style="color:#484f58;font-size:11px">'+cfg.min+' – '+cfg.max+'</span>' : '';
++        ? '<span style="color:#484f58;font-size:11px">'+_h(cfg.min)+' – '+_h(cfg.max)+'</span>' : '';
+       html += '<tr style="border-bottom:1px solid #21262d">' +
+         '<td style="padding:6px 8px;font-size:12px;white-space:nowrap">'
+-          + '<span style="color:#e6edf3">'+k+'</span>'+srcBadge+'</td>' +
++          + '<span style="color:#e6edf3">'+_h(k)+'</span>'+srcBadge+'</td>' +
+         '<td style="padding:6px 8px">'+inputHtml+'</td>' +
+         '<td style="padding:6px 8px">'+rangeHint+'</td>' +
+         '</tr>';
+@@ -3576,6 +3582,7 @@
+ // helper text, money-formatted labels, kill-switch emphasis, zero-cap warning.
+ // Policy logic, persistence, validation, and DOM IDs are unchanged.
+ var _baPolicy = null;
++var _baBasedOn = null;
+ 
+ function _baEscape(s){
+   return String(s===undefined||s===null?'':s)
+@@ -3591,19 +3598,19 @@
+ 
+ function _baInput(id, value, attrs){
+   attrs = attrs || '';
+-  return '<input id="'+id+'" value="'+_baEscape(value)+'" '+attrs+
++  return '<input id="'+_h(id)+'" value="'+_baEscape(value)+'" '+attrs+
+          ' style="width:100%;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:6px 8px;font-family:inherit;font-size:13px">';
+ }
+ function _baMoneyInput(id, value){
+   return '<div style="display:flex;align-items:center;gap:0;border:1px solid #30363d;border-radius:4px;background:#0d1117;overflow:hidden">'+
+     '<span style="padding:6px 8px;color:#8b949e;background:#161b22;border-right:1px solid #30363d;font-size:13px">$</span>'+
+-    '<input id="'+id+'" value="'+_baEscape(value)+'" type="number" min="0" step="0.01" '+
++    '<input id="'+_h(id)+'" value="'+_baEscape(value)+'" type="number" min="0" step="0.01" '+
+     'style="flex:1;background:transparent;color:#e6edf3;border:0;padding:6px 8px;font-family:inherit;font-size:13px;outline:none">'+
+     '</div>';
+ }
+ function _baCheckbox(id, checked){
+   return '<label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer">'+
+-    '<input type="checkbox" id="'+id+'"'+(checked?' checked':'')+' style="width:16px;height:16px;cursor:pointer"> '+
++    '<input type="checkbox" id="'+_h(id)+'"'+(checked?' checked':'')+' style="width:16px;height:16px;cursor:pointer"> '+
+     '<span style="color:#8b949e;font-size:12px">enabled</span></label>';
+ }
+ function _baKillCheckbox(id, checked){
+@@ -3613,8 +3620,8 @@
+   return '<label style="display:inline-flex;align-items:center;gap:10px;cursor:pointer;padding:6px 10px;border:1px solid '+
+          (checked?'#da3633':'#30363d')+';border-radius:6px;background:'+
+          (checked?'rgba(248,81,73,0.10)':'transparent')+'">'+
+-    '<input type="checkbox" id="'+id+'"'+(checked?' checked':'')+' style="width:16px;height:16px;cursor:pointer;accent-color:#da3633"> '+
+-    '<span style="color:'+color+';font-size:12px;font-weight:'+weight+';letter-spacing:0.5px">'+
++    '<input type="checkbox" id="'+_h(id)+'"'+(checked?' checked':'')+' style="width:16px;height:16px;cursor:pointer;accent-color:#da3633"> '+
++    '<span style="color:'+_h(color)+';font-size:12px;font-weight:'+_h(weight)+';letter-spacing:0.5px">'+
+       (checked?'\u26A0 KILL SWITCH ACTIVE':'kill switch')+
+     '</span></label>';
+ }
+@@ -3635,7 +3642,7 @@
+   };
+   var c = cfg[state] || cfg.disabled;
+   return '<span style="display:inline-block;padding:3px 10px;font-size:11px;font-weight:700;letter-spacing:0.6px;'+
+-         'border:1px solid '+c.bd+';border-radius:999px;background:'+c.bg+';color:'+c.fg+'">'+c.label+'</span>';
++         'border:1px solid '+_h(c.bd)+';border-radius:999px;background:'+_h(c.bg)+';color:'+_h(c.fg)+'">'+_h(c.label)+'</span>';
+ }
+ 
+ function _baEffectiveState(block, isGlobal, globalState){
+@@ -3651,10 +3658,10 @@
+ 
+ function _baCard(title, badgeHtml, bodyHtml, accent){
+   accent = accent || '#30363d';
+-  return '<div style="border:1px solid '+accent+';border-radius:8px;margin-bottom:14px;background:#0d1117;overflow:hidden">'+
+-    '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid '+accent+';background:#161b22">'+
++  return '<div style="border:1px solid '+_h(accent)+';border-radius:8px;margin-bottom:14px;background:#0d1117;overflow:hidden">'+
++    '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid '+_h(accent)+';background:#161b22">'+
+       '<div style="font-size:12px;font-weight:700;color:#e6edf3;letter-spacing:0.8px;text-transform:uppercase">'+title+'</div>'+
+-      '<div>'+(badgeHtml||'')+'</div>'+
++      '<div>'+_h(badgeHtml||'')+'</div>'+
+     '</div>'+
+     '<div style="padding:14px">'+bodyHtml+'</div>'+
+     '</div>';
+@@ -3664,7 +3671,7 @@
+   // states: {global:'enabled'|'disabled'|'kill', ibkr:..., etoro:...}
+   function row(label, s){
+     return '<div style="display:flex;align-items:center;gap:10px">'+
+-      '<span style="min-width:64px;color:#8b949e;font-size:12px;font-weight:600">'+label+'</span>'+
++      '<span style="min-width:64px;color:#8b949e;font-size:12px;font-weight:600">'+_h(label)+'</span>'+
+       _baBadge(s)+'</div>';
+   }
+   return '<div style="border:1px solid #30363d;border-radius:8px;background:#161b22;padding:12px 14px;margin-bottom:14px">'+
+@@ -3743,19 +3750,19 @@
+     return '<label style="display:inline-flex;align-items:center;gap:6px;margin:0 14px 6px 0;padding:4px 8px;'+
+       'border:1px solid '+(checked?'#3fb950':'#30363d')+';border-radius:6px;'+
+       'background:'+(checked?'rgba(63,185,80,0.08)':'transparent')+';font-size:12px;color:#e6edf3;cursor:pointer">'+
+-      '<input type="checkbox" data-ba-allowed="'+b+'"'+(checked?' checked':'')+'> '+
+-      '<code style="font-size:11px;color:#e6edf3">'+b+'</code></label>';
++      '<input type="checkbox" data-ba-allowed="'+_h(b)+'"'+(checked?' checked':'')+'> '+
++      '<code style="font-size:11px;color:#e6edf3">'+_h(b)+'</code></label>';
+   }).join('');
+   var defSelect = '<select id="ba_r_default" style="background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:6px 8px;font-family:inherit;font-size:13px">'+
+     routeOptions.map(function(b){
+-      return '<option value="'+b+'"'+(defBroker===b?' selected':'')+'>'+b+'</option>';
++      return '<option value="'+_h(b)+'"'+(defBroker===b?' selected':'')+'>'+_h(b)+'</option>';
+     }).join('') + '</select>';
+ 
+   var routeOverrides = routing.route_overrides || {};
+   function overrideSelect(name, current){
+-    return '<select id="ba_r_ov_'+name+'" style="background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:6px 8px;font-family:inherit;font-size:13px">'+
++    return '<select id="ba_r_ov_'+_h(name)+'" style="background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:6px 8px;font-family:inherit;font-size:13px">'+
+       routeOptions.map(function(b){
+-        return '<option value="'+b+'"'+(current===b?' selected':'')+'>'+b+'</option>';
++        return '<option value="'+_h(b)+'"'+(current===b?' selected':'')+'>'+_h(b)+'</option>';
+       }).join('') + '</select>';
+   }
+ 
+@@ -3799,6 +3806,7 @@
+         return;
+       }
+       _baPolicy = o.body.policy;
++      _baBasedOn = o.body.based_on;
+       renderBrokerAllocation(_baPolicy);
+     })
+     .catch(function(e){
+@@ -3858,6 +3866,7 @@
+   msg.style.color = '#8b949e';
+   msg.textContent = 'Saving...';
+   var payload = _baReadForm();
++  payload.based_on = _baBasedOn;
+   fetch('/api/broker-allocation', {
+     method: 'POST',
+     credentials: 'include',
+@@ -3869,7 +3878,7 @@
+         msg.style.color = '#da3633';
+         var errs = (o.body && o.body.errors) ? o.body.errors : [{msg: o.body && o.body.error || 'unknown'}];
+         msg.innerHTML = 'Save rejected: <code style="font-size:11px">'+
+-          errs.map(function(e){ return (e.path||'')+': '+(e.code||'')+' '+(e.msg||''); }).join(' | ')+'</code>';
++          errs.map(function(e){ return _baEscape((e.path||'')+': '+(e.code||'')+' '+(e.msg||'')); }).join(' | ')+'</code>';
+         return;
+       }
+       msg.style.color = '#3fb950';
+@@ -3903,7 +3912,15 @@
+ }
+ function _raFmtInt(v){
+   if(v === null || v === undefined) return '<span style="color:#f85149">unknown</span>';
+-  return String(v);
++  return _h(v);
++}
++function _raDrawdown(sv){
++  // Only a server that says HOW it knows the drawdown is believed (M14's drawdown protection). Without that a number, above all 0, means nothing.
++  var v = sv.drawdown_from_peak, n = typeof v === 'number' && isFinite(v) ? (v*100).toFixed(2)+'%' : null;
++  if(sv.drawdown_status === 'stopped') return '<span style="color:#f85149;font-weight:600">STOPPED</span> ' + _h((n || '') + ' ' + (sv.drawdown_why || ''));
++  if(sv.drawdown_status === 'known' && n !== null) return _h(n);
++  if(sv.drawdown_status === 'today_only' && n !== null) return _h(n + ' (today only)');
++  return '<span style="color:#f85149">unknown</span>' + _h(sv.drawdown_why ? ' (' + sv.drawdown_why + ')' : '');
+ }
+ function _raFmtBool(v){
+   if(v === true) return '<span style="color:#f85149">yes</span>';
+@@ -3914,14 +3931,14 @@
+   // Known-zero must look different from unknown. Plan says: never collapse.
+   if(label === 'absent') return '<span style="background:#3b1f2b;color:#f85149;padding:2px 6px;border-radius:3px;font-size:11px">absent (unknown)</span>';
+   if(!known) return '<span style="background:#3b1f2b;color:#f85149;padding:2px 6px;border-radius:3px;font-size:11px">unknown</span>';
+-  if(isZero) return '<span style="background:#0f2e1a;color:#2ea043;padding:2px 6px;border-radius:3px;font-size:11px">'+label+' (known-zero)</span>';
+-  return '<span style="background:#1f3b25;color:#3fb950;padding:2px 6px;border-radius:3px;font-size:11px">'+label+'</span>';
++  if(isZero) return '<span style="background:#0f2e1a;color:#2ea043;padding:2px 6px;border-radius:3px;font-size:11px">'+_h(label)+' (known-zero)</span>';
++  return '<span style="background:#1f3b25;color:#3fb950;padding:2px 6px;border-radius:3px;font-size:11px">'+_h(label)+'</span>';
+ }
+ function _raWarningBadges(warnings){
+   if(!warnings || warnings.length === 0)
+     return '<span style="color:#2ea043;font-size:11px">none</span>';
+   return warnings.map(function(w){
+-    return '<span style="background:#3b2a1f;color:#f0883e;padding:1px 5px;border-radius:3px;font-size:10px;margin-right:4px">'+w+'</span>';
++    return '<span style="background:#3b2a1f;color:#f0883e;padding:1px 5px;border-radius:3px;font-size:10px;margin-right:4px">'+_h(w)+'</span>';
+   }).join('');
+ }
+ function _raEscape(s){
+@@ -3946,7 +3963,7 @@
+       return;
+     }
+     document.getElementById('raSnapshotMeta').innerHTML =
+-      'snapshot_id=' + s.snapshot_id +
++      'snapshot_id=' + _h(s.snapshot_id) +
+       ' &middot; taken_at=' + _raEscape(s.taken_at) +
+       ' &middot; policy_version=' + _raEscape(s.policy_version) +
+       ' &middot; source=' + _raEscape(s.source);
+@@ -3975,11 +3992,12 @@
+       html += '<div style="font-weight:700;color:#e6edf3;margin-bottom:6px">'+_raEscape(scope)+'</div>';
+       html += '<div style="font-size:11px;line-height:1.6">';
+       html += '<div><span style="color:#8b949e">PnL:</span> ' + _raStatusBadge(sv.pnl_status, sv.pnl_known, sv.pnl_known_zero) + '</div>';
+-      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.realised_daily_loss) + '</div>';
++      html += '<div><span style="color:#8b949e">Realised loss:</span> ' + _raFmtUsd(sv.pnl_known === true ? sv.realised_daily_loss : null)
++        + ', worst today: ' + _raFmtUsd(typeof sv.worst_daily_loss === 'number' ? sv.worst_daily_loss : null) + '</div>';
+       html += '<div><span style="color:#8b949e">Exposure:</span> ' + _raStatusBadge(sv.exposure_status, sv.exposure_known, sv.exposure_known_zero) + '</div>';
+-      html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.open_positions) + '</div>';
+-      html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.capital_deployed) + '</div>';
+-      html += '<div><span style="color:#8b949e">Drawdown:</span> ' + (sv.drawdown_from_peak ? (Number(sv.drawdown_from_peak)*100).toFixed(2)+'%' : '0.00%') + '</div>';
++      html += '<div><span style="color:#8b949e">Open positions:</span> ' + _raFmtInt(sv.exposure_known === true ? sv.open_positions : null) + '</div>';
++      html += '<div><span style="color:#8b949e">Capital deployed:</span> ' + _raFmtUsd(sv.exposure_known === true ? sv.capital_deployed : null) + '</div>';
++      html += '<div><span style="color:#8b949e">Drawdown:</span> ' + _raDrawdown(sv) + '</div>';
+       html += '<div><span style="color:#8b949e">Fresh reads:</span> ' + _raFmtInt(sv.exposure_fresh_reads_count) + '</div>';
+       html += '<div style="margin-top:5px"><span style="color:#8b949e">Warnings:</span> ' + _raWarningBadges(sv.warnings) + '</div>';
+       html += '</div></div>';
+@@ -4039,7 +4057,7 @@
+       html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.taken_at)+'</td>';
+       html += '<td style="padding:4px 6px;color:#e6edf3">'+_raEscape(d.broker_scope)+'</td>';
+       html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.requested_action)+'</td>';
+-      html += '<td style="padding:4px 6px;color:'+resCol+';font-weight:600">'+_raEscape(d.result)+'</td>';
++      html += '<td style="padding:4px 6px;color:'+_h(resCol)+';font-weight:600">'+_raEscape(d.result)+'</td>';
+       html += '<td style="padding:4px 6px;color:#8b949e">'+_raEscape(d.authority_before)+' &rarr; '+_raEscape(d.authority_after)+'</td>';
+       var rc = Array.isArray(d.reason_codes) ? d.reason_codes.join(', ') : '';
+       html += '<td style="padding:4px 6px;color:#f0883e">'+_raEscape(rc)+'</td>';
+@@ -4623,14 +4641,17 @@
+     data = request.get_json(silent=True) or {}
+     try:
+         updates = {
+-            'TELEGRAM_ENABLED':       'true' if data.get('enabled') else 'false',
+-            'TELEGRAM_COOLDOWN_SECS': str(int(data.get('cooldown', 14400))),
++            'TELEGRAM_ENABLED':       'true' if data.get('enabled') is True else 'false',
++            'TELEGRAM_COOLDOWN_SECS': str(data.get('cooldown', 14400)),
+         }
+-        if data.get('token', '').strip():
+-            updates['TELEGRAM_BOT_TOKEN'] = data['token'].strip()
+-        if data.get('chat_id', '').strip():
+-            updates['TELEGRAM_CHAT_ID'] = data['chat_id'].strip()
+-        _write_env(updates)
++        for field, key in (('token', 'TELEGRAM_BOT_TOKEN'), ('chat_id', 'TELEGRAM_CHAT_ID')):
++            value = str(data.get(field) or '').strip()
++            if value:
++                updates[key] = value
++        try:
++            _write_env(updates)
++        except ValueError as e:
++            return jsonify({'ok': False, 'error': str(e)}), 400
+         load_dotenv(BASE_DIR / '.env', override=True)
+         code, res = _bot_after_settings_change()
+         return jsonify(res), code
+@@ -4691,16 +4712,10 @@
+ @require_auth
+ @csrf_required
+ def save_password():
+-    data = request.get_json(silent=True) or {}
+-    pw = data.get('password', '').strip()
+-    if not pw:
+-        return jsonify({'ok': False, 'error': 'Password cannot be empty'}), 400
+-    try:
+-        _write_env({'DASHBOARD_PASSWORD': pw})
+-        load_dotenv(BASE_DIR / '.env', override=True)
+-        return jsonify({'ok': True})
+-    except Exception as e:
+-        return jsonify({'ok': False, 'error': str(e)}), 500
++    # A50-6: this used to store the new password readable and to say "ok", while
++    # the old one stayed valid as long as a hash was set. Nothing is written here.
++    return jsonify({'ok': False, 'error': 'Nothing was changed. Change the password on the server with '
++                    'tools/set_dashboard_password.py --remove-plaintext and restart the dashboard.'}), 409
+ 
+ 
+ 
+@@ -5127,16 +5142,23 @@
+ 
+ # ── M13.4A Broker Allocation + Budget Controls ──────────────────────────────
+ 
++def _policy_mark(row):
++    """R56-4: names the stored text exactly. The page sends it back, so an older page cannot replace a newer policy."""
++    import hashlib
++    return 'none' if row is None or row[0] is None else hashlib.sha256(str(row[0]).encode('utf-8', 'surrogatepass')).hexdigest()
++
++
+ @app.route('/api/broker-allocation', methods=['GET'])
+ @require_auth
+ def broker_allocation_get():
+     import sqlite3 as _sql
+-    from bot.broker_allocation import load_policy
++    from bot.broker_allocation import POLICY_KEY, load_policy
+     try:
+         conn = _sql.connect(str(DB_PATH))
+         policy = load_policy(conn)
++        row = conn.execute('SELECT value FROM portfolio_risk_state WHERE key=?', (POLICY_KEY,)).fetchone()
+         conn.close()
+-        return jsonify({'policy': policy})
++        return jsonify({'policy': policy, 'based_on': _policy_mark(row)})
+     except Exception as e:
+         return jsonify({'error': str(e)}), 500
+ 
+@@ -5146,7 +5168,7 @@
+ @csrf_required
+ def broker_allocation_set():
+     import sqlite3 as _sql
+-    from bot.broker_allocation import validate_policy, save_policy
++    from bot.broker_allocation import DEFAULT_POLICY, POLICY_KEY, load_policy, validate_policy
+     payload = request.get_json(silent=True)
+     if not isinstance(payload, dict):
+         return jsonify({
+@@ -5154,22 +5176,59 @@
+             'errors': [{'path': '$', 'code': 'type_error',
+                         'msg': 'request body must be a JSON object'}]
+         }), 400
+-    result = validate_policy(payload)
+-    if not result.ok:
+-        return jsonify({'ok': False, 'errors': result.errors}), 400
++    # A50-8, R56-4: the page has no fields for the D0 lanes and the end of the authorisation, so it does not send them, and every
++    # save was refused, also a kill switch. They stay as they are stored; only tools/paper_loop/m21_1extra_d0_auth_cli.py changes
++    # them. Reading, checking and writing are ONE transaction on the raw stored text: load_policy() would quietly answer with the
++    # defaults when the text is damaged, and the save would then erase it.
++    based_on = payload.pop('based_on', None)
++
++    def refused(code, http, msg, path='$'):
++        return jsonify({'ok': False, 'errors': [{'path': path, 'code': code, 'msg': msg}]}), http
++    conn = None
+     try:
+-        conn = _sql.connect(str(DB_PATH))
+-        save_policy(conn, payload)
+-        conn.close()
++        conn = _sql.connect(str(DB_PATH), timeout=10, isolation_level=None)
++        load_policy(conn)                                      # makes the table if there is none
++        conn.execute('BEGIN IMMEDIATE')
++        row = conn.execute('SELECT value FROM portfolio_risk_state WHERE key=?', (POLICY_KEY,)).fetchone()
++        try:
++            stored = json.loads(json.dumps(DEFAULT_POLICY) if row is None else row[0])
++        except (TypeError, ValueError):
++            stored = None
++        if not isinstance(stored, dict):
++            return refused('stored_policy_damaged', 409, 'the stored policy cannot be read; nothing was saved and nothing may trade with it')
++        if based_on != _policy_mark(row) and not (row is None and based_on is None):      # with nothing stored nothing can be replaced
++            # An emergency stop must work from any page: what this page switches to KILL is switched, nothing else.
++            on = [b for b in ('global', 'ibkr', 'etoro') if isinstance(payload.get(b), dict) and payload[b].get('kill_switch') is True
++                  and isinstance(stored.get(b), dict) and stored[b].get('kill_switch') is not True]
++            for b in on:
++                stored[b]['kill_switch'] = True
++            if on:
++                conn.execute('UPDATE portfolio_risk_state SET value=?, updated_at=? WHERE key=?' if row else
++                             'INSERT INTO portfolio_risk_state (value, updated_at, key) VALUES (?, ?, ?)',
++                             (json.dumps(stored, sort_keys=True), datetime.now(timezone.utc).isoformat(), POLICY_KEY))
++                conn.execute('COMMIT')
++            return refused('changed_meanwhile', 409, 'the policy was changed after this page was loaded; reload it. '
++                           + ('Kill switch ACTIVATED: ' + ', '.join(on) + '. ' if on else '') + 'Nothing else was saved')
++        for lane in ('ibkr_paper', 'ibkr_live'):
++            kept = stored.get(lane, DEFAULT_POLICY[lane])
++            if payload.setdefault(lane, kept) != kept:
++                return refused('lane_read_only', 400, 'the authorisation of this lane is not changed here', lane)
++        if isinstance(payload.get('global'), dict):
++            kept = stored['global'].get('auto_trading_enabled_until_utc') if isinstance(stored.get('global'), dict) else None
++            if payload['global'].setdefault('auto_trading_enabled_until_utc', kept) != kept:
++                return refused('until_read_only', 400, 'the end of the authorisation is not changed here', 'global.auto_trading_enabled_until_utc')
++        result = validate_policy(payload)
++        if not result.ok:
++            return jsonify({'ok': False, 'errors': result.errors}), 400
++        conn.execute('INSERT OR REPLACE INTO portfolio_risk_state (key, value, updated_at) VALUES (?, ?, ?)',
++                     (POLICY_KEY, json.dumps(payload, sort_keys=True), datetime.now(timezone.utc).isoformat()))
++        conn.execute('COMMIT')
+         return jsonify({'ok': True, 'note': 'policy persisted'})
+-    except ValueError as e:
+-        # Validation already passed, but save_policy re-validates defensively.
+-        return jsonify({
+-            'ok': False,
+-            'errors': [{'path': '$', 'code': 'save_rejected', 'msg': str(e)}]
+-        }), 400
+     except Exception as e:
+         return jsonify({'ok': False, 'error': str(e)}), 500
++    finally:
++        if conn is not None:
++            conn.close()                                       # an open transaction is rolled back
+ 
+ 
+ # ── M14.G Risk Authority — READ-ONLY dashboard surface ───────────────────────
+@@ -6166,7 +6225,23 @@
+     return result
+ 
+ 
++# A50-5: the only settings the dashboard may write into .env, each with its exact form. A line break,
++# a quote or ${...} in a value would otherwise set, hide or read any other setting of the bot.
++_ENV_WRITABLE = {
++    'TELEGRAM_ENABLED':       r'true|false',
++    'TELEGRAM_COOLDOWN_SECS': r'[0-9]{1,6}',
++    'TELEGRAM_BOT_TOKEN':     r'[0-9]{5,20}:[A-Za-z0-9_-]{30,100}',
++    'TELEGRAM_CHAT_ID':       r'-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31}',
++}
++
++
+ def _write_env(updates: dict):
++    import re
++    for k, v in updates.items():         # all of them before anything is written; the value is never repeated
++        if k not in _ENV_WRITABLE:
++            raise ValueError(f'{k} cannot be set here')
++        if not isinstance(v, str) or not re.fullmatch(_ENV_WRITABLE[k], v, re.ASCII):
++            raise ValueError(f'{k} does not have the expected form; nothing was saved')
+     env_path = BASE_DIR / '.env'
+     existing, lines_with_comments = {}, []
+     if env_path.exists():

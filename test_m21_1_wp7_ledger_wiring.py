@@ -635,7 +635,9 @@ class W8_RealM14GateProvenance(_AlpacaCreds):
         lane = {"ibkr_paper.auto_trading_enabled": True,
                 "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}
         with fx.conn() as c:
-            save_policy(c, F._valid_policy(**lane))
+            save_policy(c, F._valid_policy(**{"global.max_auto_trading_capital": 50_000.0}, **lane))
+            import _test_operator
+            _test_operator.signed_limits(self, c)
             # M21 PR-c: the engine's clock is the tick (MS_NOW), so the
             # readings are fresh as of the tick.
             F._seed_fresh_all_scopes(c, fetched_at=MS_NOW.isoformat())

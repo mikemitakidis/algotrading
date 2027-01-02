@@ -700,10 +700,12 @@ class T4_RiskAuthority(unittest.TestCase):
     def test_real_m14_preflight_decision_end_to_end(self):
         # The genuine M14 engine writes the decision on a fixture DB; the
         # bridge reads it back and binds it to the candidate.
+        import _test_operator
         import test_m14_f_preflight as F
         from bot.broker_allocation import save_policy
         from bot.risk_authority import Authority, run_risk_preflight
         from bot.risk_authority.engine import TradeRequest
+        _test_operator.install(self)                         # M14's drawdown protection asks for the operator's signed starting point
         out = {}
         # M21 PR-a: ibkr_paper is authorised by its own D0 lane, not the IBKR family flag.
         lane = {"ibkr_paper.auto_trading_enabled": True,

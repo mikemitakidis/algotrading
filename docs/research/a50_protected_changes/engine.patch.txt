@@ -1,0 +1,121 @@
+--- a/bot/risk_authority/engine.py
++++ b/bot/risk_authority/engine.py
+@@ -58,6 +58,7 @@
+ from __future__ import annotations
+ 
+ import logging
++import math
+ import os
+ import uuid
+ from dataclasses import dataclass, field
+@@ -99,6 +100,7 @@
+     "etoro_live_flag_disabled",
+     "etoro_live_env_disabled",
+     "authority_too_low",
++    "limit_not_set",                    # R56-2: a mandatory limit is 0, missing or no number
+     "amount_invalid",
+     "amount_below_min",
+     "single_trade_cap_exceeded",
+@@ -176,6 +178,9 @@
+     pnl_max_age_sec: int = 300
+     exposure_max_age_sec: int = 120
+ 
++    # R56-2: per scope, the mandatory limits that are 0, missing or no number. They block every new trade.
++    limits_missing: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
++
+     # Default starting authority per scope.
+     default_authority: Dict[str, Authority] = field(default_factory=dict)
+ 
+@@ -286,6 +291,22 @@
+     return _d0_until_active(lane)
+ 
+ 
++_MANDATORY = ("max_auto_trading_capital", "max_single_trade_amount", "max_daily_loss", "max_open_positions")
++
++
++def _limits_missing(policy: dict, family: str) -> Tuple[str, ...]:
++    """A50-1, R56-2: the limits that a new trade of this family needs and does not have. A limit of 0 is not
++    "no limit": the dashboard says it disables trading. The family's OWN single-trade limit counts: the
++    smallest over both families, taken below, hides that one of them is 0."""
++    out = []
++    for block, key in [(family, k) for k in _MANDATORY] + [("global", "max_auto_trading_capital")]:
++        b = policy.get(block)
++        v = b.get(key) if isinstance(b, dict) else None
++        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
++            out.append(f"{block}.{key}")
++    return tuple(out)
++
++
+ def policy_view_from_allocation_policy(
+     policy: dict,
+     *,
+@@ -431,6 +452,7 @@
+         broker_capital_cap_usd=broker_capital_cap,
+         global_capital_cap_usd=global_capital_cap,
+         combined_exposure_cap_usd=combined_exposure_cap,
++        limits_missing={s: _limits_missing(policy, f) for f, ss in _M13_4A_FAMILY_MAP.items() for s in ss},
+         broker_open_positions_cap=broker_open_positions_cap,
+         global_open_positions_cap=global_open_positions_cap,
+         broker_daily_loss_cap_usd=broker_daily_loss_cap,
+@@ -501,6 +523,7 @@
+     "etoro_live_flag_disabled":     "operator sets routing.etoro_live_enabled=true",
+     "etoro_live_env_disabled":      "operator sets ETORO_LIVE_ENABLED=true",
+     "authority_too_low":            "operator raises authority via manual_reset",
++    "limit_not_set":                "operator sets every limit of this broker and the global capital above 0",
+     "amount_invalid":               "supply a positive numeric amount",
+     "amount_below_min":             "increase amount above amount_min_usd",
+     "single_trade_cap_exceeded":    "reduce amount below single_trade_cap_usd",
+@@ -621,6 +644,13 @@
+     return None if ctx.current_authority >= needed else "authority_too_low"
+ 
+ 
++def _gate_limits_set(ctx, snap, req, pol):
++    # R56-2: before any NEW trade, paper or live. Closing a position is never blocked by this.
++    if ctx.requested_action != "trade_open":
++        return None
++    return "limit_not_set" if pol.limits_missing.get(ctx.broker_scope) else None
++
++
+ def _gate_amount_valid(ctx, snap, req, pol):
+     if ctx.requested_action == "query_authority":
+         return None
+@@ -711,7 +741,8 @@
+ 
+ 
+ def _gate_broker_daily_loss(ctx, snap, req, pol):
+-    if ctx.requested_action == "query_authority":
++    # The limit is inclusive: a loss EQUAL to it has reached it and ends new trades for the day. Closing is never blocked by it.
++    if ctx.requested_action != "trade_open":
+         return None
+     sv = _scope_view(snap, ctx.broker_scope)
+     # Carry-forward: M14.C daily-loss latch is a hard block.
+@@ -724,18 +755,18 @@
+     cap = pol.broker_daily_loss_cap_usd.get(ctx.broker_scope)
+     if cap is None:
+         return None
+-    return None if sv.realised_daily_loss <= cap else "broker_daily_loss_exceeded"
++    return None if sv.realised_daily_loss < cap else "broker_daily_loss_exceeded"
+ 
+ 
+ def _gate_global_daily_loss(ctx, snap, req, pol):
+-    if ctx.requested_action == "query_authority":
++    if ctx.requested_action != "trade_open":
+         return None
+     if pol.global_daily_loss_cap_usd is None:
+         return None
+     g = _aggregate_view(snap, ctx.broker_scope).combined_realised_daily_loss
+     if g is None:
+         return "global_daily_loss_unknown"
+-    return None if g <= pol.global_daily_loss_cap_usd else "global_daily_loss_exceeded"
++    return None if g < pol.global_daily_loss_cap_usd else "global_daily_loss_exceeded"
+ 
+ 
+ def _gate_drawdown(ctx, snap, req, pol):
+@@ -869,6 +900,7 @@
+     ("etoro_live_flag",          _gate_etoro_live_flag),
+     ("etoro_live_env",           _gate_etoro_live_env),
+     ("authority",                _gate_authority),
++    ("limits_set",               _gate_limits_set),
+     ("amount_valid",             _gate_amount_valid),
+     ("amount_min",               _gate_amount_min),
+     ("single_trade_cap",         _gate_single_trade_cap),

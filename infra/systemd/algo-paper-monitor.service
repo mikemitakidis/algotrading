@@ -17,7 +17,7 @@ User=root
 Group=root
 WorkingDirectory=/opt/algo-trader
 EnvironmentFile=-/opt/algo-trader/.env
-ExecStart=/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/monitoring/run_checks.py --broker-orders --host-checks
+ExecStart=/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/monitoring/run_checks.py --broker-orders --host-checks --m14-stop
 # M21 C-4: after a run that worked, one record of what is running and whether somebody touched it (no broker, no
 # network). "-": a failed record never makes the monitoring fail; the day is then not proven.
 ExecStartPost=-/opt/algo-trader/venv/bin/python3 -I -B /opt/algo-trader/tools/operations/day_evidence.py record

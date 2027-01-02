@@ -428,7 +428,9 @@ class LoopLedger:
                                   payload={"status": state.lower(), "data_source": src,
                                            "source": "journal_reconcile"})
                     out["backfilled:broker_result"] += 1
-                if not self.w.close(cid, "broker_not_accepted", at_utc=o["updated_at_utc"],
+                # accepted, and withdrawn by the loop after its permanent stop: not "not accepted"
+                withdrawn = "withdraw_requested_at_utc" in o.keys() and o["withdraw_requested_at_utc"] and state == "REJECTED"
+                if not self.w.close(cid, "cancelled" if withdrawn else "broker_not_accepted", at_utc=o["updated_at_utc"],
                                     reason_codes=[state.lower()]):
                     out["contradiction:terminal"] += 1          # never overwritten
                 continue
@@ -583,7 +585,7 @@ def journal_consistency(ledger_conn: sqlite3.Connection,
         term = led[0]
         if state == "CLOSED" and term not in (None, "outcome_resolved"):
             rep.problems.append("%s: journal CLOSED but ledger terminal %s" % (cid, term))
-        if state in NOT_PLACED_JOURNAL_STATES and term not in (None, "broker_not_accepted"):
+        if state in NOT_PLACED_JOURNAL_STATES and term not in (None, "broker_not_accepted", "cancelled"):
             rep.problems.append("%s: journal %s but ledger terminal %s" % (cid, state, term))
         if state in ("PENDING_SUBMIT", "SUBMITTED", "OPEN", "NEEDS_REVIEW") and term is not None:
             rep.problems.append("%s: journal %s (active) but ledger closed as %s"

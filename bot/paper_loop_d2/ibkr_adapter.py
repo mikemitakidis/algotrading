@@ -26,11 +26,18 @@ DAY parent, GTC take-profit limit, GTC stop) — and adds:
     from ALL clients (``reqAllOpenOrders`` + ``openTrades``), completed
     orders, and executions filtered to the paper account with ``orderRef``;
   * ``lookup_order_ref`` that reports ``complete=False`` whenever any source
-    failed or the execution history may not cover the window;
+    failed or the execution history may not cover the window (A50-4: the gateway
+    lists executions only since midnight, so never across a midnight);
+  * a last look at the kill switch, the policy and the market clock when the
+    connection stands and the contract is known, right before the order (A50-3);
   * a live quote (``reqTickers``) with its market-data type and time;
   * ``flatten_owned``: closes only the trade's own quantity after proving the
     contract position equals it and no foreign order works on the contract;
-    cancels only the trade's own legs. Otherwise it refuses and does nothing.
+    cancels only the trade's own legs. Otherwise it refuses and does nothing;
+  * ``withdraw_entry``: cancels only the trade's own purchase that still waits
+    (after the permanent stop). It can only reduce risk, so the kill switch does
+    not forbid it, except when a part was bought: what would then have to follow,
+    the sale of that part, is forbidden.
 
 The submit acknowledgement is decided by the parent order's broker status:
 dead (Inactive / Cancelled) -> rejected; working or filled -> accepted;
@@ -45,6 +52,7 @@ needs explicit approval).
 from __future__ import annotations
 
 import math
+import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -53,7 +61,7 @@ from bot.paper_loop_d2.broker_port import (
     DATA_SOURCE_IBKR_PAPER, DEAD_STATUSES, LEG_ENTRY, LEG_SL, LEG_TP, WORKING_STATUSES,
     AccountSnapshot, BracketRequest, BrokerUnavailable, FillView, FlattenResult, LegId,
     OrderLookup, OrderView, OwnedTrade, PaperModeRefused, PositionView, Quote, SubmitAck,
-    _finite_or_none, _finite_pos, exit_side, flatten_ref,
+    WithdrawResult, _finite_or_none, entry_side, exit_side, flatten_ref,
 )
 
 EXPECTED_PAPER_ACCOUNT = "DUP623346"
@@ -72,6 +80,31 @@ def _default_runtime_policy() -> Tuple[bool, str]:
 def _default_gateway(host: str, port: int) -> bool:
     from bot.brokers.ibkr_broker import _gateway_available
     return _gateway_available(host, port)
+
+
+def _default_market_open() -> Tuple[bool, str]:
+    """The real market clock, asked now. Without credentials or network: not open."""
+    from bot.paper_loop_d2.risk_gate import make_market_state_provider, verify_market_open
+    return verify_market_open(make_market_state_provider(), now=datetime.now(timezone.utc))
+
+
+def _zones() -> Optional[list]:
+    """UTC, New York and the gateway's own zone (IBKR_GATEWAY_TZ, which the operator sets only after
+    measuring it). None if that one is not set or unknown."""
+    from zoneinfo import ZoneInfo
+    own = (os.environ.get("IBKR_GATEWAY_TZ") or "").strip()
+    try:
+        return [ZoneInfo(z) for z in ("UTC", "America/New_York", own)] if own else None
+    except Exception:
+        return None
+
+
+def _same_day_everywhere(since: datetime, now: datetime) -> bool:
+    """No midnight lies between the two moments: not in UTC, not in New York, and not in the zone
+    the gateway runs in. Which of them the gateway follows is not measured yet, so each one counts.
+    R56-3: no zone, or one that does not exist: False. It is never guessed."""
+    zones = _zones()
+    return zones is not None and since <= now and all(since.astimezone(z).date() == now.astimezone(z).date() for z in zones)
 
 
 def _assert_paper(get_params: Callable[[], tuple], is_live: Callable[[], bool],
@@ -139,7 +172,8 @@ class IbkrLoopBroker:
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  ack_wait_seconds: float = 3.0, cancel_wait_seconds: float = 6.0,
                  close_fill_wait_seconds: float = 10.0, poll_seconds: float = 0.5,
-                 exec_history_hours: float = 12.0, market_data_type: int = 1):
+                 exec_history_hours: float = 12.0, market_data_type: int = 1,
+                 market_open: Callable[[], Tuple[bool, str]] = _default_market_open):
         from bot.brokers import ibkr_broker as _ib       # read-only reuse of constants/helpers
         self._get_params = get_params or _ib._get_connection_params
         self._is_live = is_live or _ib._is_live_mode
@@ -157,9 +191,10 @@ class IbkrLoopBroker:
         self._poll = poll_seconds
         self._exec_hours = exec_history_hours
         self._mdt = market_data_type
+        self._market_open = market_open
 
     # ── safety ──
-    def _preflight(self, *, entry: bool) -> Optional[str]:
+    def _preflight(self, *, entry: bool, kill: bool = True) -> Optional[str]:
         """The existing IBKR submit/flatten safety checks, re-evaluated per call."""
         try:
             if self._is_live():
@@ -172,7 +207,7 @@ class IbkrLoopBroker:
         except Exception as exc:
             return "preflight_error:%s" % type(exc).__name__
         try:
-            if self._kill() is not False:
+            if kill and self._kill() is not False:
                 return "kill_switch_active"
         except Exception as exc:
             return "kill_switch_error:%s" % type(exc).__name__
@@ -184,6 +219,17 @@ class IbkrLoopBroker:
             if skip:
                 return "signal_only_skipped:%s" % reason
         return None
+
+    def _last_look(self) -> Optional[str]:
+        """Right before an entry leaves. Connecting and qualifying took time."""
+        why = self._preflight(entry=True)
+        if why:
+            return why
+        try:
+            ok, reason = self._market_open()
+        except Exception as exc:
+            return "market_not_open:%s" % type(exc).__name__
+        return None if ok is True else "market_not_open:%s" % reason
 
     def _only_our_account(self, managed: Any) -> bool:
         """C02: exactly the one paper account, as the monitor's reader requires. A session
@@ -220,6 +266,15 @@ class IbkrLoopBroker:
             raise BrokerUnavailable("%s failed: %s" % (what, type(exc).__name__))
 
     # ── views ──
+    @staticmethod
+    def _filled(o: Any, st: Any) -> Optional[float]:
+        """How much was executed. Completed orders carry it in ``filledQuantity``; ``orderStatus.filled`` is then only a default of 0, so a 0 from there is unknown."""
+        q = _finite_or_none(getattr(o, "filledQuantity", None))
+        if q is not None and 0 <= q < UNSET_DOUBLE / 2:
+            return q
+        q = _finite_or_none(getattr(st, "filled", None))
+        return q if q else None
+
     def _order_view(self, tr: Any) -> Optional[OrderView]:
         o, st, c = tr.order, getattr(tr, "orderStatus", None), getattr(tr, "contract", None)
         acct = (getattr(o, "account", "") or "").strip() or None
@@ -234,7 +289,7 @@ class IbkrLoopBroker:
             perm_id=_str_id(getattr(o, "permId", None) or getattr(st, "permId", None)),
             parent_id=_str_id(getattr(o, "parentId", None)),
             con_id=_str_id(getattr(c, "conId", None)) if c is not None else None,
-            account=acct, order_type=getattr(o, "orderType", None))
+            account=acct, order_type=getattr(o, "orderType", None), filled=self._filled(o, st))
 
     def _open_trades(self, ib: Any) -> List[Any]:
         ib.reqAllOpenOrders()                            # orders of ALL clients, incl. manual
@@ -279,14 +334,18 @@ class IbkrLoopBroker:
     def account_snapshot(self) -> AccountSnapshot:
         def fn(ib):
             by_tag: Dict[str, Any] = {}
+            worth = set()
             for v in ib.accountValues(self.account) or []:
                 if getattr(v, "account", self.account) != self.account:
                     continue
                 if getattr(v, "currency", "") in ("", "BASE"):
                     continue
                 by_tag.setdefault(v.tag, v)
+                if v.tag == "NetLiquidation":
+                    worth.add((str(v.value), str(v.currency)))
             nl = by_tag.get("NetLiquidation")
-            if nl is None or not _finite_pos(nl.value):
+            # Zero or less is a known value: a loss (R56-11). No value, no number, or two different ones are unknown, as in M14's reader.
+            if len(worth) != 1 or _finite_or_none(nl.value) is None:
                 raise BrokerUnavailable("NetLiquidation unavailable for paper account")
             cash = by_tag.get("TotalCashValue")
             return AccountSnapshot(
@@ -330,7 +389,8 @@ class IbkrLoopBroker:
         refs = (order_ref, flatten_ref(order_ref))
         since = datetime.fromisoformat(since_utc)
         reasons: List[str] = []
-        if self._clock() - since > timedelta(hours=self._exec_hours):
+        now = self._clock()
+        if now - since > timedelta(hours=self._exec_hours) or not _same_day_everywhere(since, now):
             reasons.append("outside_execution_history_window")
         orders: List[OrderView] = []
         fills: List[FillView] = []
@@ -380,6 +440,11 @@ class IbkrLoopBroker:
     def submit_bracket(self, req: BracketRequest) -> SubmitAck:
         if not req.order_ref:
             return SubmitAck(accepted=False, status="rejected", reason="order_ref required")
+        most = req.max_entry_price
+        if req.direction != "long" or isinstance(most, bool) or not isinstance(most, (int, float)) or not math.isfinite(most) or most <= 0:
+            return SubmitAck(accepted=False, status="rejected", reason="only a purchase with a limit price (max_entry_price)")
+        if _zones() is None:                         # R56-3: after a crash nobody could say what became of it
+            return SubmitAck(accepted=False, status="gateway_zone_unknown", reason="gateway_zone_unknown: IBKR_GATEWAY_TZ")
         why = self._preflight(entry=True)
         if why:
             return SubmitAck(accepted=False, status=why.split(":")[0], reason=why)
@@ -404,9 +469,15 @@ class IbkrLoopBroker:
                                  stop_loss=float(req.stop_loss), target_price=float(req.take_profit),
                                  valid_count=1, strategy_version=0, position_size=float(req.qty))
             parent, tp, sl = IBKRBroker()._make_bracket(intent, self.account)
+            # R56-6: a market order has no highest price. The builder is shared and stays as it is; here its
+            # entry becomes a limit order at the most that was allowed. Filled at once when the market is below.
+            parent.orderType, parent.lmtPrice = "LMT", float(most)
             for o in (parent, tp, sl):
                 o.orderRef = req.order_ref
                 o.account = self.account
+            why = self._last_look()
+            if why:
+                return SubmitAck(accepted=False, status=why.split(":")[0], reason=why)
             parent.orderId = ib.client.getReqId()
             tp.parentId = parent.orderId
             sl.parentId = parent.orderId
@@ -444,6 +515,21 @@ class IbkrLoopBroker:
             except Exception:
                 pass
 
+    def withdraw_entry(self, trade: OwnedTrade, *, only_unfilled: bool = False) -> WithdrawResult:
+        why = self._preflight(entry=False, kill=False)
+        if why:
+            return WithdrawResult(False, why)
+        try:
+            only_unfilled = only_unfilled or self._kill() is not False
+        except Exception:
+            only_unfilled = True
+        sent = [False]
+        try:
+            with self._session() as ib:
+                return self._withdraw_on(ib, trade, only_unfilled, sent)
+        except Exception as exc:
+            return WithdrawResult(None if sent[0] else False, "broker_unavailable:%s" % type(exc).__name__)
+
     def flatten_owned(self, trade: OwnedTrade) -> FlattenResult:
         """Close only ``trade.open_qty`` after proving it is the loop's own
         position. Never cancels or closes anything that is not the trade's."""
@@ -472,6 +558,40 @@ class IbkrLoopBroker:
                                  detail={"reason": "%s:%s" % ("close_outcome_unknown" if placed is not False
                                                               else "broker_unavailable",
                                                               type(exc).__name__)})
+
+    def _withdraw_on(self, ib: Any, trade: OwnedTrade, only_unfilled: bool, sent: List[bool]) -> WithdrawResult:
+        def own(trades: List[Any]) -> List[Tuple[Any, OrderView]]:
+            return [(tr, v) for tr, v in ((tr, self._order_view(tr)) for tr in trades) if v is not None and v.order_ref == trade.order_ref]
+
+        def bought() -> float:
+            return sum(f.qty for f in self._executions(ib) if f.order_ref == trade.order_ref and f.side == entry_side(trade.direction))
+
+        def cancel(trs: List[Any]) -> None:
+            for tr in trs:
+                sent[0] = True
+                ib.cancelOrder(tr.order)
+            waited = 0.0
+            while any(tr.orderStatus.status not in DEAD_STATUSES | {"Filled"} for tr in trs) and waited < self._cancel_wait:
+                ib.sleep(self._poll)
+                waited += self._poll
+        known = {p for p in trade.leg_perm_ids if p not in trade.exit_leg_perm_ids}          # the entry's own number, if it was recorded
+        mine = own(self._open_trades(ib))
+        entry = [(tr, v) for tr, v in mine if v.side == entry_side(trade.direction) and tr.orderStatus.status not in DEAD_STATUSES | {"Filled"}]
+        if len(entry) > 1 or any(v.symbol != trade.symbol or (trade.con_id and v.con_id != trade.con_id) or (known and v.perm_id not in known) for _, v in entry):
+            return WithdrawResult(False, "the_waiting_order_is_not_proven_to_be_ours")
+        if entry:
+            tr, v = entry[0]
+            if only_unfilled and (v.filled or bought() > 0):
+                return WithdrawResult(False, "partly_filled")
+            cancel([tr])
+            dead = tr.orderStatus.status in DEAD_STATUSES and not v.filled and not self._filled(tr.order, tr.orderStatus)
+        else:
+            done = [v for _, v in own(list(ib.reqCompletedOrders(False))) if v.side == entry_side(trade.direction)]
+            dead = len(done) == 1 and done[0].status in DEAD_STATUSES and not done[0].filled
+        # IBKR cancels the exits together with the entry. If one is still there although nothing was bought, it would open a short position.
+        if dead and bought() == 0:
+            cancel([tr for tr, v in own(self._open_trades(ib)) if v.side == exit_side(trade.direction) and tr.orderStatus.status not in DEAD_STATUSES | {"Filled"}])
+        return WithdrawResult(sent[0], "sent" if sent[0] else "no_waiting_entry")
 
     def _exit_leg_filled(self, ib: Any, trade: OwnedTrade) -> Optional[bool]:
         """True if one of the trade's own exit legs is already Filled at the

@@ -199,7 +199,7 @@ def operation(data: Path, state: Path, since: datetime, now: datetime, run: Run,
     def part(f: Callable[[], Any]) -> Any:
         try:
             return f()
-        except (OSError, ValueError, KeyError, NotProven, sqlite3.Error, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, NotProven, sqlite3.Error, subprocess.SubprocessError):
             return None
 
     def allow() -> Dict[str, Any]:
@@ -227,6 +227,7 @@ def operation(data: Path, state: Path, since: datetime, now: datetime, run: Run,
 
     return dict(boot=part(lambda: boot.read_text().strip() or None), gateway=part(gateway), allow=part(allow), kill_file=part(kill),
                 timers=part(lambda: {t: show_units(run)[t]["ActiveEnterTimestampMonotonic"] for t in TIMERS}),
+                loss_limit=part(lambda: float(policy(data)["ibkr"]["max_daily_loss"])),       # the limit in force, which may be lower than the signed one
                 policy=part(lambda: split_policy(policy(data))[1]), logins=part(logins), sessions=part(people))
 
 

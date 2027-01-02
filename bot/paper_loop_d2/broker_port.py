@@ -91,6 +91,7 @@ class OrderView:
     con_id: Optional[str] = None
     account: Optional[str] = None
     order_type: Optional[str] = None   # 'MKT' | 'LMT' | 'STP' ...
+    filled: Optional[float] = None     # how much of it was executed; None = the broker does not say (never 0 for unknown)
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ class BracketRequest:
     take_profit: float
     strategy_id: str
     order_ref: str = ""   # broker-visible identity set on every leg
+    max_entry_price: Optional[float] = None    # R56-6: limit price of the entry; a broker refuses None
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,14 @@ class FlattenResult:
     close_perm_id: Optional[str] = None
     close_placed: Optional[bool] = None
     close_order_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class WithdrawResult:
+    """What happened when a waiting purchase was to be withdrawn. ``sent``: True a cancellation was sent, False none was, None unknown.
+    It never says what became of the order: that is read afterwards (``lookup_order_ref``). Sending it twice does no harm."""
+    sent: Optional[bool]
+    reason: str
 
 
 def entry_side(direction: str) -> str:
@@ -419,8 +429,8 @@ def foreign_orders(orders: Iterable[OrderView], owned_refs: Set[str],
 
 
 # Structural type: account_snapshot, positions, open_orders, fills,
-# lookup_order_ref, submit_bracket, quote, flatten_owned (+ data_source,
-# account). There is deliberately no symbol-wide flatten in this surface.
+# lookup_order_ref, submit_bracket, quote, flatten_owned, withdraw_entry
+# (+ data_source, account). There is deliberately no symbol-wide flatten in this surface.
 LoopBroker = Any
 
 

@@ -432,7 +432,9 @@ class E4_OperationalChain(unittest.TestCase):
         lane = {"ibkr_paper.auto_trading_enabled": True,
                 "ibkr_paper.auto_trading_enabled_until_utc": F._future_utc_iso()}
         with fx.conn() as conn:
-            save_policy(conn, F._valid_policy(**lane))
+            save_policy(conn, F._valid_policy(**{"global.max_auto_trading_capital": 50_000.0}, **lane))
+            import _test_operator
+            _test_operator.signed_limits(self, conn)
             F._seed_fresh_all_scopes(conn, fetched_at=ev.isoformat())
         # The loop's min_score gates the M19 research rank (0..100); this clean fixture ranks ~33.
         h = D23.LoopHarness(self, candidates=[c], prices={"AAA": c.entry_ref_price}, once=True,

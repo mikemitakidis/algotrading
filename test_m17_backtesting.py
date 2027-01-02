@@ -4564,6 +4564,17 @@ class G10_Hygiene(unittest.TestCase):
             "test_m21_paper_g_operations.py",
             "test_m21_paper_h_day_rule.py",
             "test_m22_c02_paper_live_isolation.py",
+            # M21 A50: corrections after the line-by-line reading of #50 (31 December 2026).
+            "test_m21_a50_corrections.py",
+            "test_m21_a50_protected_proposals.py",
+            "test_m21_r56_corrections.py",
+            "test_m21_second_review.py", "test_m21_third_review.py", "test_m21_operator_key.py",
+            "test_m21_m14_drawdown_proposal.py",
+            "_test_operator.py",
+            "bot/operator_approval.py",
+            "bot/paper_loop_d2/limits.py",
+            "bot/paper_loop_d2/risk_halt.py",
+            "bot/paper_loop_d2/stop_witness.py",
             "test_m21_e2e_cross_lane.py",
             # M21 paper E2E: the real-gateway acceptance tests the simulation cannot replace.
             "docs/runbooks/paper/IBKR_PAPER_gateway_acceptance_tests.md",

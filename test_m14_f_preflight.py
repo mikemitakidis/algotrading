@@ -64,6 +64,7 @@ class _DB:
     def cleanup(self):
         try:
             os.unlink(self.path)
+            os.unlink(self.path + ".witness")
         except OSError:
             pass
 
@@ -80,7 +81,7 @@ def _valid_policy(**overrides) -> dict:
         "global": {
             "auto_trading_enabled": True,
             "auto_trading_enabled_until_utc": _future_utc_iso(),
-            "max_auto_trading_capital": 100000.0,
+            "max_auto_trading_capital": 50000.0,            # = the highest this program accepts (bot.paper_loop_d2.limits.CEILINGS)
             "kill_switch": False,
         },
         "ibkr_paper": {
@@ -171,6 +172,10 @@ def _seed_fresh_state(conn: sqlite3.Connection, *,
          datetime.now(timezone.utc).isoformat()),
     )
     conn.commit()
+    import _test_operator
+    _test_operator.highest_limits(conn)                      # signed by the operator, where M14 itself asks for it
+    if scope == "ibkr_paper" and exposure_known:
+        _test_operator.m14_value(conn, at=now_iso)           # the paper account's value, for M14's drawdown protection
 
 
 def _seed_fresh_all_scopes(conn: sqlite3.Connection,
